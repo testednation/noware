@@ -244,4 +244,6 @@ bool CreateQcow2(const std::wstring& path, uint64_t size_bytes, std::string* err
 std::unique_ptr<IBlockDevice> OpenVdi(const std::wstring& path, bool read_only, std::string* err);
 bool CreateVdi(const std::wstring& path, uint64_t size_bytes, bool dynamic, std::string* err);
 
+std::unique_ptr<IBlockDevice> OpenDmg(const std::wstring& path, bool read_only, std::string* err);
+
 } // namespace noware::blk::detail

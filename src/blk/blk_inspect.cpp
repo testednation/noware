@@ -21,6 +21,9 @@ std::string ProbeFilesystem(blk::IBlockDevice& dev, uint64_t byte_offset) {
     if (std::memcmp(buf + 54, "FAT16   ", 8) == 0 || std::memcmp(buf + 54, "FAT12   ", 8) == 0) return "FAT16/12";
     if (std::memcmp(buf + 3, "EXFAT   ", 8) == 0) return "exFAT";
     if (R16(buf + 1024 + 56) == 0xEF53) return "ext4/ext3/ext2";
+    // Apple HFS+ / HFSX volume header at +1024 ("H+" or "HX") and APFS container superblock ("NXSB" at +32)
+    if ((buf[1024] == 'H' && buf[1025] == '+') || (buf[1024] == 'H' && buf[1025] == 'X')) return "Apple HFS+";
+    if (std::memcmp(buf + 32, "NXSB", 4) == 0) return "Apple APFS";
     // Check ISO9660 primary volume descriptor at +32768
     uint8_t iso[8]{};
     if (dev.Read(byte_offset + 32768, iso, sizeof(iso)) && std::memcmp(iso + 1, "CD001", 5) == 0) {
@@ -44,10 +47,14 @@ std::string MbrTypeName(uint8_t t) {
 std::string GptTypeName(const uint8_t guid[16]) {
     static const uint8_t kEfiSys[16]  = { 0x28,0x73,0x2A,0xC1, 0x1F,0xF8, 0xD2,0x11, 0xBA,0x4B, 0x00,0xA0,0xC9,0x3E,0xC9,0x3B };
     static const uint8_t kMsBasic[16] = { 0xA2,0xA0,0xD0,0xEB, 0xE5,0xB9, 0x33,0x44, 0x87,0xC0, 0x68,0xB6,0xB7,0x26,0x99,0xC7 };
-    static const uint8_t kLinuxFs[16] = { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
-    if (std::memcmp(guid, kEfiSys, 16) == 0)  return "EFI System Partition (ESP)";
-    if (std::memcmp(guid, kMsBasic, 16) == 0) return "Microsoft Basic Data";
-    if (std::memcmp(guid, kLinuxFs, 16) == 0) return "Linux Filesystem Data";
+    static const uint8_t kLinuxFs[16]  = { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
+    static const uint8_t kAppleHfs[16] = { 0x00,0x53,0x46,0x48, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
+    static const uint8_t kAppleApfs[16]= { 0xEF,0x57,0x34,0x7C, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
+    if (std::memcmp(guid, kEfiSys, 16) == 0)   return "EFI System Partition (ESP)";
+    if (std::memcmp(guid, kMsBasic, 16) == 0)  return "Microsoft Basic Data";
+    if (std::memcmp(guid, kLinuxFs, 16) == 0)  return "Linux Filesystem Data";
+    if (std::memcmp(guid, kAppleHfs, 16) == 0) return "Apple HFS+ Volume";
+    if (std::memcmp(guid, kAppleApfs, 16) == 0)return "Apple APFS Container";
     return "GPT Partition";
 }
 
@@ -92,6 +99,29 @@ bool InspectDisk(const std::wstring& path, DiskInspection& out, std::string* err
                     out.partitions.push_back(std::move(pi));
                 }
             }
+        }
+    } else if (sec0[0] == 'E' && sec0[1] == 'R' && sec1[0] == 'P' && sec1[1] == 'M') {
+        // Apple Partition Map (APM — common in macOS .dmg images!)
+        out.table_type = "Apple Partition Map (APM)";
+        uint32_t map_entries = ((uint32_t)sec1[4] << 24) | ((uint32_t)sec1[5] << 16) | ((uint32_t)sec1[6] << 8) | sec1[7];
+        if (map_entries > 32) map_entries = 32;
+        for (uint32_t i = 0; i < map_entries; ++i) {
+            uint8_t pme[512]{};
+            if (!dev->Read((uint64_t)(i + 1) * 512ULL, pme, 512)) break;
+            if (pme[0] != 'P' || pme[1] != 'M') break;
+            uint32_t pstart = ((uint32_t)pme[8] << 24) | ((uint32_t)pme[9] << 16) | ((uint32_t)pme[10] << 8) | pme[11];
+            uint32_t pcnt   = ((uint32_t)pme[12] << 24) | ((uint32_t)pme[13] << 16) | ((uint32_t)pme[14] << 8) | pme[15];
+            char ptype[33]{};
+            std::memcpy(ptype, pme + 48, 32);
+            PartitionInfo pi{};
+            pi.index = (int)out.partitions.size() + 1;
+            pi.scheme = "APM";
+            pi.type_name = ptype[0] ? std::string(ptype) : "Apple Partition";
+            pi.start_lba = pstart;
+            pi.sector_count = pcnt;
+            pi.size_bytes = (uint64_t)pcnt * 512ULL;
+            pi.fs_magic = ProbeFilesystem(*dev, (uint64_t)pstart * 512ULL);
+            out.partitions.push_back(std::move(pi));
         }
     } else if (sec0[510] == 0x55 && sec0[511] == 0xAA) {
         // Check standard MBR partition entries at offset 446
@@ -161,8 +191,8 @@ bool CompactDisk(const std::wstring& path, uint64_t* bytes_saved, std::string* e
     uint64_t before = probe->Info().actual_size;
     probe.reset();
 
-    if (fmt == blk::DiskFormat::Iso || fmt == blk::DiskFormat::Raw) {
-        if (err) *err = "RAW/ISO images are fixed flat files; convert to VHDX/QCOW2 to compact.";
+    if (fmt == blk::DiskFormat::Iso || fmt == blk::DiskFormat::Raw || fmt == blk::DiskFormat::Dmg) {
+        if (err) *err = "RAW/ISO/DMG images cannot be compacted in-place; convert to VHDX/QCOW2 to compact.";
         return false;
     }
 

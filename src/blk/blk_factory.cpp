@@ -15,6 +15,7 @@ const char* FormatName(DiskFormat fmt) {
         case DiskFormat::Vmdk:       return "vmdk";
         case DiskFormat::Qcow2:      return "qcow2";
         case DiskFormat::Vdi:        return "vdi";
+        case DiskFormat::Dmg:        return "dmg";
         case DiskFormat::CowOverlay: return "cow";
     }
     return "unknown";
@@ -30,6 +31,7 @@ DiskFormat ParseFormatName(const std::string& name) {
     if (low == "vmdk") return DiskFormat::Vmdk;
     if (low == "qcow2" || low == "qcow") return DiskFormat::Qcow2;
     if (low == "vdi") return DiskFormat::Vdi;
+    if (low == "dmg" || low == "udif") return DiskFormat::Dmg;
     return DiskFormat::Auto;
 }
 
@@ -57,16 +59,18 @@ DiskFormat DetectDiskFormat(const std::wstring& path, std::string* err) {
         }
     }
 
-    // Check trailing VHD footer ("conectix" at EOF - 512)
+    // Check trailing VHD ("conectix") or Apple UDIF DMG ("koly") footer at EOF - 512
     if (fsz >= 512) {
         uint8_t tail[8]{};
         if (f.ReadAt(fsz - 512, tail, 8, nullptr)) {
             if (std::memcmp(tail, "conectix", 8) == 0) return DiskFormat::Vhd;
+            if (std::memcmp(tail, "koly", 4) == 0) return DiskFormat::Dmg;
         }
     }
 
     // Fallback to extension hints
     if (HasExtension(path, L".iso")) return DiskFormat::Iso;
+    if (HasExtension(path, L".dmg")) return DiskFormat::Dmg;
     if (HasExtension(path, L".vmdk")) return DiskFormat::Vmdk;
     if (HasExtension(path, L".vhdx")) return DiskFormat::Vhdx;
     if (HasExtension(path, L".vhd")) return DiskFormat::Vhd;
@@ -90,6 +94,7 @@ std::unique_ptr<IBlockDevice> OpenDisk(
         case DiskFormat::Vmdk:  return detail::OpenVmdk(path, read_only, err);
         case DiskFormat::Qcow2: return detail::OpenQcow2(path, read_only, err);
         case DiskFormat::Vdi:   return detail::OpenVdi(path, read_only, err);
+        case DiskFormat::Dmg:   return detail::OpenDmg(path, read_only, err);
         default:
             if (err) *err = "Unsupported disk format";
             return nullptr;

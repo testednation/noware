@@ -16,6 +16,7 @@ enum class DiskFormat {
     Vmdk,
     Qcow2,
     Vdi,
+    Dmg,
     CowOverlay
 };
 

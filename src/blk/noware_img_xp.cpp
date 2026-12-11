@@ -101,6 +101,7 @@ static int InspectCmd(const wchar_t* path) {
     const char* fmt = "RAW";
     if (hdr[0]=='v'&&hdr[1]=='h'&&hdr[2]=='d'&&hdr[3]=='x'&&hdr[4]=='f'&&hdr[5]=='i'&&hdr[6]=='l'&&hdr[7]=='e') fmt = "VHDX";
     else if (ftr[0]=='c'&&ftr[1]=='o'&&ftr[2]=='n'&&ftr[3]=='e'&&ftr[4]=='c'&&ftr[5]=='t'&&ftr[6]=='i'&&ftr[7]=='x') fmt = "VHD";
+    else if (ftr[0]=='k'&&ftr[1]=='o'&&ftr[2]=='l'&&ftr[3]=='y') fmt = "DMG (Apple UDIF)";
     else if (hdr[0]=='K'&&hdr[1]=='D'&&hdr[2]=='M'&&hdr[3]=='V') fmt = "VMDK";
     else if (hdr[0]=='Q'&&hdr[1]=='F'&&hdr[2]=='I'&&hdr[3]==0xFB) fmt = "QCOW2";
     else if (hdr[0]=='<'&&hdr[1]=='<'&&hdr[2]=='<'&&hdr[3]==' ') fmt = "VDI";

@@ -626,10 +626,12 @@ static void InspectDiskImage(const wchar_t* path) {
     const wchar_t* fmt = L"RAW Disk";
     if (hdr[0]=='v'&&hdr[1]=='h'&&hdr[2]=='d'&&hdr[3]=='x') fmt = L"VHDX (Hyper-V)";
     else if (ftr[0]=='c'&&ftr[1]=='o'&&ftr[2]=='n'&&ftr[3]=='e'&&ftr[4]=='c'&&ftr[5]=='t'&&ftr[6]=='i'&&ftr[7]=='x') fmt = L"VHD (VPC/WSL)";
+    else if (ftr[0]=='k'&&ftr[1]=='o'&&ftr[2]=='l'&&ftr[3]=='y') fmt = L"Apple macOS DMG (UDIF)";
     else if (hdr[0]=='K'&&hdr[1]=='D'&&hdr[2]=='M'&&hdr[3]=='V') fmt = L"VMDK (VMware)";
     else if (hdr[0]=='Q'&&hdr[1]=='F'&&hdr[2]=='I'&&hdr[3]==0xFB) fmt = L"QCOW2 (QEMU)";
     else if (hdr[0]=='<'&&hdr[1]=='<'&&hdr[2]=='<'&&hdr[3]==' ') fmt = L"VDI (VirtualBox)";
     else if (iso[0]=='C'&&iso[1]=='D'&&iso[2]=='0'&&iso[3]=='0'&&iso[4]=='1') fmt = L"ISO-9660 Optical";
+    else if (lstrcmpiW(ExtOfW(path), L".dmg") == 0) fmt = L"Apple macOS DMG (Raw/UDRW)";
 
     int mbr = 0;
     if (hdr[510] == 0x55 && hdr[511] == 0xAA) for (int p = 0; p < 4; ++p) if (hdr[446 + p * 16 + 4] != 0) mbr++;
@@ -797,8 +799,32 @@ static void RegisterDockerXp() {
         RegSetValueExW(hKey, L"DOCKER_CONTEXT", 0, REG_SZ, (const BYTE*)ctx, (DWORD)((lstrlenW(ctx) + 1) * sizeof(wchar_t)));
         RegCloseKey(hKey);
     }
+    // Also register 'Boot with NoWare' context menu on XP for all 13 supported formats!
+    wchar_t exePath[MAX_PATH];
+    GetModuleFileNameW(NULL, exePath, MAX_PATH);
+    static const wchar_t* kExts[13] = {
+        L".iso", L".dmg", L".vhd", L".vhdx", L".vmdk", L".qcow2",
+        L".vdi", L".raw", L".img", L".flp", L".vmx", L".vbox", L".nwvm"
+    };
+    for (int i = 0; i < 13; ++i) {
+        wchar_t keyPath[256], cmdPath[256], cmdVal[MAX_PATH + 32];
+        wsprintfW(keyPath, L"Software\\Classes\\SystemFileAssociations\\%s\\shell\\BootWithNoWare", kExts[i]);
+        wsprintfW(cmdPath, L"%s\\command", keyPath);
+        wsprintfW(cmdVal, L"\"%s\" --boot \"%%1\"", exePath);
+        HKEY hk = NULL;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, keyPath, 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            const wchar_t* lbl = L"Boot with NoWare";
+            RegSetValueExW(hk, NULL, 0, REG_SZ, (const BYTE*)lbl, (DWORD)((lstrlenW(lbl) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(hk, L"Icon", 0, REG_SZ, (const BYTE*)exePath, (DWORD)((lstrlenW(exePath) + 1) * sizeof(wchar_t)));
+            RegCloseKey(hk);
+        }
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, cmdPath, 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            RegSetValueExW(hk, NULL, 0, REG_SZ, (const BYTE*)cmdVal, (DWORD)((lstrlenW(cmdVal) + 1) * sizeof(wchar_t)));
+            RegCloseKey(hk);
+        }
+    }
     SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 500, NULL);
-    AddLog(L"[Docker] Registered DOCKER_HOST=npipe:////./pipe/docker_engine & DOCKER_CONTEXT=noware");
+    AddLog(L"[Shell] Registered Docker + 'Boot with NoWare' context menu for all 13 formats (.iso/.dmg/.vhd/.vhdx/.vmdk/.qcow2/.vdi/etc.)!");
 }
 
 static void PasteClipboardToVm(HWND hwnd) {
@@ -836,7 +862,7 @@ static void HandleDroppedOrLaunchedPath(const wchar_t* path) {
     }
     if (lstrcmpiW(ext, L".vhd") == 0 || lstrcmpiW(ext, L".vhdx") == 0 || lstrcmpiW(ext, L".vmdk") == 0 ||
         lstrcmpiW(ext, L".qcow2") == 0 || lstrcmpiW(ext, L".vdi") == 0 || lstrcmpiW(ext, L".iso") == 0 ||
-        lstrcmpiW(ext, L".img") == 0 || lstrcmpiW(ext, L".raw") == 0) {
+        lstrcmpiW(ext, L".dmg") == 0 || lstrcmpiW(ext, L".img") == 0 || lstrcmpiW(ext, L".raw") == 0 || lstrcmpiW(ext, L".flp") == 0) {
         InspectDiskImage(path);
         return;
     }
@@ -1158,7 +1184,7 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         case BTN_RUN_VM:       RunBuiltinXpBiosDemo(); break;
                         case BTN_BOOT_IMG:     if (PickOpenFileXp(hwnd, L"Bootable Floppy/MBR/VHD\0*.img;*.flp;*.vhd;*.raw\0All Files\0*.*\0", file)) BootFloppyOrMbrImage(file); break;
                         case BTN_PASTE_CLIP:   PasteClipboardToVm(hwnd); break;
-                        case BTN_INSPECT:      if (PickOpenFileXp(hwnd, L"VM Disks & ISOs\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.iso;*.raw;*.img\0All Files\0*.*\0", file)) InspectDiskImage(file); break;
+                        case BTN_INSPECT:      if (PickOpenFileXp(hwnd, L"VM Disks, Mac DMG & ISOs\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.iso;*.raw;*.img\0All Files\0*.*\0", file)) InspectDiskImage(file); break;
                         case BTN_CREATE_VHD:   CreateFixedVhdXp(hwnd); break;
                         case BTN_SAVE_SNAP:    SaveXpSnapshot(); break;
                         case BTN_LOAD_SNAP:    LoadXpSnapshot(); break;
@@ -1241,10 +1267,20 @@ extern "C" void WINAPI XpWinMainEntry() {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     int smokeTest = 0;
+    int bootFlag = 0;
     if (argv) {
         for (int i = 1; i < argc; ++i) {
             if (lstrcmpiW(argv[i], L"--smoke-test") == 0) smokeTest = 1;
-            else HandleDroppedOrLaunchedPath(argv[i]);
+            else if (lstrcmpiW(argv[i], L"--boot") == 0) bootFlag = 1;
+            else {
+                HandleDroppedOrLaunchedPath(argv[i]);
+                if (bootFlag) {
+                    const wchar_t* e = ExtOfW(argv[i]);
+                    if (lstrcmpiW(e, L".img") == 0 || lstrcmpiW(e, L".flp") == 0 || lstrcmpiW(e, L".raw") == 0 || lstrcmpiW(e, L".vhd") == 0) {
+                        BootFloppyOrMbrImage(argv[i]);
+                    }
+                }
+            }
         }
         LocalFree(argv);
     }

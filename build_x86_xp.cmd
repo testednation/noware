@@ -34,7 +34,7 @@ echo === [1/4] Building 32-bit x86 Universal Disk Engine (build\x86\noware-img.e
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\blk\blk_raw.cpp src\blk\blk_vhd.cpp src\blk\blk_vhdx.cpp ^
    src\blk\blk_vmdk.cpp src\blk\blk_qcow2.cpp src\blk\blk_vdi.cpp ^
-   src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
+   src\blk\blk_dmg.cpp src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
    /Fo:build\x86\obj\blk\ || exit /b 1
 lib /nologo /MACHINE:X86 /OUT:build\x86\noware_blk.lib build\x86\obj\blk\*.obj || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\blk\noware_img.cpp build\x86\noware_blk.lib build\x86\obj\noware_x86.res ^

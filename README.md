@@ -19,7 +19,8 @@
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
 | **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
-| **Universal Disk Engine** | RAW, ISO, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
+| **Universal Disk Engine** | RAW, ISO, **Apple DMG (UDIF/UDZO/ADC/HFS+/APFS)**, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, **DMG**, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/**DMG**/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
+| **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) on all 13 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
 | **Docker Replacement** | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Service Cards | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Cards | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
 | **File/Folder Drag & Drop** | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync + Export | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync | `WM_DROPFILES` + Recursive Share + Live Auto-Sync + Export |
 | **Snapshots & Portability** | Live sparse `.nwsnap` RAM/vCPU + `.nwvm` Library + Tray + USB Mode | Live sparse `.nwsnap` + `.nwvm` + Tray + USB Mode | `.nwsnap` RAM/CPU Save/Restore + Tray + Portable USB (`portable.flag`) |

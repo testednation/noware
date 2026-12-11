@@ -23,6 +23,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Additional icons:"
+Name: "contextmenu"; Description: "Add 'Boot with NoWare' context menu to all supported formats (.iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox, .nwvm)"; GroupDescription: "Integrations:"
 Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replacement"; GroupDescription: "Integrations:"
 
 [Files]
@@ -39,6 +40,7 @@ Source: "..\build\xp\NoWare-XP.exe"; DestDir: "{app}\xp"; DestName: "NoWare-v1.1
 Source: "..\build\xp\noware-img-xp.exe"; DestDir: "{app}\xp"; DestName: "noware-img-v1.1.0-XP-x86.exe"; Flags: ignoreversion
 Source: "..\assets\noware.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -48,5 +50,6 @@ Name: "{group}\NoWare Workstation v1.1.0 (Windows XP SP3)"; Filename: "{app}\xp\
 Name: "{autodesktop}\NoWare Workstation v1.1.0"; Filename: "{app}\NoWare-v1.1.0-x64.exe"; IconFilename: "{app}\assets\noware.ico"; Tasks: desktopicon; Check: Is64BitInstallMode
 
 [Run]
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_context_menu.cmd"""; Tasks: contextmenu; Flags: runhidden
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_docker_replacement.cmd"""; Tasks: dockerreg; Flags: runhidden
 Filename: "{app}\NoWare-v1.1.0-x64.exe"; Description: "Launch NoWare Workstation v1.1.0"; Check: Is64BitInstallMode; Flags: nowait postinstall skipifsilent

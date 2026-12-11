@@ -127,6 +127,7 @@ enum BtnId {
     BTN_NEW_VM,
     BTN_MIN_TRAY,
     BTN_EXPORT_SHARE,
+    BTN_REG_CONTEXT_MENU,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -610,6 +611,9 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     fx += 166;
     AddAndDrawButton({ D2D1::RectF(fx, fy, fx + 148, fy + 30), L"📥 Export to Host", L"Export Shared Files to Host",
                        L"Copies guest-created files from NoWareShare to your Desktop or chosen host folder.", BTN_EXPORT_SHARE });
+    fx += 156;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + 190, fy + 30), L"⚡ Register Context Menu", L"Add 'Boot with NoWare' to Explorer",
+                       L"Adds 'Boot with NoWare' right-click menu to .iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox & .nwvm!", BTN_REG_CONTEXT_MENU });
 
     std::wstring slist = L"Shared with Guest (" + std::to_wstring(g_app.shared_items.size()) + L" items): ";
     if (g_app.shared_items.empty()) {
@@ -1226,13 +1230,22 @@ void HandleButtonClick(int id, int tag = 0) {
         g_app.toast = p ? L"VM Paused" : L"VM Resumed";
     } else if (id == BTN_MOUNT_ISO) {
         std::wstring file;
-        if (PickFile(L"ISO Disc Images (*.iso)\0*.iso\0All Files\0*.*\0", file)) {
-            std::string os = noware::features::DetectOsFromIso(file, cur->config);
-            g_app.toast = L"Smart Auto-Detect: " + Utf8ToW(os) + L" mounted!";
+        if (PickFile(L"ISO & macOS DMG Images (*.iso;*.dmg)\0*.iso;*.dmg\0All Files\0*.*\0", file)) {
+            std::wstring low = file;
+            std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+            if (low.ends_with(L".dmg")) {
+                noware::DiskAttachment da{}; da.path = file; da.bus = "virtio-scsi"; da.lun = (int)cur->config.disks.size(); da.use_cow_overlay = true;
+                cur->config.disks.push_back(da);
+                noware::features::InspectDisk(file, g_app.inspection); g_app.has_inspection = true;
+                g_app.toast = L"Mounted Apple macOS DMG (" + Utf8ToW(g_app.inspection.disk_info.subtype) + L", Safe CoW)!";
+            } else {
+                std::string os = noware::features::DetectOsFromIso(file, cur->config);
+                g_app.toast = L"Smart Auto-Detect: " + Utf8ToW(os) + L" mounted!";
+            }
         }
     } else if (id == BTN_ATTACH_DISK) {
         std::wstring file;
-        if (PickFile(L"Virtual Disks (*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.img;*.raw)\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.img;*.raw\0All Files\0*.*\0", file)) {
+        if (PickFile(L"Virtual Disks & Mac DMG (*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.img;*.raw)\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.img;*.raw\0All Files\0*.*\0", file)) {
             std::string err;
             auto probe = noware::blk::OpenDisk(file, true, noware::blk::DiskFormat::Auto, &err);
             if (!probe) g_app.toast = L"Cannot open disk: " + Utf8ToW(err);
@@ -1310,7 +1323,7 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_INSPECT_DISK) {
         std::wstring file;
-        if (PickFile(L"Virtual Disks (*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.iso;*.img)\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.iso;*.img\0All Files\0*.*\0", file)) {
+        if (PickFile(L"Virtual Disks & Mac DMG (*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.iso;*.img;*.raw)\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.iso;*.img;*.raw\0All Files\0*.*\0", file)) {
             std::string err;
             if (noware::features::InspectDisk(file, g_app.inspection, &err)) {
                 g_app.has_inspection = true;
@@ -1464,7 +1477,7 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_CONVERT_DISK) {
         std::wstring srcPath, dstPath;
-        if (PickFile(L"Source Virtual Disk\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.img;*.raw\0All Files\0*.*\0", srcPath) &&
+        if (PickFile(L"Source Disk / Mac DMG\0*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.dmg;*.iso;*.img;*.raw\0All Files\0*.*\0", srcPath) &&
             PickSaveFile(L"QCOW2 (*.qcow2)\0*.qcow2\0VHDX (*.vhdx)\0*.vhdx\0VHD (*.vhd)\0*.vhd\0RAW (*.raw)\0*.raw\0",
                          L"qcow2", L"converted.qcow2", dstPath)) {
             std::wstring low = dstPath;
@@ -1509,6 +1522,10 @@ void HandleButtonClick(int id, int tag = 0) {
         g_app.toast = L"Created & saved new VM profile: " + g_app.vms.back()->name + L" (.nwvm)";
     } else if (id == BTN_MIN_TRAY) {
         MinimizeToTray();
+    } else if (id == BTN_REG_CONTEXT_MENU) {
+        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_context_menu.cmd\"", nullptr, SW_HIDE);
+        Sleep(350);
+        g_app.toast = L"Registered 'Boot with NoWare' context menu for all 13 VM/disk/ISO/DMG formats!";
     }
 }
 
@@ -1549,13 +1566,26 @@ void HandleDroppedPath(const std::wstring& path) {
         }
         return;
     }
+    if (low.ends_with(L".nwvm")) {
+        noware::VmConfig cfg{};
+        if (noware::features::LoadVmProfileFile(path, cfg, &err)) {
+            auto vm = std::make_unique<ManagedVm>();
+            vm->name = cfg.name; vm->badge = L"NWVM"; vm->config = cfg;
+            vm->subtitle = std::to_wstring(cfg.memory_mb) + L" MB • Saved Profile";
+            g_app.vms.push_back(std::move(vm));
+            g_app.selected_vm = (int)g_app.vms.size() - 1;
+            g_app.toast = L"Loaded NoWare VM profile: " + cfg.name;
+        }
+        return;
+    }
     if (low.ends_with(L".vhd") || low.ends_with(L".vhdx") || low.ends_with(L".vmdk") ||
-        low.ends_with(L".qcow2") || low.ends_with(L".vdi") || low.ends_with(L".img") || low.ends_with(L".raw")) {
+        low.ends_with(L".qcow2") || low.ends_with(L".vdi") || low.ends_with(L".dmg") ||
+        low.ends_with(L".img") || low.ends_with(L".raw") || low.ends_with(L".flp")) {
         noware::DiskAttachment da{}; da.path = path; da.bus = "virtio-scsi"; da.lun = (int)cur->config.disks.size(); da.use_cow_overlay = true;
         cur->config.disks.push_back(da);
         if (cur->machine && cur->machine->GetTelemetry().running) cur->machine->HotAttachDisk(da.lun, path, true, &err);
         noware::features::InspectDisk(path, g_app.inspection); g_app.has_inspection = true;
-        g_app.toast = L"Attached dropped virtual disk (Safe CoW): " + path;
+        g_app.toast = (low.ends_with(L".dmg") ? L"Attached Apple macOS DMG (Safe CoW): " : L"Attached virtual disk (Safe CoW): ") + path;
         return;
     }
     if (low.ends_with(L"docker-compose.yml") || low.ends_with(L"docker-compose.yaml") || low.ends_with(L"compose.yml") || low.ends_with(L"dockerfile")) {
@@ -1760,13 +1790,20 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     g_app.hwnd = hwnd;
     DragAcceptFiles(hwnd, TRUE);
 
-    // Handle command-line launched file (e.g. right-click docker-compose.yml / .vhd / .iso!)
-    if (cmdline && cmdline[0]) {
-        std::wstring arg = cmdline;
-        while (!arg.empty() && (arg.front() == L'"' || arg.front() == L' ')) arg.erase(arg.begin());
-        while (!arg.empty() && (arg.back() == L'"' || arg.back() == L' ')) arg.pop_back();
-        if (!arg.empty() && GetFileAttributesW(arg.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            HandleDroppedPath(arg);
+    // Handle command-line launched file (including "--boot <path>" from 'Boot with NoWare' context menu!)
+    bool auto_boot = false;
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv) {
+            for (int i = 1; i < argc; ++i) {
+                if (_wcsicmp(argv[i], L"--boot") == 0) {
+                    auto_boot = true;
+                } else if (GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) {
+                    HandleDroppedPath(argv[i]);
+                }
+            }
+            LocalFree(argv);
         }
     }
 
@@ -1783,6 +1820,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     ShowWindow(hwnd, show);
     UpdateWindow(hwnd);
     SetTimer(hwnd, 1, 16, nullptr);
+    if (auto_boot) {
+        HandleButtonClick(BTN_POWER_TOGGLE);
+    }
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

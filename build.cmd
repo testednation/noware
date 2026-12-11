@@ -33,7 +33,7 @@ echo === [1/5] Building Universal Disk Engine and Inspector (noware_blk.lib + no
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\blk\blk_raw.cpp src\blk\blk_vhd.cpp src\blk\blk_vhdx.cpp ^
    src\blk\blk_vmdk.cpp src\blk\blk_qcow2.cpp src\blk\blk_vdi.cpp ^
-   src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
+   src\blk\blk_dmg.cpp src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
    /Fo:build\obj\blk\ || exit /b 1
 lib /nologo /OUT:build\noware_blk.lib build\obj\blk\*.obj || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\blk\noware_img.cpp build\noware_blk.lib build\obj\noware_x64.res /Fe:build\noware-img.exe /Fo:build\obj\blk\ || exit /b 1
@@ -79,6 +79,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_blk.cpp build\nowar
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmm.cpp build\noware_accel.lib /Fe:build\test_vmm.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_pillars.cpp %COMMON_LIBS% /Fe:build\test_pillars.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_file_transfer_docker.cpp %COMMON_LIBS% /Fe:build\test_file_transfer_docker.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_dmg.cpp build\noware_blk.lib /Fe:build\test_dmg.exe /Fo:build\obj\ || exit /b 1
 
 echo.
 echo === ALL NOWARE v1.1.0 X64 TARGETS BUILT SUCCESSFULLY ===
