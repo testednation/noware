@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v1.1.0</h1>
+<h1 align="center">NoWare Workstation v1.2.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v1.1.0-x64.exe`) | 32-bit x86 (`NoWare-v1.1.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.1.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v1.2.0-x64.exe`) | 32-bit x86 (`NoWare-v1.2.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.2.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,12 @@
 
 ---
 
-## What's New in `v1.1.0`
+## What's New in `v1.2.0`
+
+- **Native Apple macOS `.dmg` Support (`src/blk/blk_dmg.cpp`)**: Built-in zero-dependency Apple UDIF `koly` trailer, XML plist `blkx`/`mish` chunk tables, **Zlib/UDZO (`0x80000005`)**, **Apple ADC (`0x80000004`)**, and Raw/UDRW `.dmg` reader + converter, plus **Apple Partition Map (APM)**, **HFS+**, and **APFS** inspection across x64, 32-bit x86, and Windows XP SP3 (`5.01`).
+- **"Boot with NoWare" Explorer Context Menu (`register_context_menu.cmd`)**: One-click Windows right-click **"Boot with NoWare"** (with custom NoWare icon and instant `--boot "%1"` auto-boot) across all 13 supported formats (`.iso`, `.dmg`, `.vhd`, `.vhdx`, `.vmdk`, `.qcow2`, `.vdi`, `.raw`, `.img`, `.flp`, `.vmx`, `.vbox`, `.nwvm`) plus Docker `.yml`/`.yaml`/Folders.
+
+### Core Platform Features (v1.2.0+)
 
 1. **Live Interactive Console & Clipboard Sync**: Type directly into booted Linux/UEFI/BIOS guest consoles (`COM1` / `INT 16h` / PS/2) or click **Paste** to stream host clipboard text straight into the guest.
 2. **Bootable Soft-x86 CPU + BIOS Interrupt Engine**: Real-mode x86 CPU emulator with `INT 10h` VGA `80×25`, `INT 13h` disk/floppy reads, `INT 16h` keyboard, `INT 1Ah` clock, and `COM1` — boots real boot sectors on Windows XP SP3 with **zero VT-x hardware** and acts as a software fallback on modern PCs.
@@ -43,12 +48,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v1.1.0` Releases
+### 1. Run Prebuilt `v1.2.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v1.1.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + optional Docker registration).
-- **`NoWare-v1.1.0-x64-Portable.zip`** / **`NoWare-v1.1.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v1.1.0-x86-Portable.zip`** / **`NoWare-v1.1.0-x86.exe`** — Native 32-bit x86 Workstation.
-- **`NoWare-v1.1.0-XP-SP3-Portable.zip`** / **`NoWare-v1.1.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.1.0-XP-x86.exe`.
+- **`NoWare-v1.2.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + optional Docker registration).
+- **`NoWare-v1.2.0-x64-Portable.zip`** / **`NoWare-v1.2.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v1.2.0-x86-Portable.zip`** / **`NoWare-v1.2.0-x86.exe`** — Native 32-bit x86 Workstation.
+- **`NoWare-v1.2.0-XP-SP3-Portable.zip`** / **`NoWare-v1.2.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.2.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

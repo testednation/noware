@@ -495,7 +495,7 @@ static void RunBuiltinXpBiosDemo() {
         0xB8, 0x37, 0x13,       // mov ax, 0x1337
         0xF4,                   // hlt
         0x90, 0x90, 0x90, 0x90,
-        'N','o','W','a','r','e',' ','v','1','.','1','.','0',' ','X','P',' ','S','P','3',' ',
+        'N','o','W','a','r','e',' ','v','1','.','2','.','0',' ','X','P',' ','S','P','3',' ',
         'B','I','O','S',' ','+',' ','V','G','A',' ','8','0','x','2','5',' ','O','K','!','\r','\n',0
     };
     memcpy(g_app.vm.ram + 0x7C00, kBoot, sizeof(kBoot));
@@ -716,23 +716,23 @@ static void ParseDockerComposeXp(const wchar_t* path) {
 }
 
 static int BuildDockerHttpReply(const char* req, char* out) {
-    const char* body = "{\"message\":\"NoWare XP v1.1.0 Docker Engine\"}";
+    const char* body = "{\"message\":\"NoWare XP v1.2.0 Docker Engine\"}";
     const char* ctype = "application/json";
     for (int i = 0; req[i] && i < 240; ++i) {
         if (req[i]=='/'&&req[i+1]=='_'&&req[i+2]=='p'&&req[i+3]=='i'&&req[i+4]=='n'&&req[i+5]=='g') { body = "OK"; ctype = "text/plain"; break; }
         if (req[i]=='/'&&req[i+1]=='v'&&req[i+2]=='e'&&req[i+3]=='r'&&req[i+4]=='s'&&req[i+5]=='i') {
-            body = "{\"Platform\":{\"Name\":\"NoWare XP v1.1.0 Docker Engine\"},\"Version\":\"28.0.0-noware-1.1.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
+            body = "{\"Platform\":{\"Name\":\"NoWare XP v1.2.0 Docker Engine\"},\"Version\":\"28.0.0-noware-1.2.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='n'&&req[i+3]=='f'&&req[i+4]=='o') {
-            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v1.1.0\"}";
+            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v1.2.0\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='c'&&req[i+2]=='o'&&req[i+3]=='n'&&req[i+4]=='t'&&req[i+5]=='a') { body = "[]"; break; }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='m'&&req[i+3]=='a'&&req[i+4]=='g'&&req[i+5]=='e') { body = "[{\"RepoTags\":[\"alpine:3.24\"]}]"; break; }
     }
     return wsprintfA(out,
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/1.1.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/1.2.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
         ctype, lstrlenA(body), body);
 }
 
@@ -905,7 +905,7 @@ static void MinimizeToTrayXp(HWND hwnd) {
         g_app.trayNid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.trayNid.uCallbackMessage = WM_TRAY_ICON;
         g_app.trayNid.hIcon = g_app.hIcon;
-        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v1.1.0 XP - Click to restore");
+        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v1.2.0 XP - Click to restore");
         Shell_NotifyIconW(NIM_ADD, &g_app.trayNid);
         g_app.trayAdded = 1;
     }
@@ -986,7 +986,7 @@ static void PaintWindow(HWND hwnd) {
 
     SelectObject(hdc, g_app.hFontTitle);
     SetTextColor(hdc, RGB(248, 250, 252));
-    TextOutW(hdc, 60, 8, L"NoWare Workstation v1.1.0  [Windows XP SP3 / 5.01]", 50);
+    TextOutW(hdc, 60, 8, L"NoWare Workstation v1.2.0  [Windows XP SP3 / 5.01]", 50);
     SelectObject(hdc, g_app.hFontSub);
     SetTextColor(hdc, RGB(148, 163, 184));
     TextOutW(hdc, 60, 35, g_app.hvStatus, lstrlenW(g_app.hvStatus));
@@ -1239,7 +1239,7 @@ extern "C" void WINAPI XpWinMainEntry() {
     SoftVmReset();
     RefreshShareItems();
 
-    AddLog(L"NoWare Workstation v1.1.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
+    AddLog(L"NoWare Workstation v1.2.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
     AddLog(L"All 6 Packs Active: Soft-x86 BIOS, VGA 80x25, Docker Compose, VHD Creator, Snapshots, Tray & Auto-Sync!");
 
     HINSTANCE hInst = GetModuleHandleW(NULL);
@@ -1259,7 +1259,7 @@ extern "C" void WINAPI XpWinMainEntry() {
 
     HWND hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES, L"NoWareXpWndClass",
-        L"NoWare Workstation v1.1.0 - Windows XP SP3 / 32-bit x86",
+        L"NoWare Workstation v1.2.0 - Windows XP SP3 / 32-bit x86",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1060, 680,
         NULL, NULL, hInst, NULL);
     g_app.hwnd = hwnd;

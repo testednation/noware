@@ -931,7 +931,7 @@ void RenderFrame() {
     DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
     DrawPanel(D2D1::RectF(20, 20, 48, 48), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
     DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, 21, 48, 48), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(L"NoWare v1.1", g_app.font_brand.Get(), D2D1::RectF(56, 17, 178, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
+    DrawTextBox(L"NoWare v1.2", g_app.font_brand.Get(), D2D1::RectF(56, 17, 178, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
     DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM Hypervisor • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(56, 39, 268, 56), D2D1::ColorF(0x8B949E, 1.0f));
 
     float bx = sidebar_w + 14.0f;
@@ -1169,7 +1169,7 @@ void MinimizeToTray() {
         g_app.tray_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.tray_nid.uCallbackMessage = WM_NOWARE_TRAY;
         g_app.tray_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_NOWARE_ICON));
-        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.1.0 — Click to restore Workstation", _TRUNCATE);
+        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.2.0 — Click to restore Workstation", _TRUNCATE);
         Shell_NotifyIconW(NIM_ADD, &g_app.tray_nid);
         g_app.tray_added = true;
     }
