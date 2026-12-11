@@ -1,0 +1,84 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+echo ================================================================
+echo  NoWare v1.1.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo ================================================================
+
+if not exist build\driver\noware_hv.sys (
+    call driver\build_driver.cmd || exit /b 1
+) else if /I "%~1"=="--driver" (
+    sc stop NoWareHV >nul 2>&1
+    call driver\build_driver.cmd || exit /b 1
+    sc start NoWareHV >nul 2>&1
+)
+
+call env.cmd
+
+if not exist build\obj\blk mkdir build\obj\blk
+if not exist build\obj\accel mkdir build\obj\accel
+if not exist build\obj\vmm mkdir build\obj\vmm
+if not exist build\obj\gpu mkdir build\obj\gpu
+if not exist build\obj\net mkdir build\obj\net
+if not exist build\obj\daemon mkdir build\obj\daemon
+if not exist build\obj\ui mkdir build\obj\ui
+
+echo.
+echo === [0/5] Compiling NoWare v1.1.0 Icon and Version Resource ===
+rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
+
+echo.
+echo === [1/5] Building Universal Disk Engine and Inspector (noware_blk.lib + noware-img.exe) ===
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
+   src\blk\blk_raw.cpp src\blk\blk_vhd.cpp src\blk\blk_vhdx.cpp ^
+   src\blk\blk_vmdk.cpp src\blk\blk_qcow2.cpp src\blk\blk_vdi.cpp ^
+   src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
+   /Fo:build\obj\blk\ || exit /b 1
+lib /nologo /OUT:build\noware_blk.lib build\obj\blk\*.obj || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\blk\noware_img.cpp build\noware_blk.lib build\obj\noware_x64.res /Fe:build\noware-img.exe /Fo:build\obj\blk\ || exit /b 1
+
+echo.
+echo === [2/5] Building Accelerator HAL + Soft-x86 BIOS Engine (noware_accel.lib) ===
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
+   src\accel\noware_hv_accel.cpp src\accel\whpx_accel.cpp src\accel\accel_factory.cpp ^
+   src\accel\soft_x86_accel.cpp ^
+   /Fo:build\obj\accel\ || exit /b 1
+lib /nologo /OUT:build\noware_accel.lib build\obj\accel\*.obj || exit /b 1
+
+echo.
+echo === [3/5] Building VMM Core, UEFI, vTPM2, Docker Compose, Profiles, SLIRP and 3D GPU ===
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
+   src\vmm\memory_bus.cpp src\vmm\x86_decode.cpp src\vmm\legacy_pc.cpp ^
+   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\tpm2.cpp ^
+   src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
+   src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
+   src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
+   src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
+   /Fo:build\obj\vmm\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
+   src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp ^
+   /Fo:build\obj\gpu\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
+   src\net\slirp_nat.cpp ^
+   /Fo:build\obj\net\ || exit /b 1
+lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj build\obj\net\*.obj || exit /b 1
+
+echo.
+echo === [4/5] Building nowared.exe, noware-cli.exe, and Native D3D11/D2D NoWare.exe ===
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib"
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
+   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib ^
+   /Fe:build\NoWare.exe /Fo:build\obj\ui\ /link /SUBSYSTEM:WINDOWS || exit /b 1
+
+echo.
+echo === [5/5] Building Automated Tests ===
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_blk.cpp build\noware_blk.lib /Fe:build\test_blk.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmm.cpp build\noware_accel.lib /Fe:build\test_vmm.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_pillars.cpp %COMMON_LIBS% /Fe:build\test_pillars.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_file_transfer_docker.cpp %COMMON_LIBS% /Fe:build\test_file_transfer_docker.exe /Fo:build\obj\ || exit /b 1
+
+echo.
+echo === ALL NOWARE v1.1.0 X64 TARGETS BUILT SUCCESSFULLY ===

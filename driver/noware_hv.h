@@ -1,0 +1,327 @@
+#pragma once
+
+#include <ntddk.h>
+#include <intrin.h>
+#include "../include/noware/ioctl.h"
+
+#define NW_POOL_TAG 'rWoN'
+
+/* Intel VMX MSRs */
+#define IA32_FEATURE_CONTROL        0x0000003Au
+#define IA32_APIC_BASE              0x0000001Bu
+#define IA32_SYSENTER_CS            0x00000174u
+#define IA32_SYSENTER_ESP           0x00000175u
+#define IA32_SYSENTER_EIP           0x00000176u
+#define IA32_DEBUGCTL               0x000001D9u
+#define IA32_PAT                    0x00000277u
+#define IA32_VMX_BASIC              0x00000480u
+#define IA32_VMX_PINBASED_CTLS      0x00000481u
+#define IA32_VMX_PROCBASED_CTLS     0x00000482u
+#define IA32_VMX_EXIT_CTLS          0x00000483u
+#define IA32_VMX_ENTRY_CTLS         0x00000484u
+#define IA32_VMX_MISC               0x00000485u
+#define IA32_VMX_CR0_FIXED0         0x00000486u
+#define IA32_VMX_CR0_FIXED1         0x00000487u
+#define IA32_VMX_CR4_FIXED0         0x00000488u
+#define IA32_VMX_CR4_FIXED1         0x00000489u
+#define IA32_VMX_PROCBASED_CTLS2    0x0000048Bu
+#define IA32_VMX_EPT_VPID_CAP       0x0000048Cu
+#define IA32_VMX_TRUE_PINBASED_CTLS 0x0000048Du
+#define IA32_VMX_TRUE_PROCBASED_CTLS 0x0000048Eu
+#define IA32_VMX_TRUE_EXIT_CTLS     0x0000048Fu
+#define IA32_VMX_TRUE_ENTRY_CTLS    0x00000490u
+#define IA32_EFER                   0xC0000080u
+#define IA32_STAR                   0xC0000081u
+#define IA32_LSTAR                  0xC0000082u
+#define IA32_CSTAR                  0xC0000083u
+#define IA32_FMASK                  0xC0000084u
+#define IA32_FS_BASE                0xC0000100u
+#define IA32_GS_BASE                0xC0000101u
+#define IA32_KERNEL_GS_BASE         0xC0000102u
+
+/* VMCS Control bits */
+#define PIN_BASED_EXT_INT_EXIT           (1u << 0)
+#define PIN_BASED_NMI_EXITING            (1u << 3)
+
+#define CPU_BASED_INTR_WINDOW_EXITING    (1u << 2)
+#define CPU_BASED_HLT_EXITING            (1u << 7)
+#define CPU_BASED_CR3_LOAD_EXITING       (1u << 15)
+#define CPU_BASED_CR3_STORE_EXITING      (1u << 16)
+#define CPU_BASED_UNCOND_IO_EXITING      (1u << 24)
+#define CPU_BASED_USE_MSR_BITMAPS        (1u << 28)
+#define CPU_BASED_ACTIVATE_SECONDARY     (1u << 31)
+
+#define CPU_BASED2_ENABLE_EPT            (1u << 1)
+#define CPU_BASED2_ENABLE_RDTSCP         (1u << 3)
+#define CPU_BASED2_ENABLE_VPID           (1u << 5)
+#define CPU_BASED2_UNRESTRICTED_GUEST    (1u << 7)
+#define CPU_BASED2_ENABLE_INVPCID        (1u << 12)
+
+#define VM_EXIT_HOST_ADDR_SPACE_SIZE     (1u << 9)
+#define VM_EXIT_SAVE_IA32_EFER           (1u << 20)
+#define VM_EXIT_LOAD_IA32_EFER           (1u << 21)
+
+#define VM_ENTRY_IA32E_MODE              (1u << 9)
+#define VM_ENTRY_LOAD_IA32_EFER          (1u << 15)
+
+/* VMCS Field Encodings */
+#define VMCS_VPID                        0x0000u
+#define VMCS_GUEST_ES_SEL                0x0800u
+#define VMCS_GUEST_CS_SEL                0x0802u
+#define VMCS_GUEST_SS_SEL                0x0804u
+#define VMCS_GUEST_DS_SEL                0x0806u
+#define VMCS_GUEST_FS_SEL                0x0808u
+#define VMCS_GUEST_GS_SEL                0x080Au
+#define VMCS_GUEST_LDTR_SEL              0x080Cu
+#define VMCS_GUEST_TR_SEL                0x080Eu
+#define VMCS_HOST_ES_SEL                 0x0C00u
+#define VMCS_HOST_CS_SEL                 0x0C02u
+#define VMCS_HOST_SS_SEL                 0x0C04u
+#define VMCS_HOST_DS_SEL                 0x0C06u
+#define VMCS_HOST_FS_SEL                 0x0C08u
+#define VMCS_HOST_GS_SEL                 0x0C0Au
+#define VMCS_HOST_TR_SEL                 0x0C0Cu
+
+#define VMCS_MSR_BITMAP                  0x2004u
+#define VMCS_EPT_POINTER                 0x201Au
+#define VMCS_GUEST_PHYS_ADDR             0x2400u
+#define VMCS_LINK_POINTER                0x2800u
+#define VMCS_GUEST_IA32_DEBUGCTL         0x2802u
+#define VMCS_GUEST_IA32_EFER             0x2806u
+#define VMCS_HOST_IA32_EFER              0x2C02u
+
+#define VMCS_PIN_BASED_CTLS              0x4000u
+#define VMCS_CPU_BASED_CTLS              0x4002u
+#define VMCS_EXCEPTION_BITMAP            0x4004u
+#define VMCS_VM_EXIT_CTLS                0x400Cu
+#define VMCS_VM_ENTRY_CTLS               0x4012u
+#define VMCS_VM_ENTRY_INTR_INFO          0x4016u
+#define VMCS_VM_ENTRY_EXCEPTION_ERR      0x4018u
+#define VMCS_VM_ENTRY_INSTR_LEN          0x401Au
+#define VMCS_CPU_BASED_CTLS2             0x401Eu
+
+#define VMCS_VM_INSTR_ERROR              0x4400u
+#define VMCS_EXIT_REASON                 0x4402u
+#define VMCS_EXIT_INTR_INFO              0x4404u
+#define VMCS_EXIT_INSTR_LEN              0x440Cu
+#define VMCS_EXIT_INSTR_INFO             0x440Eu
+
+#define VMCS_GUEST_ES_LIMIT              0x4800u
+#define VMCS_GUEST_CS_LIMIT              0x4802u
+#define VMCS_GUEST_SS_LIMIT              0x4804u
+#define VMCS_GUEST_DS_LIMIT              0x4806u
+#define VMCS_GUEST_FS_LIMIT              0x4808u
+#define VMCS_GUEST_GS_LIMIT              0x480Au
+#define VMCS_GUEST_LDTR_LIMIT            0x480Cu
+#define VMCS_GUEST_TR_LIMIT              0x480Eu
+#define VMCS_GUEST_GDTR_LIMIT            0x4810u
+#define VMCS_GUEST_IDTR_LIMIT            0x4812u
+#define VMCS_GUEST_ES_AR                 0x4814u
+#define VMCS_GUEST_CS_AR                 0x4816u
+#define VMCS_GUEST_SS_AR                 0x4818u
+#define VMCS_GUEST_DS_AR                 0x481Au
+#define VMCS_GUEST_FS_AR                 0x481Cu
+#define VMCS_GUEST_GS_AR                 0x481Eu
+#define VMCS_GUEST_LDTR_AR               0x4820u
+#define VMCS_GUEST_TR_AR                 0x4822u
+#define VMCS_GUEST_INTERRUPTIBILITY      0x4824u
+#define VMCS_GUEST_ACTIVITY_STATE        0x4826u
+#define VMCS_GUEST_SYSENTER_CS           0x482Au
+#define VMCS_HOST_SYSENTER_CS            0x4C00u
+
+#define VMCS_CR0_GUEST_HOST_MASK         0x6000u
+#define VMCS_CR4_GUEST_HOST_MASK         0x6002u
+#define VMCS_CR0_READ_SHADOW             0x6004u
+#define VMCS_CR4_READ_SHADOW             0x6006u
+#define VMCS_EXIT_QUALIFICATION          0x6400u
+#define VMCS_GUEST_LINEAR_ADDR           0x640Au
+
+#define VMCS_GUEST_CR0                   0x6800u
+#define VMCS_GUEST_CR3                   0x6802u
+#define VMCS_GUEST_CR4                   0x6804u
+#define VMCS_GUEST_ES_BASE               0x6806u
+#define VMCS_GUEST_CS_BASE               0x6808u
+#define VMCS_GUEST_SS_BASE               0x680Au
+#define VMCS_GUEST_DS_BASE               0x680Cu
+#define VMCS_GUEST_FS_BASE               0x680Eu
+#define VMCS_GUEST_GS_BASE               0x6810u
+#define VMCS_GUEST_LDTR_BASE             0x6812u
+#define VMCS_GUEST_TR_BASE               0x6814u
+#define VMCS_GUEST_GDTR_BASE             0x6816u
+#define VMCS_GUEST_IDTR_BASE             0x6818u
+#define VMCS_GUEST_DR7                   0x681Au
+#define VMCS_GUEST_RSP                   0x681Cu
+#define VMCS_GUEST_RIP                   0x681Eu
+#define VMCS_GUEST_RFLAGS                0x6820u
+#define VMCS_GUEST_SYSENTER_ESP          0x6824u
+#define VMCS_GUEST_SYSENTER_EIP          0x6826u
+
+#define VMCS_HOST_CR0                    0x6C00u
+#define VMCS_HOST_CR3                    0x6C02u
+#define VMCS_HOST_CR4                    0x6C04u
+#define VMCS_HOST_FS_BASE                0x6C06u
+#define VMCS_HOST_GS_BASE                0x6C08u
+#define VMCS_HOST_TR_BASE                0x6C0Au
+#define VMCS_HOST_GDTR_BASE              0x6C0Cu
+#define VMCS_HOST_IDTR_BASE              0x6C0Eu
+#define VMCS_HOST_SYSENTER_ESP           0x6C10u
+#define VMCS_HOST_SYSENTER_EIP           0x6C12u
+#define VMCS_HOST_RSP                    0x6C14u
+#define VMCS_HOST_RIP                    0x6C16u
+
+/* Intel SDM Appendix C Basic Exit Reasons */
+#define VMX_EXIT_EXCEPTION_NMI           0
+#define VMX_EXIT_EXTERNAL_INTERRUPT      1
+#define VMX_EXIT_TRIPLE_FAULT            2
+#define VMX_EXIT_INTR_WINDOW             7
+#define VMX_EXIT_CPUID                   10
+#define VMX_EXIT_HLT                     12
+#define VMX_EXIT_VMCALL                  18
+#define VMX_EXIT_CR_ACCESS               28
+#define VMX_EXIT_IO_INSTRUCTION          30
+#define VMX_EXIT_RDMSR                   31
+#define VMX_EXIT_WRMSR                   32
+#define VMX_EXIT_ENTRY_FAIL_GUEST        33
+#define VMX_EXIT_EPT_VIOLATION           48
+#define VMX_EXIT_EPT_MISCONFIG           49
+#define VMX_EXIT_XSETBV                  55
+
+#define NW_MAX_VMS        16
+#define NW_MAX_VCPUS      16
+#define NW_MAX_MEM_SLOTS  32
+
+/* Guest GPR register frame saved/restored by vmx_asm.asm */
+typedef struct _NW_GUEST_GPRS {
+    ULONG64 rax; /* 0x00 */
+    ULONG64 rbx; /* 0x08 */
+    ULONG64 rcx; /* 0x10 */
+    ULONG64 rdx; /* 0x18 */
+    ULONG64 rsi; /* 0x20 */
+    ULONG64 rdi; /* 0x28 */
+    ULONG64 rbp; /* 0x30 */
+    ULONG64 r8;  /* 0x38 */
+    ULONG64 r9;  /* 0x40 */
+    ULONG64 r10; /* 0x48 */
+    ULONG64 r11; /* 0x50 */
+    ULONG64 r12; /* 0x58 */
+    ULONG64 r13; /* 0x60 */
+    ULONG64 r14; /* 0x68 */
+    ULONG64 r15; /* 0x70 */
+    ULONG64 launched; /* 0x78: 0 = VMLAUNCH, 1 = VMRESUME */
+} NW_GUEST_GPRS;
+
+typedef struct _NW_EPT_PAGE {
+    LIST_ENTRY list;
+    PVOID va;
+    ULONG64 pa;
+} NW_EPT_PAGE;
+
+typedef struct _NW_MEM_SLOT {
+    BOOLEAN active;
+    ULONG32 flags;
+    ULONG64 gpa;
+    ULONG64 size;
+    ULONG64 hva;
+    PMDL mdl;
+} NW_MEM_SLOT;
+
+typedef struct _NW_VCPU {
+    BOOLEAN active;
+    ULONG32 vcpu_id;
+    PVOID vmcs_va;
+    ULONG64 vmcs_pa;
+    PVOID msr_bitmap_va;
+    ULONG64 msr_bitmap_pa;
+    NW_GUEST_GPRS gprs;
+    ULONG64 guest_rip;
+    ULONG64 guest_rsp;
+    ULONG64 guest_rflags;
+    ULONG64 guest_cr2;
+    ULONG64 guest_cr8;
+    ULONG64 guest_apic_base;
+    ULONG64 guest_star;
+    ULONG64 guest_lstar;
+    ULONG64 guest_cstar;
+    ULONG64 guest_fmask;
+    ULONG64 guest_kernel_gs_base;
+    ULONG64 guest_mtrr_def_type;
+    ULONG64 guest_pat;
+    BOOLEAN has_pending_irq;
+    struct nw_irq_inject pending_irq;
+    BOOLEAN vmcs_initialized;
+    struct nw_sregs cached_sregs;
+    FAST_MUTEX lock;
+} NW_VCPU;
+
+typedef struct _NW_VM {
+    BOOLEAN active;
+    ULONG32 vm_id;
+    PFILE_OBJECT owner_file;
+    PVOID ept_pml4_va;
+    ULONG64 ept_pml4_pa;
+    ULONG64 eptp;
+    LIST_ENTRY ept_pages;
+    NW_MEM_SLOT slots[NW_MAX_MEM_SLOTS];
+    NW_VCPU vcpus[NW_MAX_VCPUS];
+    FAST_MUTEX lock;
+} NW_VM;
+
+typedef struct _NW_CPU_STATE {
+    BOOLEAN vmx_enabled;
+    PVOID vmxon_va;
+    ULONG64 vmxon_pa;
+} NW_CPU_STATE;
+
+typedef struct _NW_GLOBAL {
+    BOOLEAN vmx_supported;
+    ULONG64 capabilities;
+    ULONG32 vmx_revision_id;
+    ULONG32 cpu_count;
+    NW_CPU_STATE* cpus;
+    NW_VM vms[NW_MAX_VMS];
+    FAST_MUTEX vm_table_lock;
+} NW_GLOBAL;
+
+extern NW_GLOBAL g_nw;
+
+#pragma pack(push, 1)
+typedef struct _NW_DT_REG {
+    USHORT limit;
+    ULONG64 base;
+} NW_DT_REG;
+#pragma pack(pop)
+
+/* MASM assembly helpers (vmx_asm.asm) */
+ULONG64 NwAsmVmxRun(NW_GUEST_GPRS* gprs);
+USHORT  NwAsmReadCs(void);
+USHORT  NwAsmReadDs(void);
+USHORT  NwAsmReadEs(void);
+USHORT  NwAsmReadFs(void);
+USHORT  NwAsmReadGs(void);
+USHORT  NwAsmReadSs(void);
+USHORT  NwAsmReadTr(void);
+USHORT  NwAsmReadLdtr(void);
+void    NwAsmSgdt(NW_DT_REG* out);
+void    NwAsmSidt(NW_DT_REG* out);
+void    NwAsmLgdt(const NW_DT_REG* in);
+void    NwAsmLidt(const NW_DT_REG* in);
+ULONG32 NwAsmLoadAr(USHORT sel);
+ULONG32 NwAsmInvept(ULONG64 type, void* desc);
+
+/* EPT functions (ept.c) */
+NTSTATUS NwEptInitVm(NW_VM* vm);
+void     NwEptDestroyVm(NW_VM* vm);
+NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req);
+BOOLEAN  NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len);
+BOOLEAN  NwTranslateGvaToGpa(NW_VM* vm, ULONG64 cr0, ULONG64 cr3, ULONG64 cr4, ULONG64 efer, ULONG64 gva, ULONG64* out_gpa);
+
+/* VMX functions (vmx.c) */
+NTSTATUS NwVmxGlobalInit(void);
+void     NwVmxGlobalShutdown(void);
+NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id);
+void     NwVcpuDestroy(NW_VCPU* vcpu);
+NTSTATUS NwVcpuGetRegs(NW_VCPU* vcpu, struct nw_regs* regs);
+NTSTATUS NwVcpuSetRegs(NW_VCPU* vcpu, const struct nw_regs* regs);
+NTSTATUS NwVcpuGetSregs(NW_VCPU* vcpu, struct nw_sregs* sregs);
+NTSTATUS NwVcpuSetSregs(NW_VCPU* vcpu, const struct nw_sregs* sregs);
+NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run);

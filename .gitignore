@@ -1,0 +1,15 @@
+build/
+release/
+snapshots/
+firmware/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.res
+*.pfx
+*.cer
+*.nwdiff
+*.nwsnap
+*.log

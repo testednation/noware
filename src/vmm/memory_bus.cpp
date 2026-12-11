@@ -1,0 +1,215 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include "noware/bus.h"
+#include <algorithm>
+#include <cstring>
+
+namespace noware::vmm {
+
+bool AddressSpace::Register(uint64_t base, uint64_t size, IIoDevice* dev) {
+    if (!dev || size == 0) return false;
+    std::lock_guard<std::mutex> lk(mtx_);
+    regions_.push_back({ base, size, dev });
+    return true;
+}
+
+void AddressSpace::Unregister(uint64_t base) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    regions_.erase(std::remove_if(regions_.begin(), regions_.end(),
+        [base](const BusRegion& r) { return r.base == base; }), regions_.end());
+}
+
+bool AddressSpace::Read(uint64_t addr, uint32_t size, uint64_t& out_val) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& r : regions_) {
+        if (addr >= r.base && addr < r.base + r.size) {
+            out_val = r.device->Read(addr - r.base, size);
+            return true;
+        }
+    }
+    out_val = ~0ULL;
+    return false;
+}
+
+bool AddressSpace::Write(uint64_t addr, uint32_t size, uint64_t value) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& r : regions_) {
+        if (addr >= r.base && addr < r.base + r.size) {
+            r.device->Write(addr - r.base, size, value);
+            return true;
+        }
+    }
+    return false;
+}
+
+GuestMemory::~GuestMemory() { Free(); }
+
+bool GuestMemory::Allocate(uint64_t size_bytes, std::string* err) {
+    Free();
+    size_bytes = (size_bytes + 0xFFFULL) & ~0xFFFULL;
+    void* p = VirtualAlloc(nullptr, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!p) {
+        if (err) *err = "VirtualAlloc(" + std::to_string(size_bytes) + ") failed";
+        return false;
+    }
+    base_ = static_cast<uint8_t*>(p);
+    size_ = size_bytes;
+    return true;
+}
+
+void GuestMemory::Free() {
+    if (base_) {
+        VirtualFree(base_, 0, MEM_RELEASE);
+        base_ = nullptr;
+        size_ = 0;
+    }
+}
+
+uint8_t* GuestMemory::HostPtr(uint64_t gpa, size_t len) const {
+    if (!base_ || gpa >= size_ || len > size_ - gpa) return nullptr;
+    return base_ + gpa;
+}
+
+bool GuestMemory::Read(uint64_t gpa, void* dst, size_t len) const {
+    uint8_t* p = HostPtr(gpa, len);
+    if (!p) return false;
+    std::memcpy(dst, p, len);
+    return true;
+}
+
+bool GuestMemory::Write(uint64_t gpa, const void* src, size_t len) const {
+    uint8_t* p = HostPtr(gpa, len);
+    if (!p) return false;
+    std::memcpy(p, src, len);
+    return true;
+}
+
+void IPciDevice::InitStandardConfig(uint16_t subsys_vendor, uint16_t subsys_id) {
+    std::memset(cfg_, 0, sizeof(cfg_));
+    uint16_t vid = VendorId(), did = DeviceId();
+    std::memcpy(cfg_ + 0x00, &vid, 2);
+    std::memcpy(cfg_ + 0x02, &did, 2);
+    uint16_t cmd = 0x0007; // IO + MEM + BusMaster
+    uint16_t status = 0x0010; // Capabilities list
+    std::memcpy(cfg_ + 0x04, &cmd, 2);
+    std::memcpy(cfg_ + 0x06, &status, 2);
+    cfg_[0x09] = ProgIf();
+    cfg_[0x0A] = SubClass();
+    cfg_[0x0B] = ClassCode();
+    std::memcpy(cfg_ + 0x2C, &subsys_vendor, 2);
+    std::memcpy(cfg_ + 0x2E, &subsys_id, 2);
+    cfg_[0x3D] = IrqPin();
+}
+
+void IPciDevice::ConfigureBar(int bar_index, uint64_t size, bool is_io, bool is_64bit) {
+    if (bar_index < 0 || bar_index >= 6) return;
+    bar_sizes_[bar_index] = size;
+    bar_is_io_[bar_index] = is_io;
+    bar_is_64_[bar_index] = is_64bit;
+    uint32_t val = is_io ? 1u : (is_64bit ? 4u : 0u);
+    std::memcpy(cfg_ + 0x10 + bar_index * 4, &val, 4);
+}
+
+uint32_t IPciDevice::ConfigRead(uint16_t offset, uint32_t size) {
+    if (offset + size > sizeof(cfg_)) return ~0u;
+    uint32_t val = 0;
+    std::memcpy(&val, cfg_ + offset, size);
+    return val;
+}
+
+void IPciDevice::ConfigWrite(uint16_t offset, uint32_t size, uint32_t value) {
+    if (offset + size > sizeof(cfg_)) return;
+    // Handle PCI BAR sizing probe (write 0xFFFFFFFF)
+    if (offset >= 0x10 && offset < 0x28 && size == 4) {
+        int idx = (offset - 0x10) / 4;
+        if (bar_sizes_[idx] != 0) {
+            if (value == 0xFFFFFFFFu) {
+                uint32_t mask = (uint32_t)(~(bar_sizes_[idx] - 1));
+                if (bar_is_io_[idx]) mask |= 1u;
+                std::memcpy(cfg_ + offset, &mask, 4);
+                return;
+            }
+            uint32_t base = bar_is_io_[idx] ? (value & ~3u) : (value & ~0xFu);
+            bar_addrs_[idx] = base;
+            uint32_t stored = base | (bar_is_io_[idx] ? 1u : (bar_is_64_[idx] ? 4u : 0u));
+            std::memcpy(cfg_ + offset, &stored, 4);
+            OnBarMapped(idx, base, bar_sizes_[idx], bar_is_io_[idx]);
+            return;
+        }
+    }
+    std::memcpy(cfg_ + offset, &value, size);
+}
+
+PciBus::PciBus(AddressSpace& pio, AddressSpace& mmio) : pio_(pio), mmio_(mmio) {}
+
+int PciBus::AttachDevice(uint8_t dev_num, std::shared_ptr<IPciDevice> dev) {
+    return AttachDeviceFn(dev_num, 0, std::move(dev), true);
+}
+
+int PciBus::AttachDeviceFn(uint8_t dev_num, uint8_t fn_num, std::shared_ptr<IPciDevice> dev, bool auto_bar) {
+    slots_.push_back({ dev_num, fn_num, dev });
+    if (auto_bar) {
+        uint32_t default_mmio = 0xC0000000u + (uint32_t)dev_num * 0x100000u;
+        dev->ConfigWrite(0x10, 4, default_mmio);
+    }
+    return dev_num;
+}
+
+IPciDevice* PciBus::FindDevice(uint8_t bus, uint8_t dev, uint8_t fn) const {
+    if (bus != 0) return nullptr;
+    for (const auto& s : slots_) {
+        if (s.dev_num == dev && s.fn_num == fn) return s.device.get();
+    }
+    return nullptr;
+}
+
+uint64_t PciBus::Read(uint64_t offset, uint32_t size) {
+    if (offset == 0) return config_addr_;
+    if (offset >= 4 && offset < 8) {
+        if ((config_addr_ & 0x80000000u) == 0) return ~0ULL;
+        uint8_t bus = (config_addr_ >> 16) & 0xFF;
+        uint8_t dev = (config_addr_ >> 11) & 0x1F;
+        uint8_t fn  = (config_addr_ >> 8) & 0x07;
+        uint16_t reg = (uint16_t)((config_addr_ & 0xFC) + (offset - 4));
+        if (auto* d = FindDevice(bus, dev, fn)) {
+            return d->ConfigRead(reg, size);
+        }
+        return ~0ULL;
+    }
+    return ~0ULL;
+}
+
+void PciBus::Write(uint64_t offset, uint32_t size, uint64_t value) {
+    if (offset == 0 && size == 4) {
+        config_addr_ = (uint32_t)value;
+        return;
+    }
+    if (offset >= 4 && offset < 8 && (config_addr_ & 0x80000000u)) {
+        uint8_t bus = (config_addr_ >> 16) & 0xFF;
+        uint8_t dev = (config_addr_ >> 11) & 0x1F;
+        uint8_t fn  = (config_addr_ >> 8) & 0x07;
+        uint16_t reg = (uint16_t)((config_addr_ & 0xFC) + (offset - 4));
+        if (auto* d = FindDevice(bus, dev, fn)) {
+            d->ConfigWrite(reg, size, (uint32_t)value);
+        }
+    }
+}
+
+uint64_t PciBus::EcamRead(uint64_t offset, uint32_t size) {
+    uint8_t bus = (uint8_t)((offset >> 20) & 0xFF);
+    uint8_t dev = (uint8_t)((offset >> 15) & 0x1F);
+    uint8_t fn  = (uint8_t)((offset >> 12) & 0x07);
+    uint16_t reg = (uint16_t)(offset & 0xFFF);
+    if (auto* d = FindDevice(bus, dev, fn)) return d->ConfigRead(reg, size);
+    return ~0ULL;
+}
+
+void PciBus::EcamWrite(uint64_t offset, uint32_t size, uint64_t value) {
+    uint8_t bus = (uint8_t)((offset >> 20) & 0xFF);
+    uint8_t dev = (uint8_t)((offset >> 15) & 0x1F);
+    uint8_t fn  = (uint8_t)((offset >> 12) & 0x07);
+    uint16_t reg = (uint16_t)(offset & 0xFFF);
+    if (auto* d = FindDevice(bus, dev, fn)) d->ConfigWrite(reg, size, (uint32_t)value);
+}
+
+} // namespace noware::vmm

@@ -1,0 +1,2 @@
+@echo off
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\NoWare.lnk'); $s.TargetPath='C:\Users\Administrator\Documents\NoWare\build\NoWare.exe'; $s.WorkingDirectory='C:\Users\Administrator\Documents\NoWare'; $s.Description='NoWare - Native KVM-Class Hypervisor & 3D Workstation'; $s.Save(); Write-Host 'Created Desktop shortcut: NoWare.lnk'"

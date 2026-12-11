@@ -1,0 +1,76 @@
+<p align="center">
+  <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
+</p>
+
+<h1 align="center">NoWare Workstation v1.1.0</h1>
+
+<p align="center">
+  <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
+  Built from scratch for Windows 11/10 (x64 & 32-bit x86) and genuine <strong>Windows XP SP3 (5.01)</strong>
+</p>
+
+---
+
+## Highlights & Feature Matrix
+
+| Feature | Modern x64 (`NoWare-v1.1.0-x64.exe`) | 32-bit x86 (`NoWare-v1.1.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.1.0-XP-x86.exe`) |
+|---|:---:|:---:|:---:|
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
+| **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
+| **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
+| **Universal Disk Engine** | RAW, ISO, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
+| **Docker Replacement** | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Service Cards | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Cards | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
+| **File/Folder Drag & Drop** | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync + Export | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync | `WM_DROPFILES` + Recursive Share + Live Auto-Sync + Export |
+| **Snapshots & Portability** | Live sparse `.nwsnap` RAM/vCPU + `.nwvm` Library + Tray + USB Mode | Live sparse `.nwsnap` + `.nwvm` + Tray + USB Mode | `.nwsnap` RAM/CPU Save/Restore + Tray + Portable USB (`portable.flag`) |
+
+---
+
+## What's New in `v1.1.0`
+
+1. **Live Interactive Console & Clipboard Sync**: Type directly into booted Linux/UEFI/BIOS guest consoles (`COM1` / `INT 16h` / PS/2) or click **Paste** to stream host clipboard text straight into the guest.
+2. **Bootable Soft-x86 CPU + BIOS Interrupt Engine**: Real-mode x86 CPU emulator with `INT 10h` VGA `80×25`, `INT 13h` disk/floppy reads, `INT 16h` keyboard, `INT 1Ah` clock, and `COM1` — boots real boot sectors on Windows XP SP3 with **zero VT-x hardware** and acts as a software fallback on modern PCs.
+3. **Full Docker Engine Replacement & Compose Project Launcher**:
+   - Hosts live Docker HTTP/1.1 API on **`\\.\pipe\docker_engine`** and **`tcp://127.0.0.1:2375`** (`/_ping`, `/version`, `/info`, `/containers/create`, `/start`, `/stop`, `/logs`, `/remove`, `/containers/json`, `/images/create`, `/images/json`).
+   - Drop or right-click any `docker-compose.yml` or `Dockerfile` to parse services into live **Service Cards**, auto-map `ports:` into SLIRP NAT, and stage project files into the guest share.
+4. **Visual Disk Creator, Format Converter & Snapshot Time-Machine**: Create new VHD/VHDX/QCOW2/RAW disks, convert between formats, inspect MBR/GPT partitions (`noware-img inspect`), compact sparse disks, and capture/restore `.nwsnap` snapshots.
+5. **Multi-VM Library (`.nwvm`), Beginner Wizard, System Tray & Portable USB Mode**: Click **+ New VM** for 1-click OS presets, minimize to the Windows notification tray (`Shell_NotifyIconW`) with our custom multi-resolution **NoWare** icon, or drop `portable.flag` next to the EXE for self-contained USB operation.
+6. **Host-Proxied SLIRP NAT (ARP/DHCP/ICMP/DNS) + Live Two-Way Folder Auto-Sync**: Built-in user-mode networking forwards guest DNS queries (`UDP 53`) via Winsock2 with zero TAP drivers, and `FindFirstChangeNotificationW` auto-refreshes `NoWareShare` in real time.
+7. **Native `WSLReloaded` Integration**: `nowared.exe` bridges `\\.\pipe\noware-vmm-ctl` and VirtIO-VSOCK (`127.0.0.1:51900`) directly into `WSLReloaded`'s `computecore.dll`.
+
+---
+
+## Quick Start
+
+### 1. Run Prebuilt `v1.1.0` Releases
+Download from the **GitLab Releases** page:
+- **`NoWare-v1.1.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + optional Docker registration).
+- **`NoWare-v1.1.0-x64-Portable.zip`** / **`NoWare-v1.1.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v1.1.0-x86-Portable.zip`** / **`NoWare-v1.1.0-x86.exe`** — Native 32-bit x86 Workstation.
+- **`NoWare-v1.1.0-XP-SP3-Portable.zip`** / **`NoWare-v1.1.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.1.0-XP-x86.exe`.
+
+### 2. Register as Your System Docker Engine Replacement
+```cmd
+register_docker_replacement.cmd
+```
+This configures `DOCKER_HOST=npipe:////./pipe/docker_engine`, creates Docker context `noware` in `~/.docker/config.json`, sets `NOWARE_BACKEND=1`, and adds **"Launch Docker Project with NoWare"** to the Windows Explorer right-click menu on `.yml`/`.yaml` files and folders.
+
+### 3. Build from Source (MSVC + Windows SDK/WDK)
+```cmd
+:: Build 64-bit x64 suite (Ring-0 driver, disk engine, VMM, daemon, CLI, D3D11/D2D UI, tests)
+build.cmd
+
+:: Build native 32-bit x86 AND true Windows XP SP3 (5.01) editions
+build_x86_xp.cmd
+
+:: Run full automated verification suite (disk formats, VT-x/EPT, UEFI OVMF, Pillars, WSLReloaded)
+pwsh -NoProfile -ExecutionPolicy Bypass -File run_tests.ps1
+```
+
+### 4. Boot-Test Alpine Linux Directly on Ring-0 Intel VT-x/EPT
+```cmd
+build\noware-cli.exe run --mem 512 --seconds 5 ^
+  --kernel firmware\alpine\boot\vmlinuz-virt ^
+  --initrd firmware\alpine\boot\initramfs-virt ^
+  --disk "C:\Program Files\VMware-WSL\distro.vhd"
+```

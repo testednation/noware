@@ -1,0 +1,494 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include "noware/vmm.h"
+#include "noware/ipc.h"
+#include <chrono>
+#include <cstring>
+
+namespace noware::vmm {
+
+namespace {
+
+// Translate guest virtual address -> guest physical address for String I/O (REP INS/OUTS)
+bool TranslateGva(const GuestMemory& mem, const nw_sregs& sr, uint64_t gva, uint64_t& out_gpa) {
+    if ((sr.cr0 & (1ULL << 31)) == 0) {
+        out_gpa = gva;
+        return true;
+    }
+    if (sr.efer & (1ULL << 10)) { // 64-bit 4-level paging
+        uint64_t pml4e = 0, pdpte = 0, pde = 0, pte = 0;
+        if (!mem.Read((sr.cr3 & 0x000FFFFFFFFFF000ULL) + (((gva >> 39) & 0x1FF) * 8), &pml4e, 8) || !(pml4e & 1)) return false;
+        if (!mem.Read((pml4e & 0x000FFFFFFFFFF000ULL) + (((gva >> 30) & 0x1FF) * 8), &pdpte, 8) || !(pdpte & 1)) return false;
+        if (pdpte & 0x80) { out_gpa = (pdpte & 0x000FFFFFC0000000ULL) | (gva & 0x3FFFFFFFULL); return true; }
+        if (!mem.Read((pdpte & 0x000FFFFFFFFFF000ULL) + (((gva >> 21) & 0x1FF) * 8), &pde, 8) || !(pde & 1)) return false;
+        if (pde & 0x80) { out_gpa = (pde & 0x000FFFFFFFE00000ULL) | (gva & 0x1FFFFFULL); return true; }
+        if (!mem.Read((pde & 0x000FFFFFFFFFF000ULL) + (((gva >> 12) & 0x1FF) * 8), &pte, 8) || !(pte & 1)) return false;
+        out_gpa = (pte & 0x000FFFFFFFFFF000ULL) | (gva & 0xFFFULL);
+        return true;
+    }
+    if (sr.cr4 & (1ULL << 5)) { // 32-bit PAE
+        uint64_t pdpte = 0, pde = 0, pte = 0;
+        if (!mem.Read((sr.cr3 & 0xFFFFFFE0ULL) + (((gva >> 30) & 3) * 8), &pdpte, 8) || !(pdpte & 1)) return false;
+        if (!mem.Read((pdpte & 0x000FFFFFFFFFF000ULL) + (((gva >> 21) & 0x1FF) * 8), &pde, 8) || !(pde & 1)) return false;
+        if (pde & 0x80) { out_gpa = (pde & 0x000FFFFFFFE00000ULL) | (gva & 0x1FFFFFULL); return true; }
+        if (!mem.Read((pde & 0x000FFFFFFFFFF000ULL) + (((gva >> 12) & 0x1FF) * 8), &pte, 8) || !(pte & 1)) return false;
+        out_gpa = (pte & 0x000FFFFFFFFFF000ULL) | (gva & 0xFFFULL);
+        return true;
+    }
+    uint32_t pde = 0, pte = 0;
+    if (!mem.Read((sr.cr3 & 0xFFFFF000u) + (((gva >> 22) & 0x3FF) * 4), &pde, 4) || !(pde & 1)) return false;
+    if ((sr.cr4 & 0x10) && (pde & 0x80)) { out_gpa = (pde & 0xFFC00000u) | (gva & 0x3FFFFFu); return true; }
+    if (!mem.Read((pde & 0xFFFFF000u) + (((gva >> 12) & 0x3FF) * 4), &pte, 4) || !(pte & 1)) return false;
+    out_gpa = (pte & 0xFFFFF000u) | (gva & 0xFFFu);
+    return true;
+}
+
+} // namespace
+
+VmMachine::VmMachine(const VmConfig& cfg) : cfg_(cfg) {}
+
+VmMachine::~VmMachine() { Stop(); }
+
+void VmMachine::SetSerialOutputCallback(Uart16550::TxCallback cb) {
+    serial_cb_ = std::move(cb);
+    if (uart_) uart_->SetTxCallback(serial_cb_);
+}
+
+bool VmMachine::Start(std::string* err) {
+    if (running_.load()) return true;
+
+    accel_ = accel::CreateAccelerator(cfg_.accelerator, err);
+    if (!accel_) return false;
+
+    uint64_t ram_bytes = cfg_.memory_mb * 1024ULL * 1024ULL;
+    if (ram_bytes < 64ULL * 1024 * 1024) ram_bytes = 64ULL * 1024 * 1024;
+    if (ram_bytes > 0xB0000000ULL) ram_bytes = 0xB0000000ULL; // Keep below 3GB PCI MMIO hole
+    if (!mem_.Allocate(ram_bytes, err)) return false;
+
+    // Map guest RAM in 512MB-max EPT slots so Ring-0 MDL limits are always respected
+    uint64_t mapped = 0;
+    uint32_t slot = 0;
+    while (mapped < ram_bytes) {
+        uint64_t chunk = std::min<uint64_t>(ram_bytes - mapped, 512ULL * 1024 * 1024);
+        if (!accel_->SetMemoryRegion(slot++, mapped, chunk, mem_.Base() + mapped, 0, err)) return false;
+        mapped += chunk;
+    }
+
+    // Allocate & EPT-map 16 MB Linear Framebuffer VRAM at 0xE0000000 (for UEFI GOP / Bochs VBE!)
+    vram_size_ = 16 * 1024 * 1024;
+    vram_alloc_ = VirtualAlloc(nullptr, vram_size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (vram_alloc_) {
+        std::memset(vram_alloc_, 0, vram_size_);
+        accel_->SetMemoryRegion(18, 0xE0000000ULL, vram_size_, vram_alloc_, 0, nullptr);
+    }
+
+    // Initialize platform chipset & buses
+    irq_ = std::make_unique<InterruptController>();
+    pci_ = std::make_unique<PciBus>(pio_, mmio_);
+    uart_ = std::make_unique<Uart16550>(irq_.get(), 4);
+    if (serial_cb_) uart_->SetTxCallback(serial_cb_);
+    legacy_ = std::make_unique<PitCmosPs2>(irq_.get(), ram_bytes);
+    dbgcon_ = CreateQemuDebugConsole([this](char c) {
+        if (serial_cb_) serial_cb_(c);
+    });
+    fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, (uint16_t)std::max(1u, cfg_.vcpus));
+    lapic_  = CreateLocalApicMmio();
+    ioapic_ = CreateIoApicMmio();
+
+    // Register legacy PC + UEFI platform I/O ports (preserving absolute port numbers for multi-range devices!)
+    auto reg_alias = [&](uint64_t base, uint64_t size, IIoDevice* target) {
+        auto a = std::make_unique<PortAliasDevice>(target, base);
+        pio_.Register(base, size, a.get());
+        port_aliases_.push_back(std::move(a));
+    };
+    reg_alias(0x020, 0x02, irq_.get());
+    reg_alias(0x0A0, 0x02, irq_.get());
+    reg_alias(0x040, 0x04, legacy_.get());
+    reg_alias(0x060, 0x05, legacy_.get());
+    reg_alias(0x070, 0x02, legacy_.get());
+    reg_alias(0x092, 0x01, legacy_.get());
+    pio_.Register(0x3F8, 0x08, uart_.get());
+    pio_.Register(0x402, 0x01, dbgcon_.get());
+    pio_.Register(0x510, 0x0C, fw_cfg_.get());
+    pio_.Register(0xCF8, 0x08, pci_.get());
+
+    // Register APIC & vTPM 2.0 CRB MMIO
+    mmio_.Register(0xFEC00000ULL, 0x1000, ioapic_.get());
+    mmio_.Register(0xFEE00000ULL, 0x1000, lapic_.get());
+    if (cfg_.enable_tpm2) {
+        vtpm2_ = CreateVtpm2CrbDevice();
+        mmio_.Register(0xFED40000ULL, 0x5000, vtpm2_.get());
+    }
+
+    // Attach i440FX Host Bridge (0:0.0), PIIX3 ISA (0:1.0), PIIX3 IDE (0:1.1), PIIX4 ACPI PM (0:1.3)
+    pci_->AttachDeviceFn(0, 0, CreateI440fxHostBridge(), false);
+    pci_->AttachDeviceFn(1, 0, CreatePiix3IsaBridge(), false);
+    pci_->AttachDeviceFn(1, 1, CreatePiix3IdePci(), false);
+    IIoDevice* pm_io = nullptr;
+    pci_->AttachDeviceFn(1, 3, CreatePiix4PmDevice([this]() { running_.store(false); }, &pm_io), false);
+    if (pm_io) pio_.Register(0x0600, 0x40, pm_io);
+
+    // Attach Bochs/QEMU UEFI GOP VGA at PCI 0:2.0 (so OVMF QemuVideoDxe lights up 1024x768 GOP graphics!)
+    IIoDevice* bochs_vbe_io = nullptr;
+    auto bochs_vga = CreateBochsVgaDevice(static_cast<uint8_t*>(vram_alloc_), vram_size_, fb_, &bochs_vbe_io, &bochs_vga_flush_);
+    pci_->AttachDeviceFn(2, 0, bochs_vga, false);
+    if (bochs_vbe_io) pio_.Register(0x01CE, 0x03, bochs_vbe_io);
+
+    // Attach 3D GPU (SVGA3D-DX11 for Windows 3D, or VirtIO-GPU 2D/3D) at PCI 0:3.0
+    uint8_t next_pci_dev = 3;
+    if (cfg_.gpu_mode == gpu::GpuMode::Svga3d) {
+        svga3d_ = std::make_shared<Svga3dPciDevice>(mem_, fb_, *irq_, 10);
+        if (cfg_.enable_3d) svga3d_->InitHostD3D11();
+        pci_->AttachDevice(next_pci_dev, svga3d_);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, svga3d_.get());
+        pio_.Register(0x1070, 0x08, svga3d_.get());
+        next_pci_dev++;
+    } else {
+        vgpu_ = std::make_shared<VirtioGpuDevice>(mem_, fb_, *irq_, 10);
+        pci_->AttachDevice(next_pci_dev, vgpu_);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, vgpu_.get());
+        next_pci_dev++;
+    }
+
+    // Attach VirtIO-SCSI controller (live hotplug for WSLReloaded/Docker!)
+    scsi_ = std::make_shared<VirtioScsiDevice>(mem_, *irq_, 11);
+    pci_->AttachDevice(next_pci_dev, scsi_);
+    mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, scsi_.get());
+    next_pci_dev++;
+
+    // Attach disks to IDE (so OVMF UEFI boots VHD/VHDX/VMDK/QCOW2 & ISO immediately!) + VirtIO-BLK/SCSI
+    std::unique_ptr<blk::IBlockDevice> ide_primary_master;
+    std::unique_ptr<blk::IBlockDevice> ide_secondary_master;
+
+    if (!cfg_.iso_path.empty()) {
+        ide_secondary_master = blk::OpenDisk(cfg_.iso_path, true, blk::DiskFormat::Iso, err);
+        if (!ide_secondary_master) return false;
+    }
+
+    for (const auto& da : cfg_.disks) {
+        auto disk = blk::OpenDisk(da.path, da.read_only || da.use_cow_overlay, da.format, err);
+        if (!disk) return false;
+        if (da.use_cow_overlay) {
+            disk = blk::OpenCowOverlay(std::move(disk), da.cow_path, 65536, err);
+            if (!disk) return false;
+        }
+        if (da.bus == "ide" || (!ide_primary_master && cfg_.firmware == FirmwareMode::Uefi && da.bus != "virtio-scsi")) {
+            if (!ide_primary_master && disk->Info().format != blk::DiskFormat::Iso) {
+                ide_primary_master = std::move(disk);
+                continue;
+            } else if (!ide_secondary_master && disk->Info().format == blk::DiskFormat::Iso) {
+                ide_secondary_master = std::move(disk);
+                continue;
+            }
+        }
+        if (da.bus == "virtio-scsi") {
+            scsi_->HotAttachLun(da.lun, std::move(disk));
+        } else {
+            auto blk_dev = std::make_shared<VirtioBlkDevice>(mem_, *irq_, 11, std::move(disk));
+            pci_->AttachDevice(next_pci_dev, blk_dev);
+            mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, blk_dev.get());
+            blk_devs_.push_back(blk_dev);
+            next_pci_dev++;
+        }
+    }
+
+    ide0_ = CreateIdeChannel(*irq_, 14, std::move(ide_primary_master), nullptr);
+    ide1_ = CreateIdeChannel(*irq_, 15, std::move(ide_secondary_master), nullptr);
+    pio_.Register(0x01F0, 0x08, ide0_.get());
+    pio_.Register(0x0170, 0x08, ide1_.get());
+    // IDE Alternate Status / Device Control ports (0x3F6 primary, 0x376 secondary) map to offset 7 (status)
+    reg_alias(0x03F6, 0x01, ide0_.get());
+    reg_alias(0x0376, 0x01, ide1_.get());
+
+    // Attach VirtIO-VSOCK (for WSLReloaded AF_HYPERV -> AF_VSOCK bridge!)
+    if (cfg_.enable_vsock) {
+        vsock_ = std::make_shared<VirtioVsockDevice>(mem_, *irq_, 12, cfg_.vsock_cid);
+        pci_->AttachDevice(next_pci_dev, vsock_);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, vsock_.get());
+        vsock_->StartHostListener(ipc::kDefaultVsockTcpPort);
+        next_pci_dev++;
+    }
+
+    // Attach VirtIO-Net (backed by Zero-Config User-Mode SLIRP NAT/DHCP/ARP/ICMP!)
+    if (cfg_.enable_net) {
+        auto net = std::make_shared<VirtioNetDevice>(mem_, *irq_, 13);
+        pci_->AttachDevice(next_pci_dev, net);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, net.get());
+        extra_pci_devs_.push_back(net);
+        next_pci_dev++;
+    }
+
+    // Attach VirtIO-FS Shared Folder, VirtIO-Balloon, VirtIO-SND Audio, USB 3.0 xHCI
+    {
+        std::wstring share_dir = cfg_.shared_folder_path;
+        if (share_dir.empty()) {
+            share_dir = L"C:\\Users\\Administrator\\Documents\\NoWareShare";
+        }
+        auto fs_dev = CreateVirtioFsDevice(mem_, *irq_, 11, "noware", share_dir);
+        pci_->AttachDevice(next_pci_dev, fs_dev);
+        extra_pci_devs_.push_back(fs_dev);
+        next_pci_dev++;
+    }
+    if (cfg_.enable_balloon) {
+        auto bal = CreateVirtioBalloonDevice(mem_, *irq_, 11);
+        pci_->AttachDevice(next_pci_dev, bal);
+        extra_pci_devs_.push_back(bal);
+        next_pci_dev++;
+    }
+    if (cfg_.enable_audio) {
+        auto snd = CreateVirtioSndDevice(mem_, *irq_, 10);
+        pci_->AttachDevice(next_pci_dev, snd);
+        extra_pci_devs_.push_back(snd);
+        next_pci_dev++;
+    }
+    if (cfg_.enable_usb_xhci) {
+        IIoDevice* xhci_io = nullptr;
+        auto xhci = CreateXhciUsbController(&xhci_io);
+        pci_->AttachDevice(next_pci_dev, xhci);
+        if (xhci_io) mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x4000, xhci_io);
+        extra_pci_devs_.push_back(xhci);
+        next_pci_dev++;
+    }
+
+    // Create vCPUs
+    uint32_t ncpus = (cfg_.vcpus > 0 && cfg_.vcpus <= 16) ? cfg_.vcpus : 1;
+    for (uint32_t i = 0; i < ncpus; ++i) {
+        auto vc = accel_->CreateVcpu(i, err);
+        if (!vc) return false;
+        vcpus_.push_back(std::move(vc));
+    }
+
+    // Boot selected firmware / kernel!
+    if (cfg_.firmware == FirmwareMode::DirectLinux && !cfg_.kernel_path.empty()) {
+        if (!LoadLinuxBzImage(mem_, *vcpus_[0], cfg_.kernel_path, cfg_.initrd_path, cfg_.kernel_cmdline, err)) {
+            return false;
+        }
+    } else if (cfg_.firmware == FirmwareMode::Uefi &&
+               GetFileAttributesW(cfg_.ovmf_code_path.c_str()) != INVALID_FILE_ATTRIBUTES)
+    {
+        if (!LoadUefiFirmware(*accel_, mem_, *vcpus_[0], cfg_.ovmf_code_path, cfg_.ovmf_vars_path,
+                              &rom_alloc_, &rom_size_, err)) {
+            return false;
+        }
+    } else {
+        if (!LoadBuiltInBootMonitor(mem_, *vcpus_[0], cfg_, err)) {
+            return false;
+        }
+    }
+
+    running_.store(true);
+    paused_.store(false);
+    vcpu_threads_.emplace_back(&VmMachine::VcpuThreadMain, this, 0);
+    return true;
+}
+
+void VmMachine::Stop() {
+    if (!running_.exchange(false)) return;
+    for (auto& vc : vcpus_) {
+        if (vc) vc->CancelRun();
+    }
+    for (auto& t : vcpu_threads_) {
+        if (t.joinable()) t.join();
+    }
+    vcpu_threads_.clear();
+    if (vsock_) vsock_->StopHostListener();
+    vcpus_.clear();
+    blk_devs_.clear();
+    svga3d_.reset();
+    vgpu_.reset();
+    scsi_.reset();
+    vsock_.reset();
+    ide0_.reset();
+    ide1_.reset();
+    vtpm2_.reset();
+    extra_pci_devs_.clear();
+    port_aliases_.clear();
+    accel_.reset();
+    if (rom_alloc_) { VirtualFree(rom_alloc_, 0, MEM_RELEASE); rom_alloc_ = nullptr; rom_size_ = 0; }
+    if (vram_alloc_) { VirtualFree(vram_alloc_, 0, MEM_RELEASE); vram_alloc_ = nullptr; vram_size_ = 0; }
+    mem_.Free();
+}
+
+void VmMachine::Pause(bool pause) { paused_.store(pause); }
+
+bool VmMachine::HotAttachDisk(int lun, const std::wstring& path, bool read_only, std::string* err) {
+    if (!scsi_) {
+        if (err) *err = "VirtIO-SCSI controller not active";
+        return false;
+    }
+    auto d = blk::OpenDisk(path, read_only, blk::DiskFormat::Auto, err);
+    if (!d) return false;
+    return scsi_->HotAttachLun(lun, std::move(d));
+}
+
+bool VmMachine::HotDetachDisk(int lun) {
+    return scsi_ ? scsi_->HotDetachLun(lun) : false;
+}
+
+bool VmMachine::SaveSnapshot(const std::wstring& path, uint64_t* out_bytes, std::string* err) {
+    if (!running_.load() || vcpus_.empty()) {
+        if (err) *err = "VM must be running to capture a live snapshot";
+        return false;
+    }
+    bool was_paused = paused_.exchange(true);
+    Sleep(40); // Let vCPU thread settle cleanly at pause gate
+    bool ok = SaveVmSnapshotFile(path, mem_, *vcpus_[0], (uint32_t)vcpus_.size(), out_bytes, err);
+    paused_.store(was_paused);
+    return ok;
+}
+
+bool VmMachine::RestoreSnapshot(const std::wstring& path, std::string* err) {
+    if (!running_.load() || vcpus_.empty()) {
+        if (err) *err = "VM must be running to restore a live snapshot";
+        return false;
+    }
+    bool was_paused = paused_.exchange(true);
+    Sleep(40);
+    bool ok = RestoreVmSnapshotFile(path, mem_, *vcpus_[0], err);
+    paused_.store(was_paused);
+    return ok;
+}
+
+void VmMachine::SendKey(uint8_t scancode) {
+    if (legacy_) legacy_->PushScancode(scancode);
+}
+
+void VmMachine::SendSerialInput(const std::string& text) {
+    if (!uart_) return;
+    for (char c : text) uart_->PushRxByte((uint8_t)c);
+}
+
+void VmMachine::VcpuThreadMain(uint32_t idx) {
+    auto* vc = vcpus_[idx].get();
+    auto t0 = std::chrono::steady_clock::now();
+    auto last_fb_flush = t0;
+
+    while (running_.load()) {
+        if (paused_.load()) {
+            Sleep(20);
+            continue;
+        }
+
+        // Periodically flush UEFI GOP / Bochs VBE linear framebuffer to UI (~30 FPS)
+        auto now = std::chrono::steady_clock::now();
+        if (bochs_vga_flush_ && std::chrono::duration_cast<std::chrono::milliseconds>(now - last_fb_flush).count() >= 33) {
+            bochs_vga_flush_();
+            last_fb_flush = now;
+        }
+
+        // Inject pending interrupt if any
+        uint32_t vec = 0;
+        if (irq_->PopPendingVector(vec)) {
+            nw_irq_inject inj{};
+            inj.vector = vec;
+            inj.type = 0;
+            vc->InjectIrq(inj);
+        }
+
+        nw_run_vcpu run{};
+        if (!vc->Run(run)) {
+            Sleep(10);
+            continue;
+        }
+        exits_++;
+
+        switch (run.exit_reason) {
+            case NW_EXIT_IO: {
+                io_exits_++;
+                if (run.u.io.is_string) {
+                    // Full REP INS / REP OUTS string I/O handler (vital for OVMF fw_cfg & IDE!)
+                    nw_regs regs{};
+                    nw_sregs sregs{};
+                    vc->GetRegs(regs);
+                    vc->GetSregs(sregs);
+                    bool df = (regs.rflags & 0x400ULL) != 0;
+                    uint32_t sz = run.u.io.size ? run.u.io.size : 1;
+                    uint64_t count = run.u.io.is_rep ? regs.rcx : 1;
+                    bool is_64 = (sregs.efer & (1ULL << 10)) != 0;
+                    int64_t step = df ? -(int64_t)sz : (int64_t)sz;
+
+                    for (uint64_t i = 0; i < count; ++i) {
+                        uint64_t gva = (run.u.io.direction == 0)
+                            ? (is_64 ? regs.rdi : (sregs.es.base + (regs.rdi & 0xFFFFFFFFULL)))
+                            : (is_64 ? regs.rsi : (sregs.ds.base + (regs.rsi & 0xFFFFFFFFULL)));
+                        uint64_t gpa = 0;
+                        if (TranslateGva(mem_, sregs, gva, gpa)) {
+                            if (run.u.io.direction == 0) { // INS: port -> memory
+                                uint64_t val = 0;
+                                pio_.Read(run.u.io.port, sz, val);
+                                mem_.Write(gpa, &val, sz);
+                            } else { // OUTS: memory -> port
+                                uint64_t val = 0;
+                                mem_.Read(gpa, &val, sz);
+                                pio_.Write(run.u.io.port, sz, val);
+                            }
+                        }
+                        if (run.u.io.direction == 0) regs.rdi = (uint64_t)((int64_t)regs.rdi + step);
+                        else regs.rsi = (uint64_t)((int64_t)regs.rsi + step);
+                    }
+                    if (run.u.io.is_rep) regs.rcx = 0;
+                    vc->SetRegs(regs);
+                } else if (run.u.io.direction == 1) { // OUT
+                    pio_.Write(run.u.io.port, run.u.io.size, run.u.io.data);
+                } else { // IN
+                    uint64_t val = 0;
+                    pio_.Read(run.u.io.port, run.u.io.size, val);
+                    nw_regs regs{};
+                    vc->GetRegs(regs);
+                    if (run.u.io.size == 1) regs.rax = (regs.rax & ~0xFFULL) | (val & 0xFFULL);
+                    else if (run.u.io.size == 2) regs.rax = (regs.rax & ~0xFFFFULL) | (val & 0xFFFFULL);
+                    else regs.rax = val & 0xFFFFFFFFULL;
+                    vc->SetRegs(regs);
+                }
+                break;
+            }
+
+            case NW_EXIT_MMIO:
+                mmio_exits_++;
+                EmulateMmioInstruction(*vc, run, mmio_);
+                break;
+
+            case NW_EXIT_HLT: {
+                if (bochs_vga_flush_) bochs_vga_flush_();
+                if (cfg_.firmware != FirmwareMode::Uefi && svga3d_ && svga3d_->Is3dActive()) {
+                    float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+                    svga3d_->RenderDemo3DFrame(elapsed);
+                }
+                Sleep(16);
+                break;
+            }
+
+            case NW_EXIT_SHUTDOWN:
+                running_.store(false);
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+VmTelemetry VmMachine::GetTelemetry() const {
+    VmTelemetry t{};
+    t.vm_exits_total = exits_.load();
+    t.io_exits = io_exits_.load();
+    t.mmio_exits = mmio_exits_.load();
+    for (const auto& b : blk_devs_) {
+        t.disk_reads += b->ReadOps();
+        t.disk_writes += b->WriteOps();
+    }
+    if (vsock_) {
+        t.vsock_rx_bytes = vsock_->RxBytes();
+        t.vsock_tx_bytes = vsock_->TxBytes();
+    }
+    t.running = running_.load();
+    t.paused = paused_.load();
+    t.accel_name = accel_ ? accel_->Name() : "Stopped";
+    t.gpu_name = (cfg_.firmware == FirmwareMode::Uefi)
+        ? "UEFI GOP + SVGA3D (Direct3D 11)"
+        : (svga3d_ ? (svga3d_->Is3dActive() ? "SVGA3D (Direct3D 11 Hardware)" : "SVGA-II (2D)") : "virtio-gpu");
+    return t;
+}
+
+} // namespace noware::vmm
