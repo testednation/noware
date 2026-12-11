@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v1.2.0</h1>
+<h1 align="center">NoWare Workstation v1.3.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v1.2.0-x64.exe`) | 32-bit x86 (`NoWare-v1.2.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.2.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v1.3.0-x64.exe`) | 32-bit x86 (`NoWare-v1.3.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,17 @@
 
 ---
 
-## What's New in `v1.2.0`
+## What's New in `v1.3.0`
+
+- **Full Apple APFS Support (`src/blk/blk_fs_explorer.cpp`)**: Parses **APFS Container Superblocks (`NXSB`)**, **Object Maps (`OMAP`)**, **APFS Volume Superblocks (`APSB`)**, and **FS Root B-Trees** (`DIR_REC` + `FILE_EXTENT`) to browse & extract files directly from APFS volumes (inside `.dmg`, `.vhd`, `.vhdx`, `.qcow2`, `.raw`) without booting — plus APFS detection in Windows XP SP3 (`5.01`).
+- **Fullscreen (`F11`), Screenshot (`F12`) & Zero-Dependency `.avi` Video Recorder (`src/gpu/media_capture.cpp`)**: Save screenshots to BMP + Clipboard and record live VM displays to standard RIFF-AVI videos with zero FFmpeg required.
+- **Built-In VNC (`RFB 3.8`, `:5900`) & Live Web Browser Console (`http://127.0.0.1:6080`) (`src/net/vnc_web_server.cpp`)**: Stream & control running VMs from any VNC client or web browser (also on Windows XP SP3!).
+- **Instant Zero-Space Linked Clones & `.ova`/`.ovf` Appliance Importer/Exporter (`src/vmm/ova_clone.cpp`)**: Clone VMs via `.nwdiff` overlays using ~0 MB extra space, import/export `.ova`/`.ovf`, and launch all **15 formats** from Windows Explorer **"Boot with NoWare"**.
+- **Built-In Disk File Explorer (`noware-img ls` / `extract`)**: Browse & extract files without booting from **APFS**, **ISO-9660**, **Linux ext4**, and **FAT16/FAT32**.
+- **Folder-to-ISO Maker & Unattended OS Auto-Install (`src/blk/iso_builder.cpp`)**: Build ISO-9660 images, `cloud-init` (`CIDATA`), and Windows `autounattend.xml` ISOs in 1 click.
+- **COM1-over-TCP (`:4444`), Host USB Inventory (`SetupAPI`) & Live GitLab Update Checker (`src/net/serial_tcp_update.cpp`)**.
+
+### Earlier Highlights (v1.2.0)
 
 - **Native Apple macOS `.dmg` Support (`src/blk/blk_dmg.cpp`)**: Built-in zero-dependency Apple UDIF `koly` trailer, XML plist `blkx`/`mish` chunk tables, **Zlib/UDZO (`0x80000005`)**, **Apple ADC (`0x80000004`)**, and Raw/UDRW `.dmg` reader + converter, plus **Apple Partition Map (APM)**, **HFS+**, and **APFS** inspection across x64, 32-bit x86, and Windows XP SP3 (`5.01`).
 - **"Boot with NoWare" Explorer Context Menu (`register_context_menu.cmd`)**: One-click Windows right-click **"Boot with NoWare"** (with custom NoWare icon and instant `--boot "%1"` auto-boot) across all 13 supported formats (`.iso`, `.dmg`, `.vhd`, `.vhdx`, `.vmdk`, `.qcow2`, `.vdi`, `.raw`, `.img`, `.flp`, `.vmx`, `.vbox`, `.nwvm`) plus Docker `.yml`/`.yaml`/Folders.
@@ -48,12 +58,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v1.2.0` Releases
+### 1. Run Prebuilt `v1.3.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v1.2.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + optional Docker registration).
-- **`NoWare-v1.2.0-x64-Portable.zip`** / **`NoWare-v1.2.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v1.2.0-x86-Portable.zip`** / **`NoWare-v1.2.0-x86.exe`** — Native 32-bit x86 Workstation.
-- **`NoWare-v1.2.0-XP-SP3-Portable.zip`** / **`NoWare-v1.2.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.2.0-XP-x86.exe`.
+- **`NoWare-v1.3.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v1.3.0-x64-Portable.zip`** / **`NoWare-v1.3.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v1.3.0-x86-Portable.zip`** / **`NoWare-v1.3.0-x86.exe`** — Native 32-bit x86 Workstation.
+- **`NoWare-v1.3.0-XP-SP3-Portable.zip`** / **`NoWare-v1.3.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

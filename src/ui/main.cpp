@@ -17,6 +17,7 @@
 #include "noware/ipc.h"
 #include "noware/version.h"
 #include "noware/soft_x86.h"
+#include "noware/v13_features.h"
 
 #include <algorithm>
 #include <chrono>
@@ -128,6 +129,19 @@ enum BtnId {
     BTN_MIN_TRAY,
     BTN_EXPORT_SHARE,
     BTN_REG_CONTEXT_MENU,
+    BTN_SCREENSHOT,
+    BTN_REC_AVI,
+    BTN_FULLSCREEN,
+    BTN_VNC_WEB,
+    BTN_LINKED_CLONE,
+    BTN_IMPORT_OVA,
+    BTN_EXPORT_OVA,
+    BTN_BROWSE_IMG_FILES,
+    BTN_PACK_ISO,
+    BTN_MK_CLOUDINIT,
+    BTN_MK_UNATTEND,
+    BTN_SERIAL_TCP,
+    BTN_CHECK_UPDATE,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -177,6 +191,17 @@ struct AppState {
     bool tray_added = false;
     HANDLE share_watch = INVALID_HANDLE_VALUE;
     int new_vm_preset_idx = 0;
+
+    // v1.3.0 Packs 1-6 + Apple APFS state
+    noware::v13::AviRecorder avi_rec;
+    noware::v13::RemoteDisplayServer remote_srv;
+    noware::v13::SerialTcpBridge serial_tcp;
+    bool is_fullscreen = false;
+    WINDOWPLACEMENT saved_wp{ sizeof(WINDOWPLACEMENT) };
+    std::string browsed_fs_type;
+    std::vector<noware::v13::FsEntry> browsed_files;
+    std::wstring browsed_image_path;
+    std::vector<noware::v13::HostUsbDeviceInfo> usb_devices;
 
     float mouse_x = 0.0f, mouse_y = 0.0f;
     int hover_btn = 0;
@@ -592,7 +617,27 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     AddAndDrawButton({ D2D1::RectF(bx, by, bx + 118, by + 34), L"Import .vbox",
                        L"VirtualBox Importer", L"Imports a VirtualBox .vbox VM.", BTN_IMPORT_VBOX });
 
-    float y = by + 50;
+    // v1.3.0 Pack 3/4/5 Disk & Appliance Toolbar (Row 2)
+    float bx2 = vp.left + 20, by2 = by + 40;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 132, by2 + 30), L"🔍 Browse Files",
+                       L"Disk & APFS/DMG/ISO Explorer", L"Browse files inside APFS, ISO-9660, ext4, FAT32, VHD, or DMG without booting!", BTN_BROWSE_IMG_FILES, 0, true });
+    bx2 += 138;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 116, by2 + 30), L"📦 Import .ova",
+                       L"Import OVA/OVF Appliance", L"Extracts and imports VMware/VirtualBox .ova or .ovf appliances.", BTN_IMPORT_OVA });
+    bx2 += 122;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 112, by2 + 30), L"📤 Export .ova",
+                       L"Export VM to .ova", L"Packages the selected VM into a portable .ova appliance.", BTN_EXPORT_OVA });
+    bx2 += 118;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 110, by2 + 30), L"💿 Pack ISO",
+                       L"Folder-to-ISO Builder", L"Packs any folder into a real ISO-9660 .iso disc image!", BTN_PACK_ISO, 0, false, false, true });
+    bx2 += 116;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 116, by2 + 30), L"☁ cloud-init",
+                       L"Build cloud-init ISO", L"Creates a ready-to-boot CIDATA cloud-init auto-install ISO!", BTN_MK_CLOUDINIT });
+    bx2 += 122;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + 116, by2 + 30), L"🪟 Unattend",
+                       L"Build Windows autounattend.xml ISO", L"Creates an unattended Windows ISO with Win11 TPM/RAM bypass.", BTN_MK_UNATTEND });
+
+    float y = by2 + 40;
     // File & Folder Transfer + Drag-and-Drop Card
     D2D1_RECT_F xfer = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 132);
     DrawPanel(xfer, 10.0f, D2D1::ColorF(0x0E1624, 1.0f), D2D1::ColorF(0x388BFD, 0.65f));
@@ -627,6 +672,17 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     DrawTextBox(slist, g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 74, xfer.right - 14, xfer.bottom - 8), D2D1::ColorF(0xC9D1D9, 1.0f));
 
     y = xfer.bottom + 14;
+    if (!g_app.browsed_files.empty()) {
+        D2D1_RECT_F fb = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 104);
+        DrawPanel(fb, 10.0f, D2D1::ColorF(0x0F172A, 1.0f), D2D1::ColorF(0x38BDF8, 0.7f));
+        std::wstring fh = L"EXPLORER (" + Utf8ToW(g_app.browsed_fs_type) + L" • " + std::to_wstring(g_app.browsed_files.size()) + L" entries): ";
+        for (size_t i = 0; i < g_app.browsed_files.size() && i < 10; ++i) {
+            if (i > 0) fh += L"  |  ";
+            fh += (g_app.browsed_files[i].is_directory ? L"📁" : L"📄") + Utf8ToW(g_app.browsed_files[i].name);
+        }
+        DrawTextBox(fh, g_app.font_mono.Get(), D2D1::RectF(fb.left + 12, fb.top + 10, fb.right - 12, fb.bottom - 10), D2D1::ColorF(0x79C0FF, 1.0f));
+        y = fb.bottom + 10;
+    }
     if (!g_app.has_inspection) {
         DrawPanel(D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 100), 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
         DrawTextBox(L"Click 'Inspect Disk...' to view partitions, filesystems, and reclaimable space for any VHD, VHDX, VMDK, QCOW2, VDI, or ISO file.",
@@ -724,6 +780,11 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
                 D2D1::ColorF(0x58A6FF, 1.0f));
     AddAndDrawButton({ D2D1::RectF(net_card.right - 156, net_card.top + 8, net_card.right - 12, net_card.top + 34), L"+ Add Rule (:3000)",
                        L"Add NAT Port Forward", L"Maps host 127.0.0.1:3000 -> Guest 10.0.2.15:3000 for local web/dev testing.", BTN_ADD_PORT_FWD });
+    AddAndDrawButton({ D2D1::RectF(net_card.right - 318, net_card.top + 8, net_card.right - 164, net_card.top + 34),
+                       g_app.serial_tcp.IsRunning() ? L"COM1 :4444 ON" : L"🔌 COM1 :4444",
+                       L"COM1-over-TCP Serial Bridge", L"Attach PuTTY / telnet 127.0.0.1 4444 directly to the VM serial port!", BTN_SERIAL_TCP, 0, g_app.serial_tcp.IsRunning() });
+    AddAndDrawButton({ D2D1::RectF(net_card.right - 462, net_card.top + 8, net_card.right - 326, net_card.top + 34), L"🔄 Check Update",
+                       L"Check GitLab for Updates", L"Checks latest.txt on gitlab.com/ibay770/noware for newer NoWare releases.", BTN_CHECK_UPDATE });
 
     auto rules = noware::net::GetNatPortForwards();
     float ry = net_card.top + 40;
@@ -916,6 +977,13 @@ void RenderFrame() {
             if (cur->exit_history.size() > 48) cur->exit_history.pop_front();
         }
         SyncGuestFramebuffer(cur);
+        if (g_app.avi_rec.IsRecording() && (g_app.frame_counter % 4) == 0) {
+            noware::gpu::DisplaySurface surf{};
+            if (cur->machine->Display().Snapshot(surf, 0) && surf.width > 0 && surf.height > 0 &&
+                surf.bgra_pixels.size() >= (size_t)surf.width * surf.height) {
+                g_app.avi_rec.WriteFrameBgra(surf.bgra_pixels.data(), surf.width, surf.height);
+            }
+        }
     }
 
     float W = (float)g_app.width, H = (float)g_app.height;
@@ -931,8 +999,8 @@ void RenderFrame() {
     DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
     DrawPanel(D2D1::RectF(20, 20, 48, 48), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
     DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, 21, 48, 48), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(L"NoWare v1.2", g_app.font_brand.Get(), D2D1::RectF(56, 17, 178, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
-    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM Hypervisor • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(56, 39, 268, 56), D2D1::ColorF(0x8B949E, 1.0f));
+    DrawTextBox(L"NoWare v1.3", g_app.font_brand.Get(), D2D1::RectF(56, 17, 178, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
+    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM Hypervisor • APFS • VNC", g_app.font_small.Get(), D2D1::RectF(56, 39, 268, 56), D2D1::ColorF(0x8B949E, 1.0f));
 
     float bx = sidebar_w + 14.0f;
     auto top_btn = [&](int id, const std::wstring& lbl, float bw, const std::wstring& tt, const std::wstring& tb,
@@ -953,10 +1021,16 @@ void RenderFrame() {
             L"Firmware Mode", L"UEFI (OVMF x64) boots real Windows/Linux OSes & ISOs. 3D Lab runs an instant Direct3D 11 VT-x sandbox.");
     top_btn(BTN_TOGGLE_CONSOLE, g_app.show_serial_overlay ? L"Log: ON" : L"Log: OFF", 70.0f,
             L"Toggle Live UEFI / Serial Log", L"Shows or hides live UEFI & COM1 serial output on the Console view.");
-    top_btn(BTN_PASTE_CLIP, L"📋 Paste", 74.0f,
+    top_btn(BTN_PASTE_CLIP, L"📋 Paste", 66.0f,
             L"Paste Host Clipboard to VM", L"Streams your Windows clipboard text directly into the running VM serial console!");
-    top_btn(BTN_SOFT_X86_RUN, L"Soft-x86", 76.0f,
-            L"Run Built-In Soft-x86 BIOS Engine", L"Executes a real 16-bit x86 BIOS (INT 10h/13h/COM1) boot sector with zero VT-x required!");
+    top_btn(BTN_SCREENSHOT, L"📷 F12", 62.0f,
+            L"Capture Screenshot (F12)", L"Saves live VM framebuffer to BMP and copies it to Windows Clipboard!");
+    top_btn(BTN_REC_AVI, g_app.avi_rec.IsRecording() ? L"⏹ Stop AVI" : L"⏺ AVI", 72.0f,
+            L"Native AVI Video Recorder", L"Records live VM display straight to a standard .avi video (zero FFmpeg needed)!", false, g_app.avi_rec.IsRecording());
+    top_btn(BTN_VNC_WEB, g_app.remote_srv.IsRunning() ? L"🌐 VNC ON" : L"🌐 VNC", 76.0f,
+            L"Built-In VNC (:5900) + Web Console (:6080)", L"Stream & control this VM from any VNC client or web browser on your LAN!", g_app.remote_srv.IsRunning());
+    top_btn(BTN_LINKED_CLONE, L"🧬 Clone", 68.0f,
+            L"Instant Linked Clone", L"Clones this VM using zero-space .nwdiff Copy-on-Write overlays!");
 
     AddAndDrawButton({ D2D1::RectF(W - 294, 20, W - 222, 52), L"⬇ Tray",
                        L"Minimize to System Tray", L"Keeps VMs & Docker running cleanly in the Windows notification tray.", BTN_MIN_TRAY });
@@ -1169,7 +1243,7 @@ void MinimizeToTray() {
         g_app.tray_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.tray_nid.uCallbackMessage = WM_NOWARE_TRAY;
         g_app.tray_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_NOWARE_ICON));
-        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.2.0 — Click to restore Workstation", _TRUNCATE);
+        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.3.0 — Click to restore Workstation", _TRUNCATE);
         Shell_NotifyIconW(NIM_ADD, &g_app.tray_nid);
         g_app.tray_added = true;
     }
@@ -1216,6 +1290,7 @@ void HandleButtonClick(int id, int tag = 0) {
             cur->exit_history.clear(); cur->last_exits = 0; g_app.last_fb_gen = 0;
             cur->machine = std::make_unique<noware::vmm::VmMachine>(cur->config);
             cur->machine->SetSerialOutputCallback([cur](char ch) {
+                g_app.serial_tcp.BroadcastTx(ch);
                 std::lock_guard<std::mutex> lk(cur->serial_mtx);
                 cur->serial_log.push_back(ch);
                 if (cur->serial_log.size() > 8192) cur->serial_log.erase(0, 2048);
@@ -1525,7 +1600,154 @@ void HandleButtonClick(int id, int tag = 0) {
     } else if (id == BTN_REG_CONTEXT_MENU) {
         ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_context_menu.cmd\"", nullptr, SW_HIDE);
         Sleep(350);
-        g_app.toast = L"Registered 'Boot with NoWare' context menu for all 13 VM/disk/ISO/DMG formats!";
+        g_app.toast = L"Registered 'Boot with NoWare' context menu for all 15 VM/disk/ISO/DMG/OVA formats!";
+    } else if (id == BTN_FULLSCREEN) {
+        DWORD style = (DWORD)GetWindowLongW(g_app.hwnd, GWL_STYLE);
+        if (!g_app.is_fullscreen) {
+            MONITORINFO mi{ sizeof(mi) };
+            if (GetWindowPlacement(g_app.hwnd, &g_app.saved_wp) &&
+                GetMonitorInfoW(MonitorFromWindow(g_app.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+                SetWindowLongW(g_app.hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+                SetWindowPos(g_app.hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                             mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                             SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                g_app.is_fullscreen = true;
+                g_app.toast = L"Borderless Fullscreen ON (press F11 to exit)";
+            }
+        } else {
+            SetWindowLongW(g_app.hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+            SetWindowPlacement(g_app.hwnd, &g_app.saved_wp);
+            SetWindowPos(g_app.hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            g_app.is_fullscreen = false;
+            g_app.toast = L"Exited Fullscreen";
+        }
+    } else if (id == BTN_SCREENSHOT) {
+        noware::gpu::DisplaySurface surf{};
+        if (cur->machine) cur->machine->Display().Snapshot(surf, 0);
+        if (surf.bgra_pixels.empty() || surf.width == 0 || surf.height == 0) {
+            surf.width = 640; surf.height = 400; surf.bgra_pixels.assign(640 * 400, 0xFF0F172Au);
+        }
+        std::wstring sp = noware::features::GetNoWareDataRoot() + L"\\screenshots\\noware_" + std::to_wstring(GetTickCount()) + L".bmp";
+        std::string err;
+        if (noware::v13::SaveFramebufferScreenshotBmp(sp, surf.bgra_pixels.data(), surf.width, surf.height, true, &err)) {
+            g_app.toast = L"Screenshot saved & copied to Clipboard: " + sp;
+        } else g_app.toast = L"Screenshot failed: " + Utf8ToW(err);
+    } else if (id == BTN_REC_AVI) {
+        if (g_app.avi_rec.IsRecording()) {
+            uint32_t frames = g_app.avi_rec.FrameCount();
+            std::wstring p = g_app.avi_rec.OutputPath();
+            g_app.avi_rec.Stop();
+            g_app.toast = L"Saved AVI recording (" + std::to_wstring(frames) + L" frames): " + p;
+        } else {
+            uint32_t fw = 640, fh = 480;
+            noware::gpu::DisplaySurface surf{};
+            if (cur->machine && cur->machine->Display().Snapshot(surf, 0) && surf.width > 0 && surf.height > 0) {
+                fw = surf.width; fh = surf.height;
+            }
+            std::wstring ap = noware::features::GetNoWareDataRoot() + L"\\recordings\\noware_" + std::to_wstring(GetTickCount()) + L".avi";
+            std::string err;
+            if (g_app.avi_rec.Start(ap, fw, fh, 15, &err)) {
+                g_app.toast = L"Recording live AVI video (" + std::to_wstring(fw) + L"x" + std::to_wstring(fh) + L" @ 15fps) -> " + ap;
+            } else g_app.toast = L"AVI start failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_VNC_WEB) {
+        if (g_app.remote_srv.IsRunning()) {
+            g_app.remote_srv.Stop();
+            g_app.toast = L"Stopped VNC (:5900) & Web Console (:6080)";
+        } else {
+            noware::gpu::FramebufferHub* fb = cur->machine ? &cur->machine->Display() : nullptr;
+            g_app.remote_srv.Start(fb, 5900, 6080, [cur](uint32_t keysym, bool down) {
+                if (down && keysym < 128 && cur && cur->machine) cur->machine->SendSerialInput(std::string(1, (char)keysym));
+            });
+            g_app.toast = L"Remote Display LIVE! VNC: 127.0.0.1:5900  |  Web Browser: http://127.0.0.1:6080";
+        }
+    } else if (id == BTN_LINKED_CLONE) {
+        noware::VmConfig cloneCfg{}; std::string err;
+        std::wstring cloneDir = noware::features::GetNoWareDataRoot() + L"\\vms";
+        if (noware::v13::CreateLinkedCloneVm(cur->config, cur->name + L" (Clone)", cloneDir, cloneCfg, &err)) {
+            auto vm = std::make_unique<ManagedVm>();
+            vm->name = cloneCfg.name; vm->badge = L"CLONE"; vm->config = cloneCfg;
+            vm->subtitle = L"Zero-Space Linked CoW Clone";
+            vm->tip = L"Instant Linked Clone sharing read-only base disks via .nwdiff overlay.";
+            g_app.vms.push_back(std::move(vm));
+            g_app.selected_vm = (int)g_app.vms.size() - 1;
+            g_app.toast = L"Created instant zero-space Linked Clone: " + cloneCfg.name;
+        } else g_app.toast = L"Linked clone failed: " + Utf8ToW(err);
+    } else if (id == BTN_IMPORT_OVA) {
+        std::wstring file;
+        if (PickFile(L"OVA / OVF Appliances (*.ova;*.ovf)\0*.ova;*.ovf\0All Files\0*.*\0", file)) {
+            noware::VmConfig cfg{}; std::string err;
+            if (noware::v13::ImportOvaOrOvfFile(file, noware::features::GetNoWareDataRoot() + L"\\imported", cfg, &err)) {
+                auto vm = std::make_unique<ManagedVm>();
+                vm->name = cfg.name; vm->badge = L"OVA"; vm->config = cfg;
+                vm->subtitle = std::to_wstring(cfg.memory_mb) + L" MB • Imported OVA/OVF";
+                g_app.vms.push_back(std::move(vm));
+                g_app.selected_vm = (int)g_app.vms.size() - 1;
+                g_app.toast = L"Imported OVA/OVF Appliance: " + cfg.name;
+            } else g_app.toast = L"OVA import failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_EXPORT_OVA) {
+        std::wstring outOva;
+        if (PickSaveFile(L"Open Virtualization Appliance (*.ova)\0*.ova\0", L"ova", (cur->config.id + L".ova").c_str(), outOva)) {
+            std::string err;
+            if (noware::v13::ExportVmToOva(cur->config, outOva, &err)) g_app.toast = L"Exported portable .ova appliance -> " + outOva;
+            else g_app.toast = L"OVA export failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_BROWSE_IMG_FILES) {
+        std::wstring file;
+        if (PickFile(L"Disk / ISO / Mac DMG / APFS\0*.iso;*.dmg;*.vhd;*.vhdx;*.vmdk;*.qcow2;*.vdi;*.img;*.raw\0All Files\0*.*\0", file)) {
+            std::string err;
+            if (noware::v13::ListImageFiles(file, g_app.browsed_fs_type, g_app.browsed_files, &err)) {
+                g_app.browsed_image_path = file;
+                g_app.active_tab = ViewTab::Disks;
+                g_app.toast = L"Browsed " + Utf8ToW(g_app.browsed_fs_type) + L": found " + std::to_wstring(g_app.browsed_files.size()) + L" file(s)/folder(s)!";
+            } else g_app.toast = L"Browse failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_PACK_ISO) {
+        std::wstring file, outIso;
+        if (PickFile(L"Pick any file inside the folder to pack into an ISO (*.*)\0*.*\0", file) &&
+            PickSaveFile(L"ISO-9660 Disc Image (*.iso)\0*.iso\0", L"iso", L"noware-pack.iso", outIso)) {
+            size_t sl = file.find_last_of(L"\\/");
+            std::wstring folder = (sl != std::wstring::npos) ? file.substr(0, sl) : file;
+            std::string err;
+            if (noware::v13::BuildIso9660FromFolder(folder, outIso, "NOWARE_PACK", &err)) {
+                cur->config.iso_path = outIso;
+                g_app.toast = L"Packed folder into ISO-9660 & mounted in VM: " + outIso;
+            } else g_app.toast = L"Pack ISO failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_MK_CLOUDINIT) {
+        std::wstring outIso;
+        if (PickSaveFile(L"cloud-init Seed ISO (*.iso)\0*.iso\0", L"iso", L"cidata.iso", outIso)) {
+            std::string err;
+            if (noware::v13::BuildCloudInitSeedIso(outIso, "noware-linux", "noware", "noware", "", &err)) {
+                cur->config.iso_path = outIso;
+                g_app.toast = L"Created cloud-init CIDATA ISO (user=noware / pass=noware) & mounted!";
+            } else g_app.toast = L"cloud-init ISO failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_MK_UNATTEND) {
+        std::wstring outIso;
+        if (PickSaveFile(L"Windows Autounattend ISO (*.iso)\0*.iso\0", L"iso", L"autounattend.iso", outIso)) {
+            std::string err;
+            if (noware::v13::BuildWindowsUnattendIso(outIso, "NOWARE-WIN11", "Admin", "noware", true, &err)) {
+                cur->config.iso_path = outIso;
+                g_app.toast = L"Created Windows autounattend.xml ISO (with Win11 TPM/RAM bypass) & mounted!";
+            } else g_app.toast = L"Unattend ISO failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_SERIAL_TCP) {
+        if (g_app.serial_tcp.IsRunning()) {
+            g_app.serial_tcp.Stop();
+            g_app.toast = L"Stopped COM1-over-TCP bridge (:4444)";
+        } else {
+            g_app.serial_tcp.Start(4444, [cur](const std::string& rx) {
+                if (cur && cur->machine) cur->machine->SendSerialInput(rx);
+            });
+            g_app.toast = L"COM1-over-TCP active on 127.0.0.1:4444 (connect with PuTTY / telnet)!";
+        }
+    } else if (id == BTN_CHECK_UPDATE) {
+        auto r = noware::v13::CheckGitLabLatestVersion(NOWARE_VERSION_STR);
+        if (!r.checked) g_app.toast = L"Update check note: " + Utf8ToW(r.error);
+        else if (r.update_available) g_app.toast = L"New NoWare v" + Utf8ToW(r.latest_version) + L" available on GitLab! (Current: v" + NOWARE_VERSION_WSTR + L")";
+        else g_app.toast = L"You are running the latest NoWare v" + std::wstring(NOWARE_VERSION_WSTR) + L"!";
     }
 }
 
@@ -1563,6 +1785,18 @@ void HandleDroppedPath(const std::wstring& path) {
             g_app.vms.push_back(std::move(vm));
             g_app.selected_vm = (int)g_app.vms.size() - 1;
             g_app.toast = L"Imported VirtualBox VM via Drag & Drop: " + cfg.name;
+        }
+        return;
+    }
+    if (low.ends_with(L".ova") || low.ends_with(L".ovf")) {
+        noware::VmConfig cfg{};
+        if (noware::v13::ImportOvaOrOvfFile(path, noware::features::GetNoWareDataRoot() + L"\\imported", cfg, &err)) {
+            auto vm = std::make_unique<ManagedVm>();
+            vm->name = cfg.name; vm->badge = L"OVA"; vm->config = cfg;
+            vm->subtitle = std::to_wstring(cfg.memory_mb) + L" MB • Imported OVA/OVF";
+            g_app.vms.push_back(std::move(vm));
+            g_app.selected_vm = (int)g_app.vms.size() - 1;
+            g_app.toast = L"Imported OVA/OVF Appliance via Drag & Drop: " + cfg.name;
         }
         return;
     }
@@ -1689,6 +1923,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_KEYDOWN: {
+            if (wp == VK_F11) { HandleButtonClick(BTN_FULLSCREEN); return 0; }
+            if (wp == VK_F12) { HandleButtonClick(BTN_SCREENSHOT); return 0; }
             if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 g_app.show_guide = false;
                 g_app.show_palette = !g_app.show_palette;
@@ -1742,6 +1978,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_DESTROY:
+            g_app.avi_rec.Stop();
+            g_app.remote_srv.Stop();
+            g_app.serial_tcp.Stop();
             if (g_app.tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_app.tray_nid); g_app.tray_added = false; }
             if (g_app.share_watch != INVALID_HANDLE_VALUE) { FindCloseChangeNotification(g_app.share_watch); g_app.share_watch = INVALID_HANDLE_VALUE; }
             for (auto& vm : g_app.vms) if (vm && vm->machine) vm->machine->Stop();

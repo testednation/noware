@@ -1,18 +1,18 @@
 @echo off
 setlocal
 echo ============================================================================
-echo  Registering "Boot with NoWare" Explorer Context Menu for ALL Formats
+echo  Registering "Boot with NoWare" Explorer Context Menu for ALL 15 Formats
 echo ============================================================================
 
 set "NOWARE_EXE=%~dp0build\NoWare.exe"
-if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v1.2.0-x64.exe"
+if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v1.3.0-x64.exe"
 if not exist "%NOWARE_EXE%" set "NOWARE_EXE=C:\Users\Administrator\Documents\NoWare\build\NoWare.exe"
 
 set "NOWARE_ICO=%~dp0assets\noware.ico"
 if not exist "%NOWARE_ICO%" set "NOWARE_ICO=%NOWARE_EXE%"
 
-:: Register "Boot with NoWare" for ALL 13 supported VM, Disk, ISO, and Mac DMG formats!
-for %%E in (.iso .dmg .vhd .vhdx .vmdk .qcow2 .vdi .raw .img .flp .vmx .vbox .nwvm) do (
+:: Register "Boot with NoWare" for ALL 15 supported VM, Disk, ISO, Mac DMG/APFS, and OVA/OVF formats!
+for %%E in (.iso .dmg .vhd .vhdx .vmdk .qcow2 .vdi .raw .img .flp .vmx .vbox .ova .ovf .nwvm) do (
     reg add "HKCU\Software\Classes\SystemFileAssociations\%%E\shell\BootWithNoWare" /ve /t REG_SZ /d "Boot with NoWare" /f >nul
     reg add "HKCU\Software\Classes\SystemFileAssociations\%%E\shell\BootWithNoWare" /v "Icon" /t REG_SZ /d "%NOWARE_ICO%" /f >nul
     reg add "HKCU\Software\Classes\SystemFileAssociations\%%E\shell\BootWithNoWare\command" /ve /t REG_SZ /d "\"%NOWARE_EXE%\" --boot \"%%1\"" /f >nul
@@ -30,4 +30,4 @@ reg add "HKCU\Software\Classes\Directory\shell\RunWithNoWareDocker" /v "Icon" /t
 reg add "HKCU\Software\Classes\Directory\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"%NOWARE_EXE%\" \"%%1\"" /f >nul
 
 echo.
-echo [DONE] "Boot with NoWare" is registered for all 13 disk/ISO/DMG/VM formats!
+echo [DONE] "Boot with NoWare" is registered for all 15 disk/ISO/DMG/OVA/VM formats!

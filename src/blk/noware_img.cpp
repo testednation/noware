@@ -1,5 +1,6 @@
 #include "noware/block.h"
 #include "noware/features.h"
+#include "noware/v13_features.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,10 +29,15 @@ static std::string Narrow(const wchar_t* w) {
 
 static void PrintUsage() {
     std::printf(
-        "noware-img — NoWare Universal Virtual Disk Utility (RAW/ISO/VHD/VHDX/VMDK/QCOW2/VDI)\n"
+        "noware-img v1.3.0 — NoWare Universal Virtual Disk Utility (RAW/ISO/DMG/APFS/VHD/VHDX/VMDK/QCOW2/VDI)\n"
         "Usage:\n"
         "  noware-img info <path>\n"
-        "  noware-img inspect <path>                       (MBR/GPT partitions + filesystems)\n"
+        "  noware-img inspect <path>                       (MBR/GPT/APM partitions + APFS/HFS+/ext4/NTFS/FAT/ISO)\n"
+        "  noware-img ls <path>                            (List files inside APFS/ISO-9660/ext4/FAT without booting)\n"
+        "  noware-img extract <image> <file> <out_path>    (Extract a file directly from APFS/ISO/ext4/FAT image)\n"
+        "  noware-img mkiso <src_folder> <out.iso> [label] (Pack host folder into ISO-9660 disc image)\n"
+        "  noware-img mkcloudinit <out.iso> [user] [pass]  (Create cloud-init cidata.iso)\n"
+        "  noware-img mkunattend <out.iso> [user] [pass]   (Create Windows autounattend.xml ISO)\n"
         "  noware-img compact <path>                       (Reclaim zero space in sparse disks)\n"
         "  noware-img create <format> <size(e.g. 16G|512M)> <path> [--fixed]\n"
         "  noware-img convert <src> <dst_format> <dst_path> [--fixed]\n");
@@ -81,6 +87,62 @@ int wmain(int argc, wchar_t** argv) {
                 (unsigned long long)p.start_lba, (double)p.size_bytes / (1024.0 * 1024.0),
                 p.bootable ? " [BOOT]" : "");
         }
+        return 0;
+    }
+
+    if (cmd == L"ls" && argc >= 3) {
+        std::string fsType;
+        std::vector<noware::v13::FsEntry> entries;
+        if (!noware::v13::ListImageFiles(argv[2], fsType, entries, &err)) {
+            std::fprintf(stderr, "ls failed: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Filesystem : %s (%zu entries)\n", fsType.c_str(), entries.size());
+        for (const auto& e : entries) {
+            std::printf("  %s %-36s %10llu bytes\n", e.is_directory ? "[DIR] " : "[FILE]",
+                        e.full_path.c_str(), (unsigned long long)e.size_bytes);
+        }
+        return 0;
+    }
+
+    if (cmd == L"extract" && argc >= 5) {
+        if (!noware::v13::ExtractImageFile(argv[2], Narrow(argv[3]), argv[4], &err)) {
+            std::fprintf(stderr, "extract failed: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Extracted '%ls' from %ls -> %ls\n", argv[3], argv[2], argv[4]);
+        return 0;
+    }
+
+    if (cmd == L"mkiso" && argc >= 4) {
+        std::string lbl = (argc >= 5) ? Narrow(argv[4]) : "NOWARE_DATA";
+        if (!noware::v13::BuildIso9660FromFolder(argv[2], argv[3], lbl, &err)) {
+            std::fprintf(stderr, "mkiso failed: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Built ISO-9660 image -> %ls (label=%s)\n", argv[3], lbl.c_str());
+        return 0;
+    }
+
+    if (cmd == L"mkcloudinit" && argc >= 3) {
+        std::string u = (argc >= 4) ? Narrow(argv[3]) : "noware";
+        std::string p = (argc >= 5) ? Narrow(argv[4]) : "noware";
+        if (!noware::v13::BuildCloudInitSeedIso(argv[2], "noware-vm", u, p, "", &err)) {
+            std::fprintf(stderr, "mkcloudinit failed: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Created cloud-init CIDATA ISO -> %ls (user=%s)\n", argv[2], u.c_str());
+        return 0;
+    }
+
+    if (cmd == L"mkunattend" && argc >= 3) {
+        std::string u = (argc >= 4) ? Narrow(argv[3]) : "Admin";
+        std::string p = (argc >= 5) ? Narrow(argv[4]) : "noware";
+        if (!noware::v13::BuildWindowsUnattendIso(argv[2], "NOWARE-PC", u, p, true, &err)) {
+            std::fprintf(stderr, "mkunattend failed: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Created Windows autounattend.xml ISO -> %ls (user=%s)\n", argv[2], u.c_str());
         return 0;
     }
 

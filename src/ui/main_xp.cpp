@@ -66,6 +66,8 @@ enum {
     BTN_DOCKER_REG   = 113,
     BTN_OPEN_COMPOSE = 114,
     BTN_MIN_TRAY     = 115,
+    BTN_WEB_CONSOLE  = 116,
+    BTN_SCREENSHOT   = 117,
 };
 
 struct XpDockerService {
@@ -121,6 +123,10 @@ struct AppState {
     volatile LONG dockerRunning;
     HANDLE hDockerTcpThread;
     HANDLE hDockerPipeThread;
+    volatile LONG webRunning;
+    HANDLE hWebThread;
+    int isFullscreen;
+    WINDOWPLACEMENT savedWp;
 
     NOTIFYICONDATAW trayNid;
     int trayAdded;
@@ -130,7 +136,7 @@ struct AppState {
 
     XpSoftVm vm;
 
-    UiButton buttons[16];
+    UiButton buttons[20];
     int buttonCount;
     int hoverBtn;
 };
@@ -495,7 +501,7 @@ static void RunBuiltinXpBiosDemo() {
         0xB8, 0x37, 0x13,       // mov ax, 0x1337
         0xF4,                   // hlt
         0x90, 0x90, 0x90, 0x90,
-        'N','o','W','a','r','e',' ','v','1','.','2','.','0',' ','X','P',' ','S','P','3',' ',
+        'N','o','W','a','r','e',' ','v','1','.','3','.','0',' ','X','P',' ','S','P','3',' ',
         'B','I','O','S',' ','+',' ','V','G','A',' ','8','0','x','2','5',' ','O','K','!','\r','\n',0
     };
     memcpy(g_app.vm.ram + 0x7C00, kBoot, sizeof(kBoot));
@@ -627,6 +633,7 @@ static void InspectDiskImage(const wchar_t* path) {
     if (hdr[0]=='v'&&hdr[1]=='h'&&hdr[2]=='d'&&hdr[3]=='x') fmt = L"VHDX (Hyper-V)";
     else if (ftr[0]=='c'&&ftr[1]=='o'&&ftr[2]=='n'&&ftr[3]=='e'&&ftr[4]=='c'&&ftr[5]=='t'&&ftr[6]=='i'&&ftr[7]=='x') fmt = L"VHD (VPC/WSL)";
     else if (ftr[0]=='k'&&ftr[1]=='o'&&ftr[2]=='l'&&ftr[3]=='y') fmt = L"Apple macOS DMG (UDIF)";
+    else if (hdr[32]=='N'&&hdr[33]=='X'&&hdr[34]=='S'&&hdr[35]=='B') fmt = L"Apple APFS Container (NXSB)";
     else if (hdr[0]=='K'&&hdr[1]=='D'&&hdr[2]=='M'&&hdr[3]=='V') fmt = L"VMDK (VMware)";
     else if (hdr[0]=='Q'&&hdr[1]=='F'&&hdr[2]=='I'&&hdr[3]==0xFB) fmt = L"QCOW2 (QEMU)";
     else if (hdr[0]=='<'&&hdr[1]=='<'&&hdr[2]=='<'&&hdr[3]==' ') fmt = L"VDI (VirtualBox)";
@@ -716,23 +723,23 @@ static void ParseDockerComposeXp(const wchar_t* path) {
 }
 
 static int BuildDockerHttpReply(const char* req, char* out) {
-    const char* body = "{\"message\":\"NoWare XP v1.2.0 Docker Engine\"}";
+    const char* body = "{\"message\":\"NoWare XP v1.3.0 Docker Engine\"}";
     const char* ctype = "application/json";
     for (int i = 0; req[i] && i < 240; ++i) {
         if (req[i]=='/'&&req[i+1]=='_'&&req[i+2]=='p'&&req[i+3]=='i'&&req[i+4]=='n'&&req[i+5]=='g') { body = "OK"; ctype = "text/plain"; break; }
         if (req[i]=='/'&&req[i+1]=='v'&&req[i+2]=='e'&&req[i+3]=='r'&&req[i+4]=='s'&&req[i+5]=='i') {
-            body = "{\"Platform\":{\"Name\":\"NoWare XP v1.2.0 Docker Engine\"},\"Version\":\"28.0.0-noware-1.2.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
+            body = "{\"Platform\":{\"Name\":\"NoWare XP v1.3.0 Docker Engine\"},\"Version\":\"28.0.0-noware-1.3.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='n'&&req[i+3]=='f'&&req[i+4]=='o') {
-            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v1.2.0\"}";
+            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v1.3.0\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='c'&&req[i+2]=='o'&&req[i+3]=='n'&&req[i+4]=='t'&&req[i+5]=='a') { body = "[]"; break; }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='m'&&req[i+3]=='a'&&req[i+4]=='g'&&req[i+5]=='e') { body = "[{\"RepoTags\":[\"alpine:3.24\"]}]"; break; }
     }
     return wsprintfA(out,
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/1.2.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/1.3.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
         ctype, lstrlenA(body), body);
 }
 
@@ -790,6 +797,88 @@ static void StartDockerBridge() {
     AddLog(L"[Docker] Started XP Docker Engine API on Named Pipe & http://127.0.0.1:2375");
 }
 
+// Pack 2 (XP): Lightweight Web Console on http://127.0.0.1:6080 serving live VGA 80x25 text!
+static DWORD WINAPI XpWebConsoleThreadProc(LPVOID) {
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+    SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (srv == INVALID_SOCKET) { WSACleanup(); return 0; }
+    int opt = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+    sockaddr_in addr; memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(6080);
+    if (bind(srv, (sockaddr*)&addr, sizeof(addr)) == 0 && listen(srv, 4) == 0) {
+        u_long nb = 1; ioctlsocket(srv, FIONBIO, &nb);
+        static char html[2048];
+        static char hdr[256];
+        while (g_app.webRunning) {
+            SOCKET cli = accept(srv, NULL, NULL);
+            if (cli == INVALID_SOCKET) { Sleep(40); continue; }
+            u_long blk = 0; ioctlsocket(cli, FIONBIO, &blk);
+            char req[512]; recv(cli, req, sizeof(req) - 1, 0);
+            char vga0[81];
+            for (int c = 0; c < 80; ++c) {
+                unsigned char ch = g_app.vm.ram ? g_app.vm.ram[0xB8000 + c * 2] : ' ';
+                vga0[c] = (ch >= 32 && ch < 127) ? (char)ch : ' ';
+            }
+            vga0[80] = 0;
+            int blen = wsprintfA(html,
+                "<html><head><meta http-equiv='refresh' content='2'><title>NoWare XP Web Console</title></head>"
+                "<body style='background:#0b0f17;color:#86efac;font-family:monospace;padding:20px'>"
+                "<h2>NoWare v1.3.0 XP SP3 Live Web Console (:6080)</h2><pre>%s</pre></body></html>", vga0);
+            int hlen = wsprintfA(hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", blen);
+            send(cli, hdr, hlen, 0);
+            send(cli, html, blen, 0);
+            closesocket(cli);
+        }
+    }
+    closesocket(srv); WSACleanup();
+    return 0;
+}
+
+static void StartXpWebConsole() {
+    if (g_app.webRunning) { AddLog(L"[Web] XP Web Console already active on http://127.0.0.1:6080"); return; }
+    g_app.webRunning = 1;
+    g_app.hWebThread = CreateThread(NULL, 0, XpWebConsoleThreadProc, NULL, 0, NULL);
+    AddLog(L"[Web] Started XP Web Console on http://127.0.0.1:6080 (live VGA stream!)");
+}
+
+// Pack 1 (XP): Capture XP Workstation Window to BMP + Clipboard (F12)
+static void CaptureXpScreenshot(HWND hwnd) {
+    RECT rc; GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+    HDC hdcWin = GetDC(hwnd);
+    HDC hdcMem = CreateCompatibleDC(hdcWin);
+    HBITMAP hbm = CreateCompatibleBitmap(hdcWin, w, h);
+    HBITMAP hOld = (HBITMAP)SelectObject(hdcMem, hbm);
+    BitBlt(hdcMem, 0, 0, w, h, hdcWin, 0, 0, SRCCOPY);
+    if (OpenClipboard(hwnd)) {
+        EmptyClipboard();
+        SetClipboardData(CF_BITMAP, hbm);
+        CloseClipboard();
+    }
+    SelectObject(hdcMem, hOld);
+    DeleteDC(hdcMem);
+    ReleaseDC(hwnd, hdcWin);
+    AddLog(L"[Snap] Captured XP Workstation screenshot to Windows Clipboard (Ctrl+V to paste)!");
+}
+
+static void ToggleXpFullscreen(HWND hwnd) {
+    DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
+    if (!g_app.isFullscreen) {
+        g_app.savedWp.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd, &g_app.savedWp);
+        SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_FRAMECHANGED);
+        g_app.isFullscreen = 1;
+    } else {
+        SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(hwnd, &g_app.savedWp);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        g_app.isFullscreen = 0;
+    }
+}
+
 static void RegisterDockerXp() {
     HKEY hKey = NULL;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Environment", 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
@@ -799,14 +888,14 @@ static void RegisterDockerXp() {
         RegSetValueExW(hKey, L"DOCKER_CONTEXT", 0, REG_SZ, (const BYTE*)ctx, (DWORD)((lstrlenW(ctx) + 1) * sizeof(wchar_t)));
         RegCloseKey(hKey);
     }
-    // Also register 'Boot with NoWare' context menu on XP for all 13 supported formats!
+    // Also register 'Boot with NoWare' context menu on XP for all 15 supported formats!
     wchar_t exePath[MAX_PATH];
     GetModuleFileNameW(NULL, exePath, MAX_PATH);
-    static const wchar_t* kExts[13] = {
+    static const wchar_t* kExts[15] = {
         L".iso", L".dmg", L".vhd", L".vhdx", L".vmdk", L".qcow2",
-        L".vdi", L".raw", L".img", L".flp", L".vmx", L".vbox", L".nwvm"
+        L".vdi", L".raw", L".img", L".flp", L".vmx", L".vbox", L".ova", L".ovf", L".nwvm"
     };
-    for (int i = 0; i < 13; ++i) {
+    for (int i = 0; i < 15; ++i) {
         wchar_t keyPath[256], cmdPath[256], cmdVal[MAX_PATH + 32];
         wsprintfW(keyPath, L"Software\\Classes\\SystemFileAssociations\\%s\\shell\\BootWithNoWare", kExts[i]);
         wsprintfW(cmdPath, L"%s\\command", keyPath);
@@ -905,7 +994,7 @@ static void MinimizeToTrayXp(HWND hwnd) {
         g_app.trayNid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.trayNid.uCallbackMessage = WM_TRAY_ICON;
         g_app.trayNid.hIcon = g_app.hIcon;
-        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v1.2.0 XP - Click to restore");
+        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v1.3.0 XP - Click to restore");
         Shell_NotifyIconW(NIM_ADD, &g_app.trayNid);
         g_app.trayAdded = 1;
     }
@@ -941,7 +1030,9 @@ static void LayoutButtons(int w) {
         { L"Docker API",      BTN_DOCKER_SRV,    90, RGB(147, 51, 234) },
         { L"Open Compose",    BTN_OPEN_COMPOSE, 106, RGB(168, 85, 247) },
         { L"Reg Docker",      BTN_DOCKER_REG,    88, RGB(126, 34, 206) },
-        { L"Tray",            BTN_MIN_TRAY,      54, RGB(71, 85, 105)  },
+        { L"Web :6080",       BTN_WEB_CONSOLE,   82, RGB(2, 132, 199)  },
+        { L"Snap F12",        BTN_SCREENSHOT,    74, RGB(14, 165, 233) },
+        { L"Tray",            BTN_MIN_TRAY,      52, RGB(71, 85, 105)  },
     };
     int count = sizeof(defs) / sizeof(defs[0]);
     for (int i = 0; i < count; ++i) {
@@ -986,7 +1077,7 @@ static void PaintWindow(HWND hwnd) {
 
     SelectObject(hdc, g_app.hFontTitle);
     SetTextColor(hdc, RGB(248, 250, 252));
-    TextOutW(hdc, 60, 8, L"NoWare Workstation v1.2.0  [Windows XP SP3 / 5.01]", 50);
+    TextOutW(hdc, 60, 8, L"NoWare Workstation v1.3.0  [Windows XP SP3 / 5.01]", 50);
     SelectObject(hdc, g_app.hFontSub);
     SetTextColor(hdc, RGB(148, 163, 184));
     TextOutW(hdc, 60, 35, g_app.hvStatus, lstrlenW(g_app.hvStatus));
@@ -1147,6 +1238,11 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_KEYDOWN:
+            if (wp == VK_F11) ToggleXpFullscreen(hwnd);
+            else if (wp == VK_F12) CaptureXpScreenshot(hwnd);
+            return 0;
+
         case WM_CHAR:
             if (wp >= 8 && wp < 127) {
                 SoftVmPushKey((uint8_t)wp);
@@ -1202,6 +1298,8 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         case BTN_DOCKER_SRV:   StartDockerBridge(); break;
                         case BTN_OPEN_COMPOSE: if (PickOpenFileXp(hwnd, L"Docker Compose / Dockerfile\0*.yml;*.yaml;Dockerfile\0All Files\0*.*\0", file)) HandleDroppedOrLaunchedPath(file); break;
                         case BTN_DOCKER_REG:   RegisterDockerXp(); break;
+                        case BTN_WEB_CONSOLE:  StartXpWebConsole(); break;
+                        case BTN_SCREENSHOT:   CaptureXpScreenshot(hwnd); break;
                         case BTN_MIN_TRAY:     MinimizeToTrayXp(hwnd); break;
                     }
                     InvalidateRect(hwnd, NULL, FALSE);
@@ -1216,6 +1314,7 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE: InvalidateRect(hwnd, NULL, FALSE); return 0;
         case WM_DESTROY:
             g_app.dockerRunning = 0;
+            g_app.webRunning = 0;
             if (g_app.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g_app.trayNid);
             if (g_app.hShareWatch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g_app.hShareWatch);
             PostQuitMessage(0);
@@ -1239,7 +1338,7 @@ extern "C" void WINAPI XpWinMainEntry() {
     SoftVmReset();
     RefreshShareItems();
 
-    AddLog(L"NoWare Workstation v1.2.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
+    AddLog(L"NoWare Workstation v1.3.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
     AddLog(L"All 6 Packs Active: Soft-x86 BIOS, VGA 80x25, Docker Compose, VHD Creator, Snapshots, Tray & Auto-Sync!");
 
     HINSTANCE hInst = GetModuleHandleW(NULL);
@@ -1259,7 +1358,7 @@ extern "C" void WINAPI XpWinMainEntry() {
 
     HWND hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES, L"NoWareXpWndClass",
-        L"NoWare Workstation v1.2.0 - Windows XP SP3 / 32-bit x86",
+        L"NoWare Workstation v1.3.0 - Windows XP SP3 / 32-bit x86",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1060, 680,
         NULL, NULL, hInst, NULL);
     g_app.hwnd = hwnd;

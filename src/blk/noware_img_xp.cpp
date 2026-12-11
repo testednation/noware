@@ -102,13 +102,14 @@ static int InspectCmd(const wchar_t* path) {
     if (hdr[0]=='v'&&hdr[1]=='h'&&hdr[2]=='d'&&hdr[3]=='x'&&hdr[4]=='f'&&hdr[5]=='i'&&hdr[6]=='l'&&hdr[7]=='e') fmt = "VHDX";
     else if (ftr[0]=='c'&&ftr[1]=='o'&&ftr[2]=='n'&&ftr[3]=='e'&&ftr[4]=='c'&&ftr[5]=='t'&&ftr[6]=='i'&&ftr[7]=='x') fmt = "VHD";
     else if (ftr[0]=='k'&&ftr[1]=='o'&&ftr[2]=='l'&&ftr[3]=='y') fmt = "DMG (Apple UDIF)";
+    else if (hdr[32]=='N'&&hdr[33]=='X'&&hdr[34]=='S'&&hdr[35]=='B') fmt = "APFS (Apple Container)";
     else if (hdr[0]=='K'&&hdr[1]=='D'&&hdr[2]=='M'&&hdr[3]=='V') fmt = "VMDK";
     else if (hdr[0]=='Q'&&hdr[1]=='F'&&hdr[2]=='I'&&hdr[3]==0xFB) fmt = "QCOW2";
     else if (hdr[0]=='<'&&hdr[1]=='<'&&hdr[2]=='<'&&hdr[3]==' ') fmt = "VDI";
     else if (iso[0]=='C'&&iso[1]=='D'&&iso[2]=='0'&&iso[3]=='0'&&iso[4]=='1') fmt = "ISO-9660";
 
     char line[256];
-    PrintA("NoWare XP Disk Utility v1.2.0 (Subsystem 5.01)\r\nFile:   ");
+    PrintA("NoWare XP Disk Utility v1.3.0 (Subsystem 5.01)\r\nFile:   ");
     PrintW(path);
     wsprintfA(line, "\r\nFormat: %s\r\nSize:   %lu MB (%lu KB)\r\n", fmt, (unsigned long)sizeMB, (unsigned long)sizeKB);
     PrintA(line);
@@ -120,7 +121,7 @@ extern "C" void WINAPI XpCliEntry() {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     int rc = 0;
     if (!argv || argc < 2) {
-        PrintA("NoWare XP SP3 Image Utility v1.2.0 (Subsystem 5.01, x86, Zero Vista+ Imports)\r\n");
+        PrintA("NoWare XP SP3 Image Utility v1.3.0 (Subsystem 5.01, x86, Zero Vista+ Imports)\r\n");
         PrintA("Usage:\r\n  noware-img-xp.exe inspect <image-path>\r\n  noware-img-xp.exe create-vhd <out.vhd> <sizeMB>\r\n");
     } else if (lstrcmpiW(argv[1], L"inspect") == 0 && argc >= 3) {
         rc = InspectCmd(argv[2]);

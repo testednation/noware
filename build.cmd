@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v1.2.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v1.3.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v1.2.0 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v1.3.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -34,6 +34,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\blk\blk_raw.cpp src\blk\blk_vhd.cpp src\blk\blk_vhdx.cpp ^
    src\blk\blk_vmdk.cpp src\blk\blk_qcow2.cpp src\blk\blk_vdi.cpp ^
    src\blk\blk_dmg.cpp src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
+   src\blk\blk_fs_explorer.cpp src\blk\iso_builder.cpp ^
    /Fo:build\obj\blk\ || exit /b 1
 lib /nologo /OUT:build\noware_blk.lib build\obj\blk\*.obj || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\blk\noware_img.cpp build\noware_blk.lib build\obj\noware_x64.res /Fe:build\noware-img.exe /Fo:build\obj\blk\ || exit /b 1
@@ -54,19 +55,19 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
-   src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp ^
+   src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
    /Fo:build\obj\gpu\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
-   src\net\slirp_nat.cpp ^
+   src\net\slirp_nat.cpp src\net\vnc_web_server.cpp src\net\serial_tcp_update.cpp ^
    /Fo:build\obj\net\ || exit /b 1
 lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj build\obj\net\*.obj || exit /b 1
 
 echo.
 echo === [4/5] Building nowared.exe, noware-cli.exe, and Native D3D11/D2D NoWare.exe ===
-set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib"
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib user32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
@@ -80,6 +81,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmm.cpp build\nowar
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_pillars.cpp %COMMON_LIBS% /Fe:build\test_pillars.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_file_transfer_docker.cpp %COMMON_LIBS% /Fe:build\test_file_transfer_docker.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_dmg.cpp build\noware_blk.lib /Fe:build\test_dmg.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_v13_apfs_packs.cpp %COMMON_LIBS% /Fe:build\test_v13_apfs_packs.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v1.2.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v1.3.0 X64 TARGETS BUILT SUCCESSFULLY ===

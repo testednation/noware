@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v1.2.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
+echo  NoWare v1.3.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
 echo ============================================================================
 
 set "MSVC_ROOT=C:\BuildTools\VC\Tools\MSVC\14.52.37025"
@@ -26,7 +26,7 @@ if not exist build\x86\obj\ui mkdir build\x86\obj\ui
 if not exist build\xp\obj mkdir build\xp\obj
 
 echo.
-echo === [0/4] Compiling NoWare v1.2.0 Icon and Version Resource (x86/XP) ===
+echo === [0/4] Compiling NoWare v1.3.0 Icon and Version Resource (x86/XP) ===
 rc /nologo /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
 
 echo.
@@ -35,6 +35,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\blk\blk_raw.cpp src\blk\blk_vhd.cpp src\blk\blk_vhdx.cpp ^
    src\blk\blk_vmdk.cpp src\blk\blk_qcow2.cpp src\blk\blk_vdi.cpp ^
    src\blk\blk_dmg.cpp src\blk\blk_cow.cpp src\blk\blk_factory.cpp src\blk\blk_inspect.cpp ^
+   src\blk\blk_fs_explorer.cpp src\blk\iso_builder.cpp ^
    /Fo:build\x86\obj\blk\ || exit /b 1
 lib /nologo /MACHINE:X86 /OUT:build\x86\noware_blk.lib build\x86\obj\blk\*.obj || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\blk\noware_img.cpp build\x86\noware_blk.lib build\x86\obj\noware_x86.res ^
@@ -54,19 +55,19 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\x86\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
-   src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp ^
+   src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
    /Fo:build\x86\obj\gpu\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
-   src\net\slirp_nat.cpp ^
+   src\net\slirp_nat.cpp src\net\vnc_web_server.cpp src\net\serial_tcp_update.cpp ^
    /Fo:build\x86\obj\net\ || exit /b 1
 lib /nologo /MACHINE:X86 /OUT:build\x86\noware_vmm.lib build\x86\obj\vmm\*.obj build\x86\obj\gpu\*.obj build\x86\obj\net\*.obj || exit /b 1
 
 echo.
 echo === [3/4] Building 32-bit x86 nowared.exe, noware-cli.exe, and NoWare.exe ===
-set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib"
+set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib user32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
    /Fe:build\x86\nowared.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
@@ -90,4 +91,4 @@ link /nologo /MACHINE:X86 /NODEFAULTLIB /ENTRY:XpCliEntry /SUBSYSTEM:CONSOLE,5.0
    /OUT:build\xp\noware-img-xp.exe || exit /b 1
 
 echo.
-echo === ALL NOWARE v1.2.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
+echo === ALL NOWARE v1.3.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
