@@ -196,4 +196,14 @@ NwAsmInvept PROC
     ret
 NwAsmInvept ENDP
 
+NwAsmFxSave PROC
+    fxsave64 [rcx]
+    ret
+NwAsmFxSave ENDP
+
+NwAsmFxRstor PROC
+    fxrstor64 [rcx]
+    ret
+NwAsmFxRstor ENDP
+
 END

@@ -69,8 +69,22 @@ uint64_t InterruptController::Read(uint64_t offset, uint32_t) {
 
 void InterruptController::Write(uint64_t offset, uint32_t, uint64_t value) {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (offset == 0x21) pic_master_mask_ = (uint8_t)value;
-    else if (offset == 0xA1) pic_slave_mask_ = (uint8_t)value;
+    uint8_t v = (uint8_t)(value & 0xFF);
+    if (offset == 0x20) {
+        if (v & 0x10) pic_icw_step_[0] = 1; // ICW1
+    } else if (offset == 0x21) {
+        if (pic_icw_step_[0] == 1) { pic_master_offset_ = v & 0xF8; pic_icw_step_[0] = 2; }
+        else if (pic_icw_step_[0] == 2) { pic_icw_step_[0] = 3; }
+        else if (pic_icw_step_[0] == 3) { pic_icw_step_[0] = 0; }
+        else { pic_master_mask_ = v; }
+    } else if (offset == 0xA0) {
+        if (v & 0x10) pic_icw_step_[1] = 1; // ICW1
+    } else if (offset == 0xA1) {
+        if (pic_icw_step_[1] == 1) { pic_slave_offset_ = v & 0xF8; pic_icw_step_[1] = 2; }
+        else if (pic_icw_step_[1] == 2) { pic_icw_step_[1] = 3; }
+        else if (pic_icw_step_[1] == 3) { pic_icw_step_[1] = 0; }
+        else { pic_slave_mask_ = v; }
+    }
 }
 
 void InterruptController::SetIrqLine(uint32_t gsi, bool level) {
@@ -83,7 +97,11 @@ void InterruptController::SetIrqLine(uint32_t gsi, bool level) {
 
 void InterruptController::TriggerMsi(uint64_t, uint32_t data) {
     std::lock_guard<std::mutex> lk(mtx_);
-    msi_queue_.push_back(data & 0xFFu);
+    uint32_t vec = data & 0xFFu;
+    if (msi_queue_.size() < 4) {
+        for (uint32_t v : msi_queue_) if (v == vec) return;
+        msi_queue_.push_back(vec);
+    }
 }
 
 bool InterruptController::PopPendingVector(uint32_t& out_vector) {
@@ -96,6 +114,9 @@ bool InterruptController::PopPendingVector(uint32_t& out_vector) {
     if (irq_bitmap_ != 0) {
         for (uint32_t i = 0; i < 16; ++i) {
             if (irq_bitmap_ & (1u << i)) {
+                bool masked = (i < 8) ? ((pic_master_mask_ & (1u << i)) != 0)
+                                      : ((pic_slave_mask_ & (1u << (i - 8))) != 0);
+                if (masked) continue;
                 irq_bitmap_ &= ~(1u << i);
                 out_vector = (i < 8) ? (pic_master_offset_ + i) : (pic_slave_offset_ + (i - 8));
                 return true;
@@ -166,7 +187,7 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
             case 0x34: return low_above_16m & 0xFF;
             case 0x35: return (low_above_16m >> 8) & 0xFF;
             case 0x5B: case 0x5C: case 0x5D: return 0; // Above-4GB RAM (0 for <3GB)
-            case 0x5F: return 1; // 1 extra CPU indicator = 0 -> 1..2 CPUs
+            case 0x5F: return 0; // smp_cpus - 1 (0 -> 1 active BSP vCPU so OVMF MpInitLib boots instantly!)
             default: return 0;
         }
     }
@@ -175,14 +196,31 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
 
 void PitCmosPs2::Write(uint64_t offset, uint32_t, uint64_t value) {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (offset == 0x70) cmos_index_ = (uint8_t)value;
+    uint8_t v = (uint8_t)(value & 0xFF);
+    if (offset == 0x70) cmos_index_ = v;
     else if (offset == 0x71) {
         uint8_t reg = cmos_index_ & 0x7F;
-        if (reg == 0x0A) cmos_reg_a_ = (uint8_t)value & 0x7F;
-        else if (reg == 0x0B) cmos_reg_b_ = (uint8_t)value;
+        if (reg == 0x0A) cmos_reg_a_ = v & 0x7F;
+        else if (reg == 0x0B) cmos_reg_b_ = v;
     }
-    else if (offset == 0x61) port61_ = (uint8_t)value;
-    else if (offset == 0x92) a20_ = (uint8_t)value | 0x02;
+    else if (offset == 0x61) port61_ = v;
+    else if (offset == 0x92) a20_ = v | 0x02;
+    else if (offset == 0x64) {
+        // Intel 8042 PS/2 Controller Commands (vital for OVMF Ps2KeyboardDxe & Windows i8042prt!)
+        ps2_cmd_ = 0;
+        if (v == 0xAA) { kbd_fifo_.push_back(0x55); }          // Controller Self-Test OK
+        else if (v == 0xAB) { kbd_fifo_.push_back(0x00); }     // Keyboard Interface Test OK
+        else if (v == 0x20) { kbd_fifo_.push_back(ps2_cfg_); } // Read Controller Config Byte
+        else if (v == 0x60 || v == 0xD1) { ps2_cmd_ = v; }     // Next write to 0x60 is param
+        else if (v == 0xD0) { kbd_fifo_.push_back(0x03); }     // Read Output Port (A20 enabled)
+    } else if (offset == 0x60) {
+        if (ps2_cmd_ == 0x60) { ps2_cfg_ = v; ps2_cmd_ = 0; }
+        else if (ps2_cmd_ == 0xD1) { ps2_cmd_ = 0; }
+        else if (v == 0xFF) { kbd_fifo_.push_back(0xFA); kbd_fifo_.push_back(0xAA); } // Reset + BAT OK
+        else if (v == 0xF2) { kbd_fifo_.push_back(0xFA); kbd_fifo_.push_back(0xAB); kbd_fifo_.push_back(0x83); } // Identify MF2 kbd
+        else if (v == 0xEE) { kbd_fifo_.push_back(0xEE); }     // Echo
+        else { kbd_fifo_.push_back(0xFA); }                    // ACK (0xF4 enable, 0xF5 disable, 0xED LEDs, 0xF0 scancode set, 0xF3 typematic)
+    }
 }
 
 } // namespace noware::vmm

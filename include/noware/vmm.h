@@ -72,6 +72,7 @@ private:
     uint8_t pic_slave_offset_ = 0x28;
     uint8_t pic_master_mask_ = 0;
     uint8_t pic_slave_mask_ = 0;
+    uint8_t pic_icw_step_[2] = { 0, 0 };
     std::vector<uint32_t> msi_queue_;
 };
 
@@ -92,6 +93,8 @@ private:
     uint8_t cmos_reg_b_ = 0x02;
     uint8_t port61_ = 0;
     uint8_t a20_ = 0x02;
+    uint8_t ps2_cmd_ = 0;
+    uint8_t ps2_cfg_ = 0x45;
     std::vector<uint8_t> kbd_fifo_;
     uint32_t pit_counter_ = 0xFFFF;
 };
@@ -278,10 +281,12 @@ std::shared_ptr<IPciDevice> CreatePiix3IsaBridge();
 std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdown, IIoDevice** out_io);
 std::unique_ptr<IIoDevice>  CreateQemuDebugConsole(std::function<void(char)> cb);
 std::unique_ptr<IIoDevice>  CreateFwCfgDevice(GuestMemory& mem, uint64_t ram_size, uint16_t nb_cpus);
-std::unique_ptr<IIoDevice>  CreateLocalApicMmio();
+std::unique_ptr<IIoDevice>  CreateLocalApicMmio(IIrqSink* irq = nullptr, std::function<void()>* out_tick = nullptr);
 std::unique_ptr<IIoDevice>  CreateIoApicMmio();
+std::unique_ptr<IIoDevice>  CreateHpetMmio();
 std::shared_ptr<IPciDevice> CreateBochsVgaDevice(uint8_t* vram, uint32_t vram_size, gpu::FramebufferHub& fb,
-                                                 IIoDevice** out_io, std::function<void()>* out_flush);
+                                                 IIoDevice** out_io, std::function<void()>* out_flush,
+                                                 std::function<void(uint64_t)> on_bar0_mapped = {});
 std::unique_ptr<IIoDevice>  CreateIdeChannel(IIrqSink& irq, uint32_t gsi,
                                              std::unique_ptr<blk::IBlockDevice> master,
                                              std::unique_ptr<blk::IBlockDevice> slave);
@@ -373,12 +378,14 @@ private:
     std::unique_ptr<IIoDevice> fw_cfg_;
     std::unique_ptr<IIoDevice> lapic_;
     std::unique_ptr<IIoDevice> ioapic_;
+    std::unique_ptr<IIoDevice> hpet_;
     std::unique_ptr<IIoDevice> ide0_;
     std::unique_ptr<IIoDevice> ide1_;
     std::unique_ptr<IIoDevice> vtpm2_;
     std::vector<std::shared_ptr<IPciDevice>> extra_pci_devs_;
     std::vector<std::unique_ptr<IIoDevice>> port_aliases_;
     std::function<void()> bochs_vga_flush_;
+    std::function<void()> lapic_tick_;
     void* rom_alloc_ = nullptr;
     uint64_t rom_size_ = 0;
     void* vram_alloc_ = nullptr;

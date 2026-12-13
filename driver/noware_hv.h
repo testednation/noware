@@ -47,6 +47,8 @@
 #define CPU_BASED_HLT_EXITING            (1u << 7)
 #define CPU_BASED_CR3_LOAD_EXITING       (1u << 15)
 #define CPU_BASED_CR3_STORE_EXITING      (1u << 16)
+#define CPU_BASED_CR8_LOAD_EXITING       (1u << 19)
+#define CPU_BASED_CR8_STORE_EXITING      (1u << 20)
 #define CPU_BASED_UNCOND_IO_EXITING      (1u << 24)
 #define CPU_BASED_USE_MSR_BITMAPS        (1u << 28)
 #define CPU_BASED_ACTIVATE_SECONDARY     (1u << 31)
@@ -244,8 +246,13 @@ typedef struct _NW_VCPU {
     ULONG64 guest_cstar;
     ULONG64 guest_fmask;
     ULONG64 guest_kernel_gs_base;
+    ULONG64 guest_sysenter_cs;
+    ULONG64 guest_sysenter_esp;
+    ULONG64 guest_sysenter_eip;
     ULONG64 guest_mtrr_def_type;
     ULONG64 guest_pat;
+    PVOID   guest_fx_va;
+    PVOID   host_fx_va;
     BOOLEAN has_pending_irq;
     struct nw_irq_inject pending_irq;
     BOOLEAN vmcs_initialized;
@@ -307,6 +314,8 @@ void    NwAsmLgdt(const NW_DT_REG* in);
 void    NwAsmLidt(const NW_DT_REG* in);
 ULONG32 NwAsmLoadAr(USHORT sel);
 ULONG32 NwAsmInvept(ULONG64 type, void* desc);
+void    NwAsmFxSave(void* buf512);
+void    NwAsmFxRstor(const void* buf512);
 
 /* EPT functions (ept.c) */
 NTSTATUS NwEptInitVm(NW_VM* vm);

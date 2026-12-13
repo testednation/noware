@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "noware/vmm.h"
 #include "noware/ipc.h"
+#include "noware/v13_features.h"
 #include <cstdio>
 #include <string>
 
@@ -61,6 +62,8 @@ int wmain(int argc, wchar_t** argv) {
         cfg.vcpus = 1;
         cfg.firmware = noware::FirmwareMode::Uefi;
         int run_sec = 3;
+        std::wstring screenshot_path;
+        bool press_key = false;
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i];
             if (a == L"--mem" && i + 1 < argc) cfg.memory_mb = _wtoi(argv[++i]);
@@ -68,6 +71,8 @@ int wmain(int argc, wchar_t** argv) {
             else if (a == L"--uefi") cfg.firmware = noware::FirmwareMode::Uefi;
             else if (a == L"--monitor") cfg.firmware = noware::FirmwareMode::BuiltInMonitor;
             else if (a == L"--iso" && i + 1 < argc) cfg.iso_path = argv[++i];
+            else if (a == L"--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
+            else if (a == L"--press-key") press_key = true;
             else if (a == L"--disk" && i + 1 < argc) {
                 noware::DiskAttachment da{};
                 da.path = argv[++i];
@@ -87,7 +92,27 @@ int wmain(int argc, wchar_t** argv) {
             std::fprintf(stderr, "VM Start failed: %s\n", err.c_str());
             return 1;
         }
-        Sleep((DWORD)run_sec * 1000);
+        for (int s = 0; s < run_sec; ++s) {
+            Sleep(1000);
+            if (press_key && (s == 2 || s == 3 || s == 4)) {
+                vm.SendKey(0x1C); vm.SendKey(0x9C); // Enter make+break
+                vm.SendSerialInput("\r\n");
+            }
+        }
+        if (!screenshot_path.empty()) {
+            noware::gpu::DisplaySurface surf{};
+            if (vm.Display().Snapshot(surf, 0) && !surf.bgra_pixels.empty()) {
+                uint64_t non_black = 0;
+                for (uint32_t px : surf.bgra_pixels) if ((px & 0x00FFFFFFu) != 0) non_black++;
+                std::string serr;
+                bool ok = noware::v13::SaveFramebufferScreenshotBmp(screenshot_path, surf.bgra_pixels.data(), surf.width, surf.height, false, &serr);
+                std::printf("\n[Display] %ux%u | Non-black pixels: %llu / %zu | Screenshot=%s\n",
+                    surf.width, surf.height, (unsigned long long)non_black, surf.bgra_pixels.size(),
+                    ok ? "SAVED" : serr.c_str());
+            } else {
+                std::printf("\n[Display] No framebuffer pixels captured yet\n");
+            }
+        }
         auto t = vm.GetTelemetry();
         std::printf("\n[Telemetry] Accel=%s | GPU=%s | Exits=%llu (IO=%llu, MMIO=%llu)\n",
             t.accel_name.c_str(), t.gpu_name.c_str(),

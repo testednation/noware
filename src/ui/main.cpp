@@ -275,7 +275,7 @@ void InitDefaultVms() {
         vm->config.id = L"win11-uefi";
         vm->config.name = vm->name;
         vm->config.vcpus = 2;
-        vm->config.memory_mb = 512;
+        vm->config.memory_mb = 2048;
         vm->config.firmware = noware::FirmwareMode::Uefi;
         vm->config.gpu_mode = noware::gpu::GpuMode::Svga3d;
         vm->config.enable_3d = true;
@@ -357,8 +357,10 @@ bool CreateRenderTarget() {
 
     D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
     if (FAILED(g_app.d2d_ctx->CreateBitmapFromDxgiSurface(backbuf.Get(), &props, &g_app.target_bmp))) return false;
+    g_app.d2d_ctx->SetDpi(96.0f, 96.0f);
     g_app.d2d_ctx->SetTarget(g_app.target_bmp.Get());
     return true;
 }
@@ -505,16 +507,27 @@ void DrawTooltip(float W, float H) {
 // =========================================================================
 void RenderConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     D2D1_RECT_F inner = D2D1::RectF(vp.left + 8, vp.top + 8, vp.right - 8, vp.bottom - 8);
+    auto fit_rect = [&](ID2D1Bitmap1* bmp) -> D2D1_RECT_F {
+        D2D1_SIZE_F sz = bmp->GetSize();
+        if (sz.width <= 0 || sz.height <= 0) return inner;
+        float avail_w = inner.right - inner.left;
+        float avail_h = inner.bottom - inner.top;
+        float scale = std::min(avail_w / sz.width, avail_h / sz.height);
+        float dw = sz.width * scale, dh = sz.height * scale;
+        float ox = inner.left + (avail_w - dw) * 0.5f;
+        float oy = inner.top + (avail_h - dh) * 0.5f;
+        return D2D1::RectF(ox, oy, ox + dw, oy + dh);
+    };
     bool drew = false;
     if (running) {
         if (cur && cur->config.firmware == noware::FirmwareMode::Uefi && g_app.guest_cpu_bmp) {
-            g_app.d2d_ctx->DrawBitmap(g_app.guest_cpu_bmp.Get(), inner, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+            g_app.d2d_ctx->DrawBitmap(g_app.guest_cpu_bmp.Get(), fit_rect(g_app.guest_cpu_bmp.Get()), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
             drew = true;
         } else if (g_app.guest_dxgi_bmp) {
-            g_app.d2d_ctx->DrawBitmap(g_app.guest_dxgi_bmp.Get(), inner, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+            g_app.d2d_ctx->DrawBitmap(g_app.guest_dxgi_bmp.Get(), fit_rect(g_app.guest_dxgi_bmp.Get()), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
             drew = true;
         } else if (g_app.guest_cpu_bmp) {
-            g_app.d2d_ctx->DrawBitmap(g_app.guest_cpu_bmp.Get(), inner, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+            g_app.d2d_ctx->DrawBitmap(g_app.guest_cpu_bmp.Get(), fit_rect(g_app.guest_cpu_bmp.Get()), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
             drew = true;
         }
     }
@@ -535,16 +548,18 @@ void RenderConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     }
 
     if (cur && g_app.show_serial_overlay) {
-        D2D1_RECT_F con = D2D1::RectF(inner.left + 10, inner.bottom - 196, inner.right - 10, inner.bottom - 10);
-        DrawPanel(con, 9.0f, D2D1::ColorF(0x090D15, 0.88f), D2D1::ColorF(0x2B374B, 1.0f));
-        DrawTextBox(L"LIVE UEFI / COM1 SERIAL CONSOLE (0x3F8 & 0x402)", g_app.font_small.Get(),
-                    D2D1::RectF(con.left + 12, con.top + 7, con.right - 12, con.top + 24), D2D1::ColorF(0x3FB950, 1.0f));
+        float con_h = drew ? 116.0f : 186.0f;
+        D2D1_RECT_F con = D2D1::RectF(inner.left + 10, inner.bottom - con_h, inner.right - 10, inner.bottom - 10);
+        DrawPanel(con, 9.0f, D2D1::ColorF(0x090D15, drew ? 0.72f : 0.88f), D2D1::ColorF(0x2B374B, 1.0f));
+        DrawTextBox(L"LIVE UEFI / COM1 SERIAL CONSOLE (0x3F8 & 0x402)  •  Click 'Log: ON' in toolbar to hide", g_app.font_small.Get(),
+                    D2D1::RectF(con.left + 12, con.top + 6, con.right - 12, con.top + 22), D2D1::ColorF(0x3FB950, 1.0f));
         std::string slog;
         { std::lock_guard<std::mutex> lk(cur->serial_mtx); slog = cur->serial_log; }
         if (slog.empty()) slog = "(Waiting for guest firmware / serial output — press Power On to boot)";
-        if (slog.size() > 950) slog = slog.substr(slog.size() - 950);
+        size_t max_chars = drew ? 450 : 950;
+        if (slog.size() > max_chars) slog = slog.substr(slog.size() - max_chars);
         DrawTextBox(Utf8ToW(slog), g_app.font_mono.Get(),
-                    D2D1::RectF(con.left + 12, con.top + 26, con.right - 12, con.bottom - 8), D2D1::ColorF(0xD2E4F8, 1.0f));
+                    D2D1::RectF(con.left + 12, con.top + 24, con.right - 12, con.bottom - 8), D2D1::ColorF(0xD2E4F8, 1.0f));
     }
 }
 
@@ -987,7 +1002,9 @@ void RenderFrame() {
     }
 
     float W = (float)g_app.width, H = (float)g_app.height;
-    float sidebar_w = 278.0f, right_w = 286.0f, top_h = 62.0f, tab_h = 40.0f, status_h = 28.0f;
+    float sidebar_w = (W < 1260.0f) ? 228.0f : 272.0f;
+    float right_w   = (W < 1260.0f) ? 242.0f : 284.0f;
+    float top_h = 62.0f, tab_h = 40.0f, status_h = 28.0f;
 
     g_app.buttons.clear();
     g_app.info_zones.clear();
@@ -999,36 +1016,38 @@ void RenderFrame() {
     DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
     DrawPanel(D2D1::RectF(20, 20, 48, 48), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
     DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, 21, 48, 48), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(L"NoWare v1.3", g_app.font_brand.Get(), D2D1::RectF(56, 17, 178, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
-    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM Hypervisor • APFS • VNC", g_app.font_small.Get(), D2D1::RectF(56, 39, 268, 56), D2D1::ColorF(0x8B949E, 1.0f));
+    DrawTextBox(L"NoWare v1.3.1", g_app.font_brand.Get(), D2D1::RectF(56, 17, sidebar_w - 6, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
+    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM • UEFI • APFS • VNC", g_app.font_small.Get(), D2D1::RectF(56, 39, sidebar_w - 6, 56), D2D1::ColorF(0x8B949E, 1.0f));
 
-    float bx = sidebar_w + 14.0f;
+    float right_ctrl_x = W - 294.0f;
+    float bx = sidebar_w + 10.0f;
     auto top_btn = [&](int id, const std::wstring& lbl, float bw, const std::wstring& tt, const std::wstring& tb,
                        bool pri = false, bool dan = false, bool acc = false) {
+        if (bx + bw > right_ctrl_x - 8.0f) return; // Keep toolbar crisp & never overlap right utility controls!
         AddAndDrawButton({ D2D1::RectF(bx, 20, bx + bw, 52), lbl, tt, tb, id, 0, pri, dan, acc });
-        bx += bw + 7.0f;
+        bx += bw + 6.0f;
     };
-    top_btn(BTN_POWER_TOGGLE, running ? L"■ Stop VM" : L"▶ Power On", 104.0f,
+    top_btn(BTN_POWER_TOGGLE, running ? L"■ Stop VM" : L"▶ Power On", 98.0f,
             running ? L"Power Off VM" : L"Power On VM",
             L"Boots or stops this VM on NoWare's native Ring-0 Intel VT-x/EPT hypervisor.", !running, running);
-    top_btn(BTN_PAUSE, tel.paused ? L"Resume" : L"Pause", 68.0f,
+    top_btn(BTN_PAUSE, tel.paused ? L"Resume" : L"Pause", 62.0f,
             L"Pause / Resume", L"Freezes vCPUs cleanly while preserving RAM & display.");
-    top_btn(BTN_MOUNT_ISO, L"Mount ISO...", 102.0f,
+    top_btn(BTN_MOUNT_ISO, L"Mount ISO", 88.0f,
             L"Mount Bootable ISO (Smart Auto-Detect)", L"Pick any Windows or Linux .iso! NoWare reads its label and auto-applies UEFI, vTPM 2.0, GPU & RAM presets.");
-    top_btn(BTN_ATTACH_DISK, L"Attach Disk...", 106.0f,
-            L"Attach Virtual Disk", L"Open VHD, VHDX, VMDK, QCOW2, VDI, or RAW natively with safe Copy-on-Write protection.");
-    top_btn(BTN_TOGGLE_FW, (!cur || cur->config.firmware == noware::FirmwareMode::Uefi) ? L"Boot: UEFI" : L"Boot: 3D Lab", 96.0f,
+    top_btn(BTN_ATTACH_DISK, L"Disk...", 64.0f,
+            L"Attach Virtual Disk", L"Open VHD, VHDX, VMDK, QCOW2, VDI, DMG, or RAW natively with safe Copy-on-Write protection.");
+    top_btn(BTN_TOGGLE_FW, (!cur || cur->config.firmware == noware::FirmwareMode::Uefi) ? L"UEFI" : L"3D Lab", 62.0f,
             L"Firmware Mode", L"UEFI (OVMF x64) boots real Windows/Linux OSes & ISOs. 3D Lab runs an instant Direct3D 11 VT-x sandbox.");
-    top_btn(BTN_TOGGLE_CONSOLE, g_app.show_serial_overlay ? L"Log: ON" : L"Log: OFF", 70.0f,
+    top_btn(BTN_TOGGLE_CONSOLE, g_app.show_serial_overlay ? L"Log: ON" : L"Log: OFF", 68.0f,
             L"Toggle Live UEFI / Serial Log", L"Shows or hides live UEFI & COM1 serial output on the Console view.");
-    top_btn(BTN_PASTE_CLIP, L"📋 Paste", 66.0f,
-            L"Paste Host Clipboard to VM", L"Streams your Windows clipboard text directly into the running VM serial console!");
     top_btn(BTN_SCREENSHOT, L"📷 F12", 62.0f,
             L"Capture Screenshot (F12)", L"Saves live VM framebuffer to BMP and copies it to Windows Clipboard!");
-    top_btn(BTN_REC_AVI, g_app.avi_rec.IsRecording() ? L"⏹ Stop AVI" : L"⏺ AVI", 72.0f,
+    top_btn(BTN_REC_AVI, g_app.avi_rec.IsRecording() ? L"⏹ AVI" : L"⏺ AVI", 62.0f,
             L"Native AVI Video Recorder", L"Records live VM display straight to a standard .avi video (zero FFmpeg needed)!", false, g_app.avi_rec.IsRecording());
-    top_btn(BTN_VNC_WEB, g_app.remote_srv.IsRunning() ? L"🌐 VNC ON" : L"🌐 VNC", 76.0f,
+    top_btn(BTN_VNC_WEB, g_app.remote_srv.IsRunning() ? L"🌐 ON" : L"🌐 VNC", 68.0f,
             L"Built-In VNC (:5900) + Web Console (:6080)", L"Stream & control this VM from any VNC client or web browser on your LAN!", g_app.remote_srv.IsRunning());
+    top_btn(BTN_PASTE_CLIP, L"📋 Paste", 66.0f,
+            L"Paste Host Clipboard to VM", L"Streams your Windows clipboard text directly into the running VM serial console!");
     top_btn(BTN_LINKED_CLONE, L"🧬 Clone", 68.0f,
             L"Instant Linked Clone", L"Clones this VM using zero-space .nwdiff Copy-on-Write overlays!");
 
@@ -1243,7 +1262,7 @@ void MinimizeToTray() {
         g_app.tray_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.tray_nid.uCallbackMessage = WM_NOWARE_TRAY;
         g_app.tray_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_NOWARE_ICON));
-        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.3.0 — Click to restore Workstation", _TRUNCATE);
+        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.3.1 — Click to restore Workstation", _TRUNCATE);
         Shell_NotifyIconW(NIM_ADD, &g_app.tray_nid);
         g_app.tray_added = true;
     }
@@ -1290,7 +1309,7 @@ void HandleButtonClick(int id, int tag = 0) {
             cur->exit_history.clear(); cur->last_exits = 0; g_app.last_fb_gen = 0;
             cur->machine = std::make_unique<noware::vmm::VmMachine>(cur->config);
             cur->machine->SetSerialOutputCallback([cur](char ch) {
-                g_app.serial_tcp.BroadcastTx(ch);
+                if (g_app.serial_tcp.IsRunning()) g_app.serial_tcp.BroadcastTx(ch);
                 std::lock_guard<std::mutex> lk(cur->serial_mtx);
                 cur->serial_log.push_back(ch);
                 if (cur->serial_log.size() > 8192) cur->serial_log.erase(0, 2048);
@@ -1940,6 +1959,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_KEYUP: {
+            if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
+                auto* cur = g_app.vms[g_app.selected_vm].get();
+                if (cur && cur->machine && cur->machine->GetTelemetry().running) {
+                    cur->machine->SendKey((uint8_t)(((lp >> 16) & 0x7F) | 0x80));
+                }
+            }
+            return 0;
+        }
+
         case WM_CHAR: {
             if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size() && wp >= 1 && wp < 128 && !g_app.show_palette) {
                 auto* cur = g_app.vms[g_app.selected_vm].get();
@@ -2050,6 +2079,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
     DWORD backdrop = 2;
     DwmSetWindowAttribute(hwnd, 38, &backdrop, sizeof(backdrop));
+
+    RECT cr{};
+    GetClientRect(hwnd, &cr);
+    if (cr.right > cr.left && cr.bottom > cr.top) {
+        g_app.width  = std::max<UINT>(640, (UINT)(cr.right - cr.left));
+        g_app.height = std::max<UINT>(480, (UINT)(cr.bottom - cr.top));
+    }
 
     if (!InitGraphics(hwnd)) {
         MessageBoxW(hwnd, L"Failed to initialize Direct3D 11 / Direct2D 1.1 graphics.", L"NoWare", MB_ICONERROR);

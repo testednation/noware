@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v1.3.0</h1>
+<h1 align="center">NoWare Workstation v1.3.1</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v1.3.0-x64.exe`) | 32-bit x86 (`NoWare-v1.3.0-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v1.3.1-x64.exe`) | 32-bit x86 (`NoWare-v1.3.1-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.1-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,19 @@
 
 ---
 
-## What's New in `v1.3.0`
+## What's New in `v1.3.1`
+
+- **Full UEFI GOP Display & Windows Server 2025 / WinPE Boot Fixes**:
+  - **Dynamic VRAM `BAR0` EPT Remapping**: `BochsVgaPciDevice` (`00:02.0`) dynamically remaps EPT slot 18 whenever OVMF relocates `BAR0`, dropping UEFI graphics MMIO exits from 2,097,329 → 58 and enabling crisp 1280×800×32 UEFI GOP / Windows Boot Manager display.
+  - **Full ACPI 2.0 `fw_cfg` Table Builder + HPET & Local APIC Timers**: Serves `DSDT`, `FACS`, `FADT`, `MADT`, `HPET`, `RSDT`, `XSDT`, `RSDP` via QEMU `etc/table-loader` plus QPC-backed HPET (`0xFED00000`) and rate-limited Local APIC timer ticks (`0xFEE00000`).
+  - **OVMF PCI IRQ Pin & ATAPI Multi-Chunk PIO Fixes**: Fixed `SetPciIntLine` assert on `00:00.0`, added ATA `0xEF` (`SET FEATURES`), multi-chunk ATAPI PIO transfers (>64 KB) for 400+ MB `boot.wim` images, 8259 PIC ICW/IMR masking, and 8042 PS/2 keyboard controller commands.
+- **Ring-0 Intel VT-x/EPT Driver (`noware_hv.sys`) Hardening**:
+  - Full non-VMCS host state isolation (`CR2`, `IA32_KERNEL_GS_BASE`/`SWAPGS`, `STAR`/`LSTAR`/`CSTAR`/`FMASK`, `FXSAVE64`/`FXRSTOR64`) under `_disable()`/`_enable()`.
+  - Virtualized `CR8` (`CPU_BASED_CR8_LOAD_EXITING | CPU_BASED_CR8_STORE_EXITING`) and `VMX_EXIT_CR_ACCESS` (`CR4`/`CR8`), plus immediate `DISPATCH_LEVEL` yield on `VMX_EXIT_EXTERNAL_INTERRUPT` to eliminate `0x133 DPC_WATCHDOG_VIOLATION`.
+- **NoWare Desktop GUI Improvements**:
+  - Fixed Direct2D 96-DPI scaling / swapchain sizing so the full toolbar, sidebars, and telemetry panel fit cleanly on scaled displays; added aspect-ratio-preserving guest display, `WM_KEYUP` break scancodes, automatic 2 GB RAM sizing for Windows/WinPE ISOs, and `noware-cli run --screenshot <bmp>`.
+
+### Earlier Highlights (v1.3.0)
 
 - **Full Apple APFS Support (`src/blk/blk_fs_explorer.cpp`)**: Parses **APFS Container Superblocks (`NXSB`)**, **Object Maps (`OMAP`)**, **APFS Volume Superblocks (`APSB`)**, and **FS Root B-Trees** (`DIR_REC` + `FILE_EXTENT`) to browse & extract files directly from APFS volumes (inside `.dmg`, `.vhd`, `.vhdx`, `.qcow2`, `.raw`) without booting — plus APFS detection in Windows XP SP3 (`5.01`).
 - **Fullscreen (`F11`), Screenshot (`F12`) & Zero-Dependency `.avi` Video Recorder (`src/gpu/media_capture.cpp`)**: Save screenshots to BMP + Clipboard and record live VM displays to standard RIFF-AVI videos with zero FFmpeg required.
@@ -58,12 +70,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v1.3.0` Releases
+### 1. Run Prebuilt `v1.3.1` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v1.3.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v1.3.0-x64-Portable.zip`** / **`NoWare-v1.3.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v1.3.0-x86-Portable.zip`** / **`NoWare-v1.3.0-x86.exe`** — Native 32-bit x86 Workstation.
-- **`NoWare-v1.3.0-XP-SP3-Portable.zip`** / **`NoWare-v1.3.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.0-XP-x86.exe`.
+- **`NoWare-v1.3.1-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v1.3.1-x64-Portable.zip`** / **`NoWare-v1.3.1-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v1.3.1-x86-Portable.zip`** / **`NoWare-v1.3.1-x86.exe`** — Native 32-bit x86 Workstation.
+- **`NoWare-v1.3.1-XP-SP3-Portable.zip`** / **`NoWare-v1.3.1-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.1-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

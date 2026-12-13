@@ -27,6 +27,7 @@ public:
     uint16_t DeviceId() const override { return 0x1237; }
     uint8_t  ClassCode() const override { return 0x06; }
     uint8_t  SubClass() const override { return 0x00; }
+    uint8_t  IrqPin() const override { return 0; }
 };
 
 class Piix3IsaBridge final : public IPciDevice {
@@ -42,6 +43,7 @@ public:
     uint16_t DeviceId() const override { return 0x7000; }
     uint8_t  ClassCode() const override { return 0x06; }
     uint8_t  SubClass() const override { return 0x01; }
+    uint8_t  IrqPin() const override { return 0; }
 };
 
 class Piix4PmDevice final : public IPciDevice, public IIoDevice {
@@ -131,6 +133,10 @@ public:
         uint32_t boot_wait = 0;
         AddFile("etc/boot-fail-wait", std::vector<uint8_t>(reinterpret_cast<uint8_t*>(&boot_wait),
                                                            reinterpret_cast<uint8_t*>(&boot_wait) + 4));
+
+        // Build full ACPI 2.0 tables (DSDT, FACS, FADT, MADT, HPET, RSDT, XSDT, RSDP + QEMU table-loader)
+        // Required by OVMF QemuFwCfgAcpiPlatform.efi and Windows Server 2025 / Win11 winload.efi!
+        BuildAcpiFwCfgFiles();
     }
 
     const char* Name() const override { return "QEMU-fw_cfg"; }
@@ -265,6 +271,246 @@ private:
         mem_.Write(dma_addr_, &zero, 4); // Clear control -> signals DMA complete!
     }
 
+    void BuildAcpiFwCfgFiles() {
+        #pragma pack(push, 1)
+        struct AcpiHdr {
+            char sig[4];
+            uint32_t len;
+            uint8_t rev;
+            uint8_t cksum;
+            char oem_id[6];
+            char oem_tbl[8];
+            uint32_t oem_rev;
+            char creator_id[4];
+            uint32_t creator_rev;
+        };
+        struct AcpiGas {
+            uint8_t space_id;
+            uint8_t bit_width;
+            uint8_t bit_offset;
+            uint8_t access_size;
+            uint64_t address;
+        };
+        struct BiosLinkerEntry {
+            uint32_t command;
+            union {
+                struct { char file[56]; uint32_t align; uint8_t zone; } alloc;
+                struct { char dest[56]; char src[56]; uint32_t offset; uint8_t size; } ptr;
+                struct { char file[56]; uint32_t offset; uint32_t start; uint32_t length; } cksum;
+                uint8_t pad[124];
+            };
+        };
+        #pragma pack(pop)
+        static_assert(sizeof(AcpiHdr) == 36);
+        static_assert(sizeof(BiosLinkerEntry) == 128);
+
+        std::vector<uint8_t> tables;
+        std::vector<uint8_t> loader;
+
+        auto align_up = [&](size_t a) {
+            while (tables.size() % a != 0) tables.push_back(0);
+        };
+        auto init_hdr = [](AcpiHdr& h, const char sig[4], uint32_t len, uint8_t rev) {
+            std::memset(&h, 0, sizeof(h));
+            std::memcpy(h.sig, sig, 4);
+            h.len = len;
+            h.rev = rev;
+            std::memcpy(h.oem_id, "NOWARE", 6);
+            std::memcpy(h.oem_tbl, "NOWAREVM", 8);
+            h.oem_rev = 1;
+            std::memcpy(h.creator_id, "NWVM", 4);
+            h.creator_rev = 1;
+        };
+        auto emit_cmd = [&](const BiosLinkerEntry& e) {
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(&e);
+            loader.insert(loader.end(), p, p + sizeof(e));
+        };
+        auto cmd_alloc = [&](const char* file, uint32_t align, uint8_t zone) {
+            BiosLinkerEntry e{};
+            e.command = 1;
+            std::strncpy(e.alloc.file, file, 55);
+            e.alloc.align = align;
+            e.alloc.zone = zone;
+            emit_cmd(e);
+        };
+        auto cmd_ptr = [&](const char* dest, const char* src, uint32_t off, uint8_t sz) {
+            BiosLinkerEntry e{};
+            e.command = 2;
+            std::strncpy(e.ptr.dest, dest, 55);
+            std::strncpy(e.ptr.src, src, 55);
+            e.ptr.offset = off;
+            e.ptr.size = sz;
+            emit_cmd(e);
+        };
+        auto cmd_cksum = [&](const char* file, uint32_t off, uint32_t start, uint32_t len) {
+            BiosLinkerEntry e{};
+            e.command = 3;
+            std::strncpy(e.cksum.file, file, 55);
+            e.cksum.offset = off;
+            e.cksum.start = start;
+            e.cksum.length = len;
+            emit_cmd(e);
+        };
+
+        // Allocate blobs first
+        cmd_alloc("etc/acpi/tables", 64, 1 /* HIGH */);
+        cmd_alloc("etc/acpi/rsdp",   16, 2 /* FSEG */);
+
+        // 1. DSDT (minimal valid AML: Scope(\_SB_) { Device(PCI0) { _HID=PNP0A03, _ADR=0, _UID=0 } } + \_S5_)
+        align_up(16);
+        uint32_t dsdt_off = (uint32_t)tables.size();
+        static const uint8_t kDsdtAml[] = {
+            0x10, 0x23, 0x5C, 0x5F, 0x53, 0x42, 0x5F,             // Scope(\_SB_)
+            0x5B, 0x82, 0x1B, 0x50, 0x43, 0x49, 0x30,             // Device(PCI0)
+            0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x0A, 0x03, // Name(_HID, EisaId("PNP0A03"))
+            0x08, 0x5F, 0x41, 0x44, 0x52, 0x00,                   // Name(_ADR, 0)
+            0x08, 0x5F, 0x55, 0x49, 0x44, 0x00,                   // Name(_UID, 0)
+            0x08, 0x5C, 0x5F, 0x53, 0x35, 0x5F, 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00 // Name(\_S5_, Package{0,0,0,0})
+        };
+        uint32_t dsdt_len = (uint32_t)(sizeof(AcpiHdr) + sizeof(kDsdtAml));
+        AcpiHdr dsdt_h{};
+        init_hdr(dsdt_h, "DSDT", dsdt_len, 2);
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(&dsdt_h), reinterpret_cast<uint8_t*>(&dsdt_h) + sizeof(dsdt_h));
+        tables.insert(tables.end(), kDsdtAml, kDsdtAml + sizeof(kDsdtAml));
+        cmd_cksum("etc/acpi/tables", dsdt_off + 9, dsdt_off, dsdt_len);
+
+        // 2. FACS (64-byte aligned, 64 bytes)
+        align_up(64);
+        uint32_t facs_off = (uint32_t)tables.size();
+        std::vector<uint8_t> facs(64, 0);
+        std::memcpy(facs.data(), "FACS", 4);
+        uint32_t facs_len = 64;
+        std::memcpy(facs.data() + 4, &facs_len, 4);
+        tables.insert(tables.end(), facs.begin(), facs.end());
+
+        // 3. FADT ("FACP", rev 3, 244 bytes)
+        align_up(16);
+        uint32_t fadt_off = (uint32_t)tables.size();
+        std::vector<uint8_t> fadt(244, 0);
+        AcpiHdr fadt_h{};
+        init_hdr(fadt_h, "FACP", 244, 3);
+        std::memcpy(fadt.data(), &fadt_h, sizeof(fadt_h));
+        auto put16 = [&](size_t o, uint16_t v) { std::memcpy(fadt.data() + o, &v, 2); };
+        auto put32 = [&](size_t o, uint32_t v) { std::memcpy(fadt.data() + o, &v, 4); };
+        auto put64 = [&](size_t o, uint64_t v) { std::memcpy(fadt.data() + o, &v, 8); };
+        auto put_gas = [&](size_t o, uint8_t sp, uint8_t bw, uint8_t asz, uint64_t addr) {
+            AcpiGas g{ sp, bw, 0, asz, addr };
+            std::memcpy(fadt.data() + o, &g, sizeof(g));
+        };
+        put32(36, facs_off); // FIRMWARE_CTRL
+        put32(40, dsdt_off); // DSDT
+        fadt[45] = 1;        // Preferred_PM_Profile = Desktop
+        put16(46, 9);        // SCI_INT = 9
+        put32(56, 0x0600);   // PM1a_EVT_BLK
+        put32(64, 0x0604);   // PM1a_CNT_BLK
+        put32(76, 0x0608);   // PM_TMR_BLK
+        fadt[88] = 4;        // PM1_EVT_LEN
+        fadt[89] = 2;        // PM1_CNT_LEN
+        fadt[91] = 4;        // PM_TMR_LEN
+        put16(96, 0x0FFF);   // P_LVL2_LAT (disabled)
+        put16(98, 0x0FFF);   // P_LVL3_LAT (disabled)
+        fadt[108] = 0x32;    // CENTURY CMOS register
+        put16(109, 0x0003);  // IAPC_BOOT_ARCH: LEGACY_DEVICES | 8042
+        put32(112, (1u << 0) | (1u << 4) | (1u << 5)); // WBINVD | PWR_BUTTON | SLP_BUTTON (24-bit PM timer)
+        put64(132, facs_off); // X_FIRMWARE_CTRL
+        put64(140, dsdt_off); // X_DSDT
+        put_gas(148, 1, 32, 2, 0x0600); // X_PM1a_EVT_BLK
+        put_gas(172, 1, 16, 2, 0x0604); // X_PM1a_CNT_BLK
+        put_gas(208, 1, 32, 3, 0x0608); // X_PM_TMR_BLK
+        tables.insert(tables.end(), fadt.begin(), fadt.end());
+        cmd_ptr("etc/acpi/tables", "etc/acpi/tables", fadt_off + 36,  4);
+        cmd_ptr("etc/acpi/tables", "etc/acpi/tables", fadt_off + 40,  4);
+        cmd_ptr("etc/acpi/tables", "etc/acpi/tables", fadt_off + 132, 8);
+        cmd_ptr("etc/acpi/tables", "etc/acpi/tables", fadt_off + 140, 8);
+        cmd_cksum("etc/acpi/tables", fadt_off + 9, fadt_off, 244);
+
+        // 4. MADT ("APIC", rev 3)
+        align_up(16);
+        uint32_t madt_off = (uint32_t)tables.size();
+        std::vector<uint8_t> madt_body;
+        uint32_t lapic_addr = 0xFEE00000u, madt_flags = 1u; // PCAT_COMPAT
+        madt_body.insert(madt_body.end(), reinterpret_cast<uint8_t*>(&lapic_addr), reinterpret_cast<uint8_t*>(&lapic_addr) + 4);
+        madt_body.insert(madt_body.end(), reinterpret_cast<uint8_t*>(&madt_flags), reinterpret_cast<uint8_t*>(&madt_flags) + 4);
+        for (uint16_t c = 0; c < nb_cpus_; ++c) {
+            uint8_t lapic_ent[8] = { 0, 8, (uint8_t)c, (uint8_t)c, 1, 0, 0, 0 }; // Local APIC enabled
+            madt_body.insert(madt_body.end(), lapic_ent, lapic_ent + 8);
+        }
+        // I/O APIC entry (type 1, len 12)
+        uint8_t ioapic_ent[12] = { 1, 12, 0, 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };
+        madt_body.insert(madt_body.end(), ioapic_ent, ioapic_ent + 12);
+        // ISO: IRQ 0 -> GSI 2 (type 2, len 10)
+        uint8_t iso0[10] = { 2, 10, 0, 0, 2, 0, 0, 0, 0, 0 };
+        madt_body.insert(madt_body.end(), iso0, iso0 + 10);
+        // ISO: IRQ 9 -> GSI 9 active-low level (flags=0x0D)
+        uint8_t iso9[10] = { 2, 10, 0, 9, 9, 0, 0, 0, 0x0D, 0 };
+        madt_body.insert(madt_body.end(), iso9, iso9 + 10);
+        uint32_t madt_len = (uint32_t)(sizeof(AcpiHdr) + madt_body.size());
+        AcpiHdr madt_h{};
+        init_hdr(madt_h, "APIC", madt_len, 3);
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(&madt_h), reinterpret_cast<uint8_t*>(&madt_h) + sizeof(madt_h));
+        tables.insert(tables.end(), madt_body.begin(), madt_body.end());
+        cmd_cksum("etc/acpi/tables", madt_off + 9, madt_off, madt_len);
+
+        // 5. HPET ("HPET", rev 1, 56 bytes) -> 0xFED00000
+        align_up(16);
+        uint32_t hpet_off = (uint32_t)tables.size();
+        std::vector<uint8_t> hpet(56, 0);
+        AcpiHdr hpet_h{};
+        init_hdr(hpet_h, "HPET", 56, 1);
+        std::memcpy(hpet.data(), &hpet_h, sizeof(hpet_h));
+        uint32_t hpet_id = 0x8086A201u;
+        std::memcpy(hpet.data() + 36, &hpet_id, 4);
+        AcpiGas hpet_gas{ 0 /* System Memory */, 64, 0, 0, 0xFED00000ULL };
+        std::memcpy(hpet.data() + 40, &hpet_gas, sizeof(hpet_gas));
+        uint16_t min_tick = 128;
+        std::memcpy(hpet.data() + 53, &min_tick, 2);
+        tables.insert(tables.end(), hpet.begin(), hpet.end());
+        cmd_cksum("etc/acpi/tables", hpet_off + 9, hpet_off, 56);
+
+        // 6. RSDT (32-bit pointers to FADT, MADT, HPET)
+        align_up(16);
+        uint32_t rsdt_off = (uint32_t)tables.size();
+        uint32_t rsdt_entries[3] = { fadt_off, madt_off, hpet_off };
+        uint32_t rsdt_len = (uint32_t)(sizeof(AcpiHdr) + sizeof(rsdt_entries));
+        AcpiHdr rsdt_h{};
+        init_hdr(rsdt_h, "RSDT", rsdt_len, 1);
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(&rsdt_h), reinterpret_cast<uint8_t*>(&rsdt_h) + sizeof(rsdt_h));
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(rsdt_entries), reinterpret_cast<uint8_t*>(rsdt_entries) + sizeof(rsdt_entries));
+        for (int i = 0; i < 3; ++i) cmd_ptr("etc/acpi/tables", "etc/acpi/tables", rsdt_off + 36 + i * 4, 4);
+        cmd_cksum("etc/acpi/tables", rsdt_off + 9, rsdt_off, rsdt_len);
+
+        // 7. XSDT (64-bit pointers to FADT, MADT, HPET)
+        align_up(16);
+        uint32_t xsdt_off = (uint32_t)tables.size();
+        uint64_t xsdt_entries[3] = { fadt_off, madt_off, hpet_off };
+        uint32_t xsdt_len = (uint32_t)(sizeof(AcpiHdr) + sizeof(xsdt_entries));
+        AcpiHdr xsdt_h{};
+        init_hdr(xsdt_h, "XSDT", xsdt_len, 1);
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(&xsdt_h), reinterpret_cast<uint8_t*>(&xsdt_h) + sizeof(xsdt_h));
+        tables.insert(tables.end(), reinterpret_cast<uint8_t*>(xsdt_entries), reinterpret_cast<uint8_t*>(xsdt_entries) + sizeof(xsdt_entries));
+        for (int i = 0; i < 3; ++i) cmd_ptr("etc/acpi/tables", "etc/acpi/tables", xsdt_off + 36 + i * 8, 8);
+        cmd_cksum("etc/acpi/tables", xsdt_off + 9, xsdt_off, xsdt_len);
+
+        // 8. RSDP (36 bytes, ACPI 2.0)
+        std::vector<uint8_t> rsdp(36, 0);
+        std::memcpy(rsdp.data() + 0, "RSD PTR ", 8);
+        std::memcpy(rsdp.data() + 9, "NOWARE", 6);
+        rsdp[15] = 2; // Revision 2
+        std::memcpy(rsdp.data() + 16, &rsdt_off, 4);
+        uint32_t rsdp_len = 36;
+        std::memcpy(rsdp.data() + 20, &rsdp_len, 4);
+        uint64_t xsdt_off64 = xsdt_off;
+        std::memcpy(rsdp.data() + 24, &xsdt_off64, 8);
+        cmd_ptr("etc/acpi/rsdp", "etc/acpi/tables", 16, 4);
+        cmd_ptr("etc/acpi/rsdp", "etc/acpi/tables", 24, 8);
+        cmd_cksum("etc/acpi/rsdp", 8,  0, 20);
+        cmd_cksum("etc/acpi/rsdp", 32, 0, 36);
+
+        AddFile("etc/acpi/tables", std::move(tables));
+        AddFile("etc/acpi/rsdp",   std::move(rsdp));
+        AddFile("etc/table-loader", std::move(loader));
+    }
+
     GuestMemory& mem_;
     uint64_t ram_size_ = 0;
     uint16_t nb_cpus_ = 1;
@@ -280,11 +526,12 @@ private:
 // =========================================================================
 class BochsVgaPciDevice final : public IPciDevice, public IIoDevice {
 public:
-    BochsVgaPciDevice(uint8_t* vram_host_ptr, uint32_t vram_size, gpu::FramebufferHub& fb)
-        : vram_(vram_host_ptr), vram_size_(vram_size), fb_(fb)
+    BochsVgaPciDevice(uint8_t* vram_host_ptr, uint32_t vram_size, gpu::FramebufferHub& fb,
+                      std::function<void(uint64_t)> on_bar0_mapped = {})
+        : vram_(vram_host_ptr), vram_size_(vram_size), fb_(fb), on_bar0_mapped_(std::move(on_bar0_mapped))
     {
         InitStandardConfig(0x1AF4, 0x1100);
-        ConfigureBar(0, vram_size_, false, false); // BAR0 = Linear Framebuffer (e.g., 0xE0000000)
+        ConfigureBar(0, vram_size_, false, false); // BAR0 = Linear Framebuffer (e.g., 0xE0000000 or OVMF-assigned)
         // Pre-program BAR0 to 0xE0000000
         uint32_t bar0 = 0xE0000000u;
         std::memcpy(cfg_ + 0x10, &bar0, 4);
@@ -299,6 +546,14 @@ public:
     uint16_t DeviceId() const override { return 0x1111; }
     uint8_t  ClassCode() const override { return 0x03; }
     uint8_t  SubClass() const override { return 0x00; }
+    uint8_t  IrqPin() const override { return 0; }
+
+    void OnBarMapped(int bar_index, uint64_t addr, uint64_t /*size*/, bool is_io) override {
+        if (bar_index == 0 && !is_io && addr != 0 && addr != current_bar0_) {
+            current_bar0_ = addr;
+            if (on_bar0_mapped_) on_bar0_mapped_(addr);
+        }
+    }
 
     bool IsEnabled() const { return (vbe_regs_[4] & 1u) != 0; }
     uint32_t Width() const { return vbe_regs_[1] ? vbe_regs_[1] : 1024; }
@@ -333,8 +588,14 @@ public:
         if (!vram_ || !IsEnabled()) return;
         uint32_t w = Width(), h = Height(), bpp = Bpp();
         if (w == 0 || h == 0 || w > 3840 || h > 2160) return;
-        if (bpp == 32 && (uint64_t)w * h * 4 <= vram_size_) {
-            fb_.UpdateFull(reinterpret_cast<const uint32_t*>(vram_), w, h);
+        uint32_t stride = (vbe_regs_[6] >= w && vbe_regs_[6] <= 4096) ? vbe_regs_[6] : w;
+        if (bpp == 32 && (uint64_t)stride * h * 4 <= vram_size_) {
+            if (stride == w) {
+                fb_.UpdateFull(reinterpret_cast<const uint32_t*>(vram_), w, h);
+            } else {
+                fb_.Resize(w, h);
+                fb_.UpdateRegion(0, 0, w, h, reinterpret_cast<const uint32_t*>(vram_), stride);
+            }
         }
     }
 
@@ -342,6 +603,8 @@ private:
     uint8_t* vram_ = nullptr;
     uint32_t vram_size_ = 0;
     gpu::FramebufferHub& fb_;
+    std::function<void(uint64_t)> on_bar0_mapped_;
+    uint64_t current_bar0_ = 0xE0000000ULL;
     uint16_t vbe_index_ = 0;
     uint16_t vbe_regs_[16]{};
 };
@@ -351,7 +614,39 @@ private:
 // =========================================================================
 class LocalApicMmio final : public IIoDevice {
 public:
+    explicit LocalApicMmio(IIrqSink* irq) : irq_(irq) {
+        QueryPerformanceFrequency(&qpf_);
+        QueryPerformanceCounter(&timer_start_);
+    }
     const char* Name() const override { return "LocalAPIC"; }
+
+    uint32_t TimerDivisor() const {
+        uint32_t d = ((timer_div_ & 0x8u) >> 1) | (timer_div_ & 0x3u);
+        if (d == 7) return 1;
+        return 2u << d;
+    }
+
+    void Tick() {
+        if (!irq_ || timer_init_ == 0) return;
+        if (lvt_timer_ & (1u << 16)) return; // Masked
+        uint32_t vec = lvt_timer_ & 0xFFu;
+        if (vec < 0x10) return;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        double sec = (double)(now.QuadPart - timer_start_.QuadPart) / (double)qpf_.QuadPart;
+        if (sec < 0.010) return; // Cap delivery at <= 100 Hz so calibration timers never cause IRQ storms
+        double rate = 100000000.0 / (double)TimerDivisor();
+        uint64_t elapsed = (uint64_t)(sec * rate);
+        if (elapsed >= timer_init_) {
+            irq_->TriggerMsi(0, vec);
+            if (lvt_timer_ & (1u << 17)) { // Periodic
+                timer_start_ = now;
+            } else { // One-shot
+                timer_init_ = 0;
+            }
+        }
+    }
+
     uint64_t Read(uint64_t offset, uint32_t) override {
         switch (offset & 0xFF0) {
             case 0x020: return 0;            // APIC ID = 0
@@ -362,7 +657,18 @@ public:
             case 0x310: return icr_hi_;      // ICR High
             case 0x320: return lvt_timer_;
             case 0x380: return timer_init_;
-            case 0x390: return timer_init_ ? (timer_init_ / 2) : 0; // Ticking current count
+            case 0x390: {
+                if (timer_init_ == 0) return 0;
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                double sec = (double)(now.QuadPart - timer_start_.QuadPart) / (double)qpf_.QuadPart;
+                double rate = 100000000.0 / (double)TimerDivisor();
+                uint64_t elapsed = (uint64_t)(sec * rate);
+                if (lvt_timer_ & (1u << 17)) { // Periodic
+                    return timer_init_ - (uint32_t)(elapsed % ((uint64_t)timer_init_ + 1));
+                }
+                return (elapsed >= timer_init_) ? 0 : (timer_init_ - (uint32_t)elapsed);
+            }
             case 0x3E0: return timer_div_;
             default: return 0;
         }
@@ -371,18 +677,82 @@ public:
         uint32_t v = (uint32_t)value;
         switch (offset & 0xFF0) {
             case 0x080: tpr_ = v; break;
+            case 0x0B0: break; // EOI
             case 0x0F0: svr_ = v; break;
-            case 0x300: icr_lo_ = v & ~(1u << 12); break; // Clear delivery status immediately
+            case 0x300: {
+                icr_lo_ = v & ~(1u << 12); // Clear delivery status immediately
+                // Self-IPI (shorthand == 1)
+                if (((v >> 18) & 3u) == 1u && irq_ && (v & 0xFFu) >= 0x10) {
+                    irq_->TriggerMsi(0, v & 0xFFu);
+                }
+                break;
+            }
             case 0x310: icr_hi_ = v; break;
             case 0x320: lvt_timer_ = v; break;
-            case 0x380: timer_init_ = v; break;
+            case 0x380: timer_init_ = v; QueryPerformanceCounter(&timer_start_); break;
             case 0x3E0: timer_div_ = v; break;
             default: break;
         }
     }
 private:
+    IIrqSink* irq_ = nullptr;
+    LARGE_INTEGER qpf_{}, timer_start_{};
     uint32_t tpr_ = 0, svr_ = 0x1FF, icr_lo_ = 0, icr_hi_ = 0;
     uint32_t lvt_timer_ = 0x10000, timer_init_ = 0, timer_div_ = 0;
+};
+
+class HpetMmio final : public IIoDevice {
+public:
+    HpetMmio() {
+        QueryPerformanceFrequency(&qpf_);
+        QueryPerformanceCounter(&qpc0_);
+    }
+    const char* Name() const override { return "HPET"; }
+    uint64_t Read(uint64_t offset, uint32_t size) override {
+        uint64_t val = 0;
+        uint64_t reg = offset & ~7ULL;
+        if (reg == 0x00) {
+            // Capabilities & ID: 10 MHz (100ns = 100,000,000 fs = 0x05F5E100), 64-bit counter, 3 timers, VID 0x8086
+            val = (0x05F5E100ULL << 32) | 0x8086A201ULL;
+        } else if (reg == 0x10) {
+            val = cfg_;
+        } else if (reg == 0x20) {
+            val = isr_;
+        } else if (reg == 0xF0) {
+            if (cfg_ & 1ULL) {
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                double sec = (double)(now.QuadPart - qpc0_.QuadPart) / (double)qpf_.QuadPart;
+                val = counter_base_ + (uint64_t)(sec * 10000000.0);
+            } else {
+                val = counter_base_;
+            }
+        }
+        if (size == 4 && (offset & 4)) return (val >> 32) & 0xFFFFFFFFULL;
+        return val;
+    }
+    void Write(uint64_t offset, uint32_t size, uint64_t value) override {
+        uint64_t reg = offset & ~7ULL;
+        if (reg == 0x10) {
+            bool was_en = (cfg_ & 1ULL) != 0;
+            bool now_en = (value & 1ULL) != 0;
+            if (!was_en && now_en) QueryPerformanceCounter(&qpc0_);
+            cfg_ = value;
+        } else if (reg == 0x20) {
+            isr_ &= ~value;
+        } else if (reg == 0xF0) {
+            if (size == 4) {
+                if (offset & 4) counter_base_ = (counter_base_ & 0xFFFFFFFFULL) | (value << 32);
+                else counter_base_ = (counter_base_ & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL);
+            } else {
+                counter_base_ = value;
+            }
+            QueryPerformanceCounter(&qpc0_);
+        }
+    }
+private:
+    LARGE_INTEGER qpf_{}, qpc0_{};
+    uint64_t cfg_ = 0, isr_ = 0, counter_base_ = 0;
 };
 
 class IoApicMmio final : public IIoDevice {
@@ -422,11 +792,18 @@ std::unique_ptr<IIoDevice> CreateQemuDebugConsole(std::function<void(char)> cb) 
 std::unique_ptr<IIoDevice> CreateFwCfgDevice(GuestMemory& mem, uint64_t ram_size, uint16_t nb_cpus) {
     return std::make_unique<FwCfgDevice>(mem, ram_size, nb_cpus);
 }
-std::unique_ptr<IIoDevice> CreateLocalApicMmio() { return std::make_unique<LocalApicMmio>(); }
+std::unique_ptr<IIoDevice> CreateLocalApicMmio(IIrqSink* irq, std::function<void()>* out_tick) {
+    auto p = std::make_unique<LocalApicMmio>(irq);
+    LocalApicMmio* raw = p.get();
+    if (out_tick) *out_tick = [raw]() { raw->Tick(); };
+    return p;
+}
 std::unique_ptr<IIoDevice> CreateIoApicMmio()    { return std::make_unique<IoApicMmio>(); }
+std::unique_ptr<IIoDevice> CreateHpetMmio()      { return std::make_unique<HpetMmio>(); }
 std::shared_ptr<IPciDevice> CreateBochsVgaDevice(uint8_t* vram, uint32_t vram_size, gpu::FramebufferHub& fb,
-                                                 IIoDevice** out_io, std::function<void()>* out_flush) {
-    auto d = std::make_shared<BochsVgaPciDevice>(vram, vram_size, fb);
+                                                 IIoDevice** out_io, std::function<void()>* out_flush,
+                                                 std::function<void(uint64_t)> on_bar0_mapped) {
+    auto d = std::make_shared<BochsVgaPciDevice>(vram, vram_size, fb, std::move(on_bar0_mapped));
     if (out_io) *out_io = d.get();
     if (out_flush) *out_flush = [d]() { d->FlushToFramebuffer(); };
     return d;

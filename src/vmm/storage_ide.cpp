@@ -40,9 +40,22 @@ public:
                     d.status |= 0x40;  // DRDY
                     d.buf.clear();
                     d.buf_pos = 0;
+                    d.chunk_end = 0;
                     if (d.is_atapi) {
                         d.sec_count = 0x03; // CoD=1, IO=1 (status phase complete)
+                        irq_.SetIrqLine(gsi_, true);
                     }
+                } else if (d.is_atapi && d.chunk_end > 0 && d.buf_pos >= d.chunk_end) {
+                    // Advance to next ATAPI PIO DRQ chunk for transfers > 64 KB (e.g., Windows boot.wim!)
+                    size_t rem = d.buf.size() - d.buf_pos;
+                    size_t limit = d.atapi_byte_limit ? d.atapi_byte_limit : 0xFFFE;
+                    size_t next_chunk = std::min<size_t>(rem, limit);
+                    d.chunk_end = d.buf_pos + next_chunk;
+                    d.lba1 = (uint8_t)(next_chunk & 0xFF);
+                    d.lba2 = (uint8_t)(next_chunk >> 8);
+                    d.sec_count = 0x02; // CoD=0, IO=1 (data to host)
+                    d.status = 0x58;    // DRDY | DSC | DRQ
+                    irq_.SetIrqLine(gsi_, true);
                 }
                 return val;
             }
@@ -109,10 +122,13 @@ private:
         uint8_t lba0 = 1, lba1 = 0, lba2 = 0, drive_head = 0xA0, status = 0x50;
         std::vector<uint8_t> buf;
         size_t buf_pos = 0;
+        size_t chunk_end = 0;
+        size_t atapi_byte_limit = 0xFFFE;
         std::vector<uint8_t> write_buf;
         size_t write_pos = 0;
         uint64_t write_lba = 0;
         bool expecting_packet = false;
+        uint8_t sense_key = 0, sense_asc = 0, sense_ascq = 0;
     };
 
     void ResetSignatures() {
@@ -211,11 +227,26 @@ private:
             return;
         }
         if (cmd == 0xA0 && d.is_atapi) { // PACKET
+            uint32_t lim = ((uint32_t)d.lba2 << 8) | d.lba1;
+            if (lim == 0 || lim > 0xFFFE) lim = 0xFFFE;
+            lim &= ~1u;
+            d.atapi_byte_limit = lim ? lim : 0xFFFE;
             d.write_buf.assign(12, 0);
             d.write_pos = 0;
             d.expecting_packet = true;
             d.sec_count = 0x01; // CoD=1, IO=0 (awaiting CDB)
             d.status = 0x58;
+            return;
+        }
+        if (cmd == 0xEF || cmd == 0x91 || cmd == 0xC6) { // SET FEATURES / INIT DEV PARAMS / SET MULTIPLE
+            d.status = 0x50;
+            irq_.SetIrqLine(gsi_, true);
+            return;
+        }
+        if (cmd == 0xE5) { // CHECK POWER MODE
+            d.sec_count = 0xFF; // Active/idle
+            d.status = 0x50;
+            irq_.SetIrqLine(gsi_, true);
             return;
         }
         if (cmd == 0xE7 || cmd == 0xEA) { // FLUSH CACHE
@@ -232,31 +263,74 @@ private:
         uint8_t op = cdb[0];
         d.buf.clear();
         d.buf_pos = 0;
+        d.chunk_end = 0;
 
-        if (op == 0x00) { // TEST UNIT READY
+        if (op == 0x00 || op == 0x1E || op == 0x1B) { // TEST UNIT READY / PREVENT-ALLOW REMOVAL / START-STOP
+            d.sense_key = 0; d.sense_asc = 0; d.sense_ascq = 0;
             d.sec_count = 0x03; d.status = 0x50;
             irq_.SetIrqLine(gsi_, true);
             return;
         }
-        if (op == 0x12) { // INQUIRY
+        if (op == 0x03) { // REQUEST SENSE
+            uint8_t alen = cdb[4] ? cdb[4] : 18;
+            d.buf.assign(18, 0);
+            d.buf[0] = 0x70;
+            d.buf[2] = d.sense_key;
+            d.buf[7] = 10;
+            d.buf[12] = d.sense_asc;
+            d.buf[13] = d.sense_ascq;
+            if (alen < d.buf.size()) d.buf.resize(alen);
+            d.sense_key = 0; d.sense_asc = 0; d.sense_ascq = 0;
+        } else if (op == 0x12) { // INQUIRY
             d.buf.assign(36, 0);
             d.buf[0] = 0x05; d.buf[1] = 0x80; d.buf[2] = 0x05; d.buf[3] = 0x02; d.buf[4] = 31;
             std::memcpy(d.buf.data() + 8,  "NOWARE  ", 8);
             std::memcpy(d.buf.data() + 16, "VIRTUAL DVD-ROM ", 16);
             std::memcpy(d.buf.data() + 32, "1.0 ", 4);
+            if (cdb[4] > 0 && cdb[4] < d.buf.size()) d.buf.resize(cdb[4]);
         } else if (op == 0x25) { // READ CAPACITY (10)
-            uint32_t last = (uint32_t)((d.disk->SizeBytes() / 2048ULL) - 1);
+            uint64_t total_blocks = d.disk->SizeBytes() / 2048ULL;
+            uint32_t last = total_blocks > 0 ? (uint32_t)(total_blocks - 1) : 0u;
             uint32_t bsz = 2048;
             d.buf = {
                 (uint8_t)(last >> 24), (uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last,
                 (uint8_t)(bsz >> 24),  (uint8_t)(bsz >> 16),  (uint8_t)(bsz >> 8),  (uint8_t)bsz
             };
+        } else if (op == 0x43) { // READ TOC
+            uint16_t alen = ((uint16_t)cdb[7] << 8) | cdb[8];
+            uint32_t sectors = (uint32_t)(d.disk->SizeBytes() / 2048ULL);
+            d.buf = {
+                0x00, 0x12, 0x01, 0x01,
+                0x00, 0x14, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x14, 0xAA, 0x00,
+                (uint8_t)(sectors >> 24), (uint8_t)(sectors >> 16), (uint8_t)(sectors >> 8), (uint8_t)sectors
+            };
+            if (alen > 0 && alen < d.buf.size()) d.buf.resize(alen);
+        } else if (op == 0x46) { // GET CONFIGURATION
+            uint16_t alen = ((uint16_t)cdb[7] << 8) | cdb[8];
+            d.buf = { 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x10 }; // DVD-ROM current profile
+            if (alen > 0 && alen < d.buf.size()) d.buf.resize(alen);
+        } else if (op == 0x4A) { // GET EVENT STATUS NOTIFICATION
+            uint16_t alen = ((uint16_t)cdb[7] << 8) | cdb[8];
+            d.buf = { 0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00 }; // Media present, no change
+            if (alen > 0 && alen < d.buf.size()) d.buf.resize(alen);
+        } else if (op == 0x5A) { // MODE SENSE (10)
+            uint16_t alen = ((uint16_t)cdb[7] << 8) | cdb[8];
+            d.buf.assign(8, 0);
+            d.buf[1] = 0x06;
+            d.buf[2] = 0x70; // DVD-ROM media present
+            if (alen > 0 && alen < d.buf.size()) d.buf.resize(alen);
         } else if (op == 0x28 || op == 0xA8) { // READ(10) / READ(12)
             uint32_t lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) | ((uint32_t)cdb[4] << 8) | cdb[5];
             uint32_t cnt = (op == 0x28)
                 ? (((uint32_t)cdb[7] << 8) | cdb[8])
                 : (((uint32_t)cdb[6] << 24) | ((uint32_t)cdb[7] << 16) | ((uint32_t)cdb[8] << 8) | cdb[9]);
-            if (cnt > 0 && cnt <= 256) {
+            if (cnt == 0) {
+                d.sec_count = 0x03; d.status = 0x50;
+                irq_.SetIrqLine(gsi_, true);
+                return;
+            }
+            if (cnt <= 4096) {
                 d.buf.assign((size_t)cnt * 2048, 0);
                 d.disk->Read((uint64_t)lba * 2048ULL, d.buf.data(), d.buf.size());
             }
@@ -266,10 +340,12 @@ private:
             return;
         }
 
-        uint16_t xfer = (uint16_t)std::min<size_t>(d.buf.size(), 0xFFFE);
+        size_t limit = d.atapi_byte_limit ? d.atapi_byte_limit : 0xFFFE;
+        uint16_t xfer = (uint16_t)std::min<size_t>(d.buf.size(), limit);
+        d.chunk_end = xfer;
         d.lba1 = (uint8_t)(xfer & 0xFF);
         d.lba2 = (uint8_t)(xfer >> 8);
-        d.sec_count = 0x02; // CoD=0, IO=1 (data to host)
+        d.sec_count = d.buf.empty() ? 0x03 : 0x02; // CoD=0, IO=1 (data to host)
         d.status = d.buf.empty() ? 0x50 : 0x58;
         irq_.SetIrqLine(gsi_, true);
     }
@@ -293,6 +369,7 @@ public:
     uint16_t DeviceId() const override { return 0x7010; }
     uint8_t  ClassCode() const override { return 0x01; }
     uint8_t  SubClass() const override { return 0x01; }
+    uint8_t  IrqPin() const override { return 0; }
 };
 
 std::unique_ptr<IIoDevice> CreateIdeChannel(IIrqSink& irq, uint32_t gsi,

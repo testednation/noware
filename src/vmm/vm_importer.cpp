@@ -182,7 +182,9 @@ std::string DetectOsFromIso(const std::wstring& iso_path, VmConfig& cfg) {
     for (wchar_t c : iso_path) combined.push_back((char)std::tolower((unsigned char)(c & 0x7F)));
 
     auto d = blk::OpenDisk(iso_path, true, blk::DiskFormat::Iso);
+    uint64_t iso_bytes = 0;
     if (d) {
+        iso_bytes = d->SizeBytes();
         char vol[33]{};
         if (d->Read(32808, vol, 32)) {
             for (int i = 0; i < 32; ++i) combined.push_back((char)std::tolower((unsigned char)vol[i]));
@@ -191,13 +193,18 @@ std::string DetectOsFromIso(const std::wstring& iso_path, VmConfig& cfg) {
 
     cfg.iso_path = iso_path;
     cfg.firmware = FirmwareMode::Uefi;
-    if (combined.find("win11") != std::string::npos || combined.find("windows 11") != std::string::npos || combined.find("cccoma") != std::string::npos) {
+    if (combined.find("win11") != std::string::npos || combined.find("windows 11") != std::string::npos ||
+        combined.find("cccoma") != std::string::npos || combined.find("server2025") != std::string::npos ||
+        combined.find("server2022") != std::string::npos || combined.find("stardesktop") != std::string::npos ||
+        combined.find("w11") != std::string::npos) {
         cfg.memory_mb = 2048; cfg.vcpus = 2; cfg.gpu_mode = gpu::GpuMode::Svga3d; cfg.enable_3d = true;
-        return "Windows 11 (UEFI + vTPM 2.0 + SVGA3D DX11)";
+        return "Windows 11 / Server 2025 PE (UEFI + 2 GB RAM + vTPM 2.0)";
     }
-    if (combined.find("win10") != std::string::npos || combined.find("windows") != std::string::npos || combined.find("winpe") != std::string::npos) {
-        cfg.memory_mb = 1024; cfg.vcpus = 2; cfg.gpu_mode = gpu::GpuMode::Svga3d; cfg.enable_3d = true;
-        return "Windows 10/PE (UEFI + SVGA3D DX11)";
+    if (combined.find("win10") != std::string::npos || combined.find("windows") != std::string::npos ||
+        combined.find("winpe") != std::string::npos || combined.find("_pe") != std::string::npos ||
+        combined.find("pe.iso") != std::string::npos || combined.find("server") != std::string::npos) {
+        cfg.memory_mb = 2048; cfg.vcpus = 2; cfg.gpu_mode = gpu::GpuMode::Svga3d; cfg.enable_3d = true;
+        return "Windows / WinPE (UEFI + 2 GB RAM + GOP Display)";
     }
     if (combined.find("alpine") != std::string::npos) {
         cfg.memory_mb = 512; cfg.vcpus = 2; cfg.gpu_mode = gpu::GpuMode::VirtioGpu; cfg.enable_vsock = true;
@@ -208,7 +215,8 @@ std::string DetectOsFromIso(const std::wstring& iso_path, VmConfig& cfg) {
         cfg.memory_mb = 1024; cfg.vcpus = 2; cfg.gpu_mode = gpu::GpuMode::VirtioGpu; cfg.enable_3d = true;
         return "Linux Desktop (UEFI + VirtIO-GPU VirGL)";
     }
-    cfg.memory_mb = 512; cfg.vcpus = 2;
+    cfg.memory_mb = (iso_bytes > 250ULL * 1024 * 1024) ? 2048 : 1024;
+    cfg.vcpus = 2;
     return "Generic UEFI OS Image";
 }
 

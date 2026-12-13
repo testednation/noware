@@ -92,9 +92,11 @@ bool VmMachine::Start(std::string* err) {
     dbgcon_ = CreateQemuDebugConsole([this](char c) {
         if (serial_cb_) serial_cb_(c);
     });
-    fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, (uint16_t)std::max(1u, cfg_.vcpus));
-    lapic_  = CreateLocalApicMmio();
+    // Report active started vCPU count (1 BSP thread) so OVMF MpInitLib never stalls waiting for AP SIPIs
+    fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, 1);
+    lapic_  = CreateLocalApicMmio(irq_.get(), &lapic_tick_);
     ioapic_ = CreateIoApicMmio();
+    hpet_   = CreateHpetMmio();
 
     // Register legacy PC + UEFI platform I/O ports (preserving absolute port numbers for multi-range devices!)
     auto reg_alias = [&](uint64_t base, uint64_t size, IIoDevice* target) {
@@ -113,8 +115,9 @@ bool VmMachine::Start(std::string* err) {
     pio_.Register(0x510, 0x0C, fw_cfg_.get());
     pio_.Register(0xCF8, 0x08, pci_.get());
 
-    // Register APIC & vTPM 2.0 CRB MMIO
+    // Register APIC, HPET & vTPM 2.0 CRB MMIO
     mmio_.Register(0xFEC00000ULL, 0x1000, ioapic_.get());
+    mmio_.Register(0xFED00000ULL, 0x0400, hpet_.get());
     mmio_.Register(0xFEE00000ULL, 0x1000, lapic_.get());
     if (cfg_.enable_tpm2) {
         vtpm2_ = CreateVtpm2CrbDevice();
@@ -129,26 +132,38 @@ bool VmMachine::Start(std::string* err) {
     pci_->AttachDeviceFn(1, 3, CreatePiix4PmDevice([this]() { running_.store(false); }, &pm_io), false);
     if (pm_io) pio_.Register(0x0600, 0x40, pm_io);
 
-    // Attach Bochs/QEMU UEFI GOP VGA at PCI 0:2.0 (so OVMF QemuVideoDxe lights up 1024x768 GOP graphics!)
+    // Attach Bochs/QEMU UEFI GOP VGA at PCI 0:2.0 (so OVMF QemuVideoDxe lights up 1280x800/1024x768 GOP graphics!)
+    // Dynamically remap EPT VRAM slot 18 whenever OVMF PCI Bus Driver relocates BAR0!
     IIoDevice* bochs_vbe_io = nullptr;
-    auto bochs_vga = CreateBochsVgaDevice(static_cast<uint8_t*>(vram_alloc_), vram_size_, fb_, &bochs_vbe_io, &bochs_vga_flush_);
+    auto bochs_vga = CreateBochsVgaDevice(
+        static_cast<uint8_t*>(vram_alloc_), vram_size_, fb_, &bochs_vbe_io, &bochs_vga_flush_,
+        [this](uint64_t new_bar0) {
+            if (accel_ && vram_alloc_ && (new_bar0 & 0xFFFULL) == 0) {
+                std::string e;
+                accel_->SetMemoryRegion(18, new_bar0, vram_size_, vram_alloc_, 0, &e);
+            }
+        });
     pci_->AttachDeviceFn(2, 0, bochs_vga, false);
     if (bochs_vbe_io) pio_.Register(0x01CE, 0x03, bochs_vbe_io);
 
-    // Attach 3D GPU (SVGA3D-DX11 for Windows 3D, or VirtIO-GPU 2D/3D) at PCI 0:3.0
+    // Attach 3D GPU (SVGA3D-DX11 for 3D Sandbox / non-UEFI, or VirtIO-GPU 2D/3D) at PCI 0:3.0.
+    // Note: In UEFI mode, avoid attaching a second competing VGA device (0x15AD:0x0405) so OVMF
+    // QemuVideoDxe and Windows GOP cleanly drive the single 16 MB Bochs linear framebuffer at 00:02.0.
     uint8_t next_pci_dev = 3;
-    if (cfg_.gpu_mode == gpu::GpuMode::Svga3d) {
-        svga3d_ = std::make_shared<Svga3dPciDevice>(mem_, fb_, *irq_, 10);
-        if (cfg_.enable_3d) svga3d_->InitHostD3D11();
-        pci_->AttachDevice(next_pci_dev, svga3d_);
-        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, svga3d_.get());
-        pio_.Register(0x1070, 0x08, svga3d_.get());
-        next_pci_dev++;
-    } else {
-        vgpu_ = std::make_shared<VirtioGpuDevice>(mem_, fb_, *irq_, 10);
-        pci_->AttachDevice(next_pci_dev, vgpu_);
-        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, vgpu_.get());
-        next_pci_dev++;
+    if (cfg_.firmware != FirmwareMode::Uefi) {
+        if (cfg_.gpu_mode == gpu::GpuMode::Svga3d) {
+            svga3d_ = std::make_shared<Svga3dPciDevice>(mem_, fb_, *irq_, 10);
+            if (cfg_.enable_3d) svga3d_->InitHostD3D11();
+            pci_->AttachDevice(next_pci_dev, svga3d_);
+            mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, svga3d_.get());
+            pio_.Register(0x1070, 0x08, svga3d_.get());
+            next_pci_dev++;
+        } else {
+            vgpu_ = std::make_shared<VirtioGpuDevice>(mem_, fb_, *irq_, 10);
+            pci_->AttachDevice(next_pci_dev, vgpu_);
+            mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, vgpu_.get());
+            next_pci_dev++;
+        }
     }
 
     // Attach VirtIO-SCSI controller (live hotplug for WSLReloaded/Docker!)
@@ -377,6 +392,9 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
             last_fb_flush = now;
         }
 
+        // Tick Local APIC timer so Windows ntoskrnl.exe receives periodic clock interrupts!
+        if (lapic_tick_) lapic_tick_();
+
         // Inject pending interrupt if any
         uint32_t vec = 0;
         if (irq_->PopPendingVector(vec)) {
@@ -456,6 +474,26 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
                     svga3d_->RenderDemo3DFrame(elapsed);
                 }
                 Sleep(16);
+                break;
+            }
+
+            case NW_EXIT_CANCELLED:
+                SwitchToThread();
+                break;
+
+            case NW_EXIT_FAIL_ENTRY:
+            case NW_EXIT_UNKNOWN: {
+                static int log_cnt = 0;
+                if (log_cnt++ < 8 && serial_cb_) {
+                    char msg[160]{};
+                    std::snprintf(msg, sizeof(msg),
+                        "\r\n[NoWare VMM] Exit=%u hw_reason=0x%X qual=0x%llX rip=0x%llX\r\n",
+                        run.exit_reason, run.hw_exit_reason,
+                        (unsigned long long)run.hw_exit_qualification,
+                        (unsigned long long)run.rip);
+                    for (const char* p = msg; *p; ++p) serial_cb_(*p);
+                }
+                Sleep(1);
                 break;
             }
 

@@ -216,11 +216,19 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     high.QuadPart = -1LL;
     v->vmcs_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
     v->msr_bitmap_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
-    if (!v->vmcs_va || !v->msr_bitmap_va) {
+    v->guest_fx_va = ExAllocatePool2(POOL_FLAG_NON_PAGED, 512, NW_POOL_TAG);
+    v->host_fx_va  = ExAllocatePool2(POOL_FLAG_NON_PAGED, 512, NW_POOL_TAG);
+    if (!v->vmcs_va || !v->msr_bitmap_va || !v->guest_fx_va || !v->host_fx_va) {
         if (v->vmcs_va) MmFreeContiguousMemory(v->vmcs_va);
         if (v->msr_bitmap_va) MmFreeContiguousMemory(v->msr_bitmap_va);
+        if (v->guest_fx_va) ExFreePoolWithTag(v->guest_fx_va, NW_POOL_TAG);
+        if (v->host_fx_va) ExFreePoolWithTag(v->host_fx_va, NW_POOL_TAG);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    RtlZeroMemory(v->guest_fx_va, 512);
+    RtlZeroMemory(v->host_fx_va, 512);
+    *(PUSHORT)((PUCHAR)v->guest_fx_va + 0)   = 0x037Fu; /* Default x87 FCW */
+    *(PULONG32)((PUCHAR)v->guest_fx_va + 24) = 0x1F80u; /* Default SSE MXCSR */
 
     RtlZeroMemory(v->vmcs_va, PAGE_SIZE);
     *(PULONG32)v->vmcs_va = g_nw.vmx_revision_id;
@@ -250,6 +258,14 @@ void NwVcpuDestroy(NW_VCPU* vcpu) {
     if (vcpu->msr_bitmap_va) {
         MmFreeContiguousMemory(vcpu->msr_bitmap_va);
         vcpu->msr_bitmap_va = NULL;
+    }
+    if (vcpu->guest_fx_va) {
+        ExFreePoolWithTag(vcpu->guest_fx_va, NW_POOL_TAG);
+        vcpu->guest_fx_va = NULL;
+    }
+    if (vcpu->host_fx_va) {
+        ExFreePoolWithTag(vcpu->host_fx_va, NW_POOL_TAG);
+        vcpu->host_fx_va = NULL;
     }
     vcpu->active = FALSE;
 }
@@ -343,11 +359,14 @@ static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN requ
         PIN_BASED_EXT_INT_EXIT | PIN_BASED_NMI_EXITING,
         use_true ? IA32_VMX_TRUE_PINBASED_CTLS : IA32_VMX_PINBASED_CTLS);
 
+    BOOLEAN want_irq_win = request_irq_win || (vcpu->has_pending_irq && ((vcpu->guest_rflags & 0x200ULL) == 0));
     ULONG32 proc_want = CPU_BASED_HLT_EXITING
+                      | CPU_BASED_CR8_LOAD_EXITING
+                      | CPU_BASED_CR8_STORE_EXITING
                       | CPU_BASED_UNCOND_IO_EXITING
                       | CPU_BASED_USE_MSR_BITMAPS
                       | CPU_BASED_ACTIVATE_SECONDARY;
-    if (request_irq_win) proc_want |= CPU_BASED_INTR_WINDOW_EXITING;
+    if (want_irq_win) proc_want |= CPU_BASED_INTR_WINDOW_EXITING;
 
     ULONG32 proc = NwAdjustControls(
         proc_want,
@@ -411,9 +430,9 @@ static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN requ
     __vmx_vmwrite(VMCS_LINK_POINTER, 0xFFFFFFFFFFFFFFFFULL);
     __vmx_vmwrite(VMCS_GUEST_ACTIVITY_STATE, 0);
     __vmx_vmwrite(VMCS_GUEST_INTERRUPTIBILITY, 0);
-    __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, 0);
-    __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, 0);
-    __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, 0);
+    __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, vcpu->guest_sysenter_cs);
+    __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, vcpu->guest_sysenter_esp);
+    __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, vcpu->guest_sysenter_eip);
 
     NwWriteGuestSeg(VMCS_GUEST_CS_SEL, VMCS_GUEST_CS_BASE, VMCS_GUEST_CS_LIMIT, VMCS_GUEST_CS_AR, &vcpu->cached_sregs.cs);
     NwWriteGuestSeg(VMCS_GUEST_DS_SEL, VMCS_GUEST_DS_BASE, VMCS_GUEST_DS_LIMIT, VMCS_GUEST_DS_AR, &vcpu->cached_sregs.ds);
@@ -429,8 +448,8 @@ static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN requ
     __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, vcpu->cached_sregs.idt.base);
     __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, vcpu->cached_sregs.idt.limit);
 
-    /* Inject pending external IRQ/NMI/Exception if ready */
-    if (vcpu->has_pending_irq) {
+    /* Inject pending external IRQ only when guest IF=1 (or non-external exception/NMI) */
+    if (vcpu->has_pending_irq && (vcpu->pending_irq.type != 0 || ((vcpu->guest_rflags & 0x200ULL) != 0))) {
         ULONG32 info = (vcpu->pending_irq.vector & 0xFFu)
                      | ((vcpu->pending_irq.type & 0x7u) << 8)
                      | (1u << 31);
@@ -468,6 +487,28 @@ static void NwSyncGuestStateFromVmcs(NW_VCPU* vcpu) {
     __vmx_vmread(VMCS_GUEST_GDTR_LIMIT, &v); vcpu->cached_sregs.gdt.limit = (nw_u16)v;
     __vmx_vmread(VMCS_GUEST_IDTR_BASE, &v);  vcpu->cached_sregs.idt.base = (ULONG64)v;
     __vmx_vmread(VMCS_GUEST_IDTR_LIMIT, &v); vcpu->cached_sregs.idt.limit = (nw_u16)v;
+    __vmx_vmread(VMCS_GUEST_SYSENTER_CS, &v);  vcpu->guest_sysenter_cs = (ULONG64)v;
+    __vmx_vmread(VMCS_GUEST_SYSENTER_ESP, &v); vcpu->guest_sysenter_esp = (ULONG64)v;
+    __vmx_vmread(VMCS_GUEST_SYSENTER_EIP, &v); vcpu->guest_sysenter_eip = (ULONG64)v;
+}
+
+static BOOLEAN NwIsCanonicalAddr(ULONG64 addr) {
+    LONG64 s = (LONG64)addr;
+    return ((s >> 47) == 0) || ((s >> 47) == -1);
+}
+
+static ULONG64* NwGuestGprPtr(NW_VCPU* vcpu, ULONG32 idx) {
+    switch (idx & 15u) {
+        case 0:  return &vcpu->gprs.rax; case 1:  return &vcpu->gprs.rcx;
+        case 2:  return &vcpu->gprs.rdx; case 3:  return &vcpu->gprs.rbx;
+        case 4:  return &vcpu->guest_rsp; case 5: return &vcpu->gprs.rbp;
+        case 6:  return &vcpu->gprs.rsi; case 7:  return &vcpu->gprs.rdi;
+        case 8:  return &vcpu->gprs.r8;  case 9:  return &vcpu->gprs.r9;
+        case 10: return &vcpu->gprs.r10; case 11: return &vcpu->gprs.r11;
+        case 12: return &vcpu->gprs.r12; case 13: return &vcpu->gprs.r13;
+        case 14: return &vcpu->gprs.r14; case 15: return &vcpu->gprs.r15;
+    }
+    return &vcpu->gprs.rax;
 }
 
 NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
@@ -508,11 +549,46 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     BOOLEAN keep_running = TRUE;
     ULONG32 loop_guard = 0;
 
-    while (keep_running && loop_guard++ < 64) {
+    while (keep_running && loop_guard++ < 16) {
+        /* Strictly isolate ALL non-VMCS host CPU state (CR8/IRQL, CR2, SWAPGS/KERNEL_GS_BASE,
+         * SYSCALL MSRs, FXSAVE64 FPU/XMM, GDTR/IDTR) with interrupts disabled across VM-Entry/Exit! */
+        _disable();
+        ULONG64 host_cr2   = __readcr2();
+        ULONG64 host_kgs   = __readmsr(IA32_KERNEL_GS_BASE);
+        ULONG64 host_star  = __readmsr(IA32_STAR);
+        ULONG64 host_lstar = __readmsr(IA32_LSTAR);
+        ULONG64 host_cstar = __readmsr(IA32_CSTAR);
+        ULONG64 host_fmask = __readmsr(IA32_FMASK);
+        NwAsmFxSave(vcpu->host_fx_va);
+
+        /* NOTE: Physical CR8 (Local APIC TPR) is NEVER written with guest CR8!
+         * Guest CR8 reads/writes are cleanly trapped via CR8_LOAD/STORE_EXITING so
+         * guest MOV CR8, 15 (HIGH_LEVEL) can NEVER block host clock interrupts! */
+        NwAsmFxRstor(vcpu->guest_fx_va);
+        __writecr2(vcpu->guest_cr2);
+        __writemsr(IA32_KERNEL_GS_BASE, vcpu->guest_kernel_gs_base);
+        __writemsr(IA32_STAR,  vcpu->guest_star);
+        __writemsr(IA32_LSTAR, vcpu->guest_lstar);
+        __writemsr(IA32_CSTAR, vcpu->guest_cstar);
+        __writemsr(IA32_FMASK, vcpu->guest_fmask);
+
         ULONG64 rc = NwAsmVmxRun(&vcpu->gprs);
-        /* Immediately restore exact host GDTR & IDTR limits (VM-Exit sets limit to 0xFFFF) */
+
+        /* Save guest non-VMCS state & restore exact host CPU state BEFORE re-enabling interrupts */
+        vcpu->guest_cr2 = __readcr2();
+        vcpu->guest_kernel_gs_base = __readmsr(IA32_KERNEL_GS_BASE);
+        NwAsmFxSave(vcpu->guest_fx_va);
+
         NwAsmLgdt(&saved_gdtr);
         NwAsmLidt(&saved_idtr);
+        __writecr2(host_cr2);
+        __writemsr(IA32_KERNEL_GS_BASE, host_kgs);
+        __writemsr(IA32_STAR,  host_star);
+        __writemsr(IA32_LSTAR, host_lstar);
+        __writemsr(IA32_CSTAR, host_cstar);
+        __writemsr(IA32_FMASK, host_fmask);
+        NwAsmFxRstor(vcpu->host_fx_va);
+        _enable();
 
         if (rc != 0) {
             size_t err_code = 0;
@@ -550,7 +626,10 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
 
         switch (basic_reason) {
             case VMX_EXIT_EXTERNAL_INTERRUPT:
-                /* Host OS interrupts naturally run now; simply re-enter guest! */
+                /* Drop back to PASSIVE_LEVEL immediately so host Windows DPCs & clock watchdog
+                 * run cleanly (prevents 0x133 DPC_WATCHDOG_VIOLATION on CPU-bound guest workloads!). */
+                run->exit_reason = NW_EXIT_CANCELLED;
+                keep_running = FALSE;
                 break;
 
             case VMX_EXIT_CPUID: {
@@ -568,12 +647,25 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                     if (leaf == 1) {
                         regs[1] = (regs[1] & 0x0000FFFF) | ((int)(vcpu->vcpu_id & 0xFF) << 24) | (1 << 16); /* APIC ID = vcpu_id */
                         regs[2] &= ~(1 << 5);  /* Hide VMX */
-                        regs[2] &= ~(1 << 21); /* Hide x2APIC so OVMF uses standard MMIO xAPIC */
-                        regs[2] &= ~(1 << 26); /* Hide XSAVE until XCR0 state sync added */
+                        regs[2] &= ~(1 << 12); /* Hide FMA */
+                        regs[2] &= ~(1 << 17); /* Hide PCID */
+                        regs[2] &= ~(1 << 21); /* Hide x2APIC so guest uses standard MMIO xAPIC */
+                        regs[2] &= ~(1 << 26); /* Hide XSAVE (guest FPU/SSE isolated via FXSAVE64) */
                         regs[2] &= ~(1 << 27); /* Hide OSXSAVE */
+                        regs[2] &= ~(1 << 28); /* Hide AVX */
+                        regs[2] &= ~(1 << 29); /* Hide F16C */
                         regs[2] |=  (1 << 31); /* Hypervisor present bit */
+                    } else if (leaf == 7 && sub == 0) {
+                        regs[1] &= ~(1 << 5);  /* Hide AVX2 */
+                        regs[1] &= ~(1 << 14); /* Hide MPX */
+                        regs[1] &= ~((1 << 16) | (1 << 17) | (1 << 21) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 30) | (1 << 31)); /* Hide AVX-512 */
+                        regs[2] &= ~((1 << 3) | (1 << 4) | (1 << 16)); /* Hide PKU/OSPKE/LA57 */
+                    } else if (leaf == 0x0Du) {
+                        regs[0] = regs[1] = regs[2] = regs[3] = 0; /* XSAVE disabled */
                     } else if (leaf == 0x0Bu || leaf == 0x1Fu) {
                         regs[3] = (int)vcpu->vcpu_id; /* x2APIC ID matches LocalAPIC ID */
+                    } else if (leaf == 0x80000001u) {
+                        regs[3] &= ~(1 << 27); /* Hide RDTSCP */
                     } else if (leaf == 0x80000008u) {
                         /* Cap guest MAXPHYADDR to 36 bits (64 GB) matching Ivy Bridge EPT */
                         if ((regs[0] & 0xFF) > 36) {
@@ -585,6 +677,43 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                 vcpu->gprs.rbx = (ULONG32)regs[1];
                 vcpu->gprs.rcx = (ULONG32)regs[2];
                 vcpu->gprs.rdx = (ULONG32)regs[3];
+                vcpu->guest_rip += ilen;
+                __vmx_vmwrite(VMCS_GUEST_RIP, vcpu->guest_rip);
+                break;
+            }
+
+            case VMX_EXIT_CR_ACCESS: {
+                ULONG32 cr_num  = (ULONG32)(qual & 0xFu);
+                ULONG32 ac_type = (ULONG32)((qual >> 4) & 0x3u);
+                ULONG32 gpr_idx = (ULONG32)((qual >> 8) & 0xFu);
+                ULONG64* gpr = NwGuestGprPtr(vcpu, gpr_idx);
+                if (cr_num == 4 && ac_type == 0) {
+                    /* MOV CR4, reg: preserve hidden host VMXE bit while updating guest shadow */
+                    ULONG64 val = *gpr & ~(1ULL << 13);
+                    ULONG64 cr4_f0 = __readmsr(IA32_VMX_CR4_FIXED0);
+                    ULONG64 cr4_f1 = __readmsr(IA32_VMX_CR4_FIXED1);
+                    vcpu->cached_sregs.cr4 = val;
+                    __vmx_vmwrite(VMCS_CR4_READ_SHADOW, val);
+                    __vmx_vmwrite(VMCS_GUEST_CR4, (val | cr4_f0) & cr4_f1);
+                } else if (cr_num == 4 && ac_type == 1) {
+                    *gpr = vcpu->cached_sregs.cr4;
+                    if (gpr_idx == 4) __vmx_vmwrite(VMCS_GUEST_RSP, vcpu->guest_rsp);
+                } else if (cr_num == 0 && ac_type == 0) {
+                    ULONG64 cr0_f0 = __readmsr(IA32_VMX_CR0_FIXED0) & ~0x80000001ULL;
+                    ULONG64 cr0_f1 = __readmsr(IA32_VMX_CR0_FIXED1);
+                    vcpu->cached_sregs.cr0 = *gpr;
+                    __vmx_vmwrite(VMCS_CR0_READ_SHADOW, *gpr);
+                    __vmx_vmwrite(VMCS_GUEST_CR0, (*gpr | cr0_f0) & cr0_f1);
+                } else if (cr_num == 3 && ac_type == 0) {
+                    vcpu->cached_sregs.cr3 = *gpr;
+                    __vmx_vmwrite(VMCS_GUEST_CR3, *gpr);
+                } else if (cr_num == 8 && ac_type == 0) {
+                    /* Virtualized CR8 (TPR): NEVER touches physical Local APIC TPR! */
+                    vcpu->guest_cr8 = (*gpr) & 0xFULL;
+                } else if (cr_num == 8 && ac_type == 1) {
+                    *gpr = vcpu->guest_cr8 & 0xFULL;
+                    if (gpr_idx == 4) __vmx_vmwrite(VMCS_GUEST_RSP, vcpu->guest_rsp);
+                }
                 vcpu->guest_rip += ilen;
                 __vmx_vmwrite(VMCS_GUEST_RIP, vcpu->guest_rip);
                 break;
@@ -655,6 +784,9 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                     case 0x000001A0u:         val = 0x00000001ULL; break; /* IA32_MISC_ENABLE */
                     case IA32_PAT:            val = vcpu->guest_pat; break;
                     case 0x000002FFu:         val = vcpu->guest_mtrr_def_type; break; /* IA32_MTRR_DEF_TYPE */
+                    case IA32_SYSENTER_CS:    val = vcpu->guest_sysenter_cs; break;
+                    case IA32_SYSENTER_ESP:   val = vcpu->guest_sysenter_esp; break;
+                    case IA32_SYSENTER_EIP:   val = vcpu->guest_sysenter_eip; break;
                     case IA32_EFER:           val = vcpu->cached_sregs.efer; break;
                     case IA32_STAR:           val = vcpu->guest_star; break;
                     case IA32_LSTAR:          val = vcpu->guest_lstar; break;
@@ -676,17 +808,25 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                 ULONG32 idx = (ULONG32)vcpu->gprs.rcx;
                 ULONG64 val = (vcpu->gprs.rax & 0xFFFFFFFFULL) | ((vcpu->gprs.rdx & 0xFFFFFFFFULL) << 32);
                 switch (idx) {
-                    case IA32_EFER:           vcpu->cached_sregs.efer = val; __vmx_vmwrite(VMCS_GUEST_IA32_EFER, val); break;
+                    case IA32_EFER: {
+                        if ((val & (1ULL << 8)) && (vcpu->cached_sregs.cr0 & (1ULL << 31))) val |= (1ULL << 10);
+                        vcpu->cached_sregs.efer = val;
+                        __vmx_vmwrite(VMCS_GUEST_IA32_EFER, val);
+                        break;
+                    }
                     case IA32_APIC_BASE:      vcpu->guest_apic_base = val; break;
                     case IA32_PAT:            vcpu->guest_pat = val; break;
                     case 0x000002FFu:         vcpu->guest_mtrr_def_type = val; break;
+                    case IA32_SYSENTER_CS:    vcpu->guest_sysenter_cs = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, val); break;
+                    case IA32_SYSENTER_ESP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_esp = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, val); } break;
+                    case IA32_SYSENTER_EIP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_eip = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, val); } break;
                     case IA32_STAR:           vcpu->guest_star = val; break;
-                    case IA32_LSTAR:          vcpu->guest_lstar = val; break;
-                    case IA32_CSTAR:          vcpu->guest_cstar = val; break;
-                    case IA32_FMASK:          vcpu->guest_fmask = val; break;
-                    case IA32_FS_BASE:        vcpu->cached_sregs.fs.base = val; __vmx_vmwrite(VMCS_GUEST_FS_BASE, val); break;
-                    case IA32_GS_BASE:        vcpu->cached_sregs.gs.base = val; __vmx_vmwrite(VMCS_GUEST_GS_BASE, val); break;
-                    case IA32_KERNEL_GS_BASE: vcpu->guest_kernel_gs_base = val; break;
+                    case IA32_LSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_lstar = val; break;
+                    case IA32_CSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_cstar = val; break;
+                    case IA32_FMASK:          vcpu->guest_fmask = val & 0xFFFFFFFFULL; break;
+                    case IA32_FS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.fs.base = val; __vmx_vmwrite(VMCS_GUEST_FS_BASE, val); } break;
+                    case IA32_GS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.gs.base = val; __vmx_vmwrite(VMCS_GUEST_GS_BASE, val); } break;
+                    case IA32_KERNEL_GS_BASE: if (NwIsCanonicalAddr(val)) vcpu->guest_kernel_gs_base = val; break;
                     default:                  break; /* Accept benign MTRR/PAT/BIOS_SIGN writes */
                 }
                 vcpu->guest_rip += ilen;
