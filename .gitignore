@@ -21,3 +21,6 @@ snapshots/
 vbox_sharedfolders/
 vbox_guestprops/
 vms/
+
+hypercore/
+dr_replicas/

@@ -17,6 +17,14 @@ std::string ProbeFilesystem(blk::IBlockDevice& dev, uint64_t byte_offset) {
     uint8_t buf[2048]{};
     if (!dev.Read(byte_offset, buf, sizeof(buf))) return "Unknown";
     if (std::memcmp(buf + 3, "NTFS    ", 8) == 0) return "NTFS";
+    if (std::memcmp(buf + 3, "ReFS", 4) == 0 || std::memcmp(buf, "FSRS", 4) == 0) {
+        // ReFS boot sector stores major/minor version at offsets 40..41 (e.g., 3.14 on Server 2025 / 29706!)
+        uint8_t maj = buf[40], min = buf[41];
+        if (maj >= 1 && maj <= 9) {
+            return "Microsoft ReFS " + std::to_string(maj) + "." + std::to_string(min);
+        }
+        return "Microsoft ReFS";
+    }
     if (std::memcmp(buf + 82, "FAT32   ", 8) == 0) return "FAT32";
     if (std::memcmp(buf + 54, "FAT16   ", 8) == 0 || std::memcmp(buf + 54, "FAT12   ", 8) == 0) return "FAT16/12";
     if (std::memcmp(buf + 3, "EXFAT   ", 8) == 0) return "exFAT";
@@ -46,12 +54,16 @@ std::string MbrTypeName(uint8_t t) {
 
 std::string GptTypeName(const uint8_t guid[16]) {
     static const uint8_t kEfiSys[16]  = { 0x28,0x73,0x2A,0xC1, 0x1F,0xF8, 0xD2,0x11, 0xBA,0x4B, 0x00,0xA0,0xC9,0x3E,0xC9,0x3B };
+    static const uint8_t kMsRes[16]   = { 0x16,0xE3,0xC9,0xE3, 0x5C,0x0B, 0xB8,0x4D, 0x81,0x7D, 0xF9,0x2D,0xF0,0x02,0x15,0xAE };
     static const uint8_t kMsBasic[16] = { 0xA2,0xA0,0xD0,0xEB, 0xE5,0xB9, 0x33,0x44, 0x87,0xC0, 0x68,0xB6,0xB7,0x26,0x99,0xC7 };
-    static const uint8_t kLinuxFs[16]  = { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
-    static const uint8_t kAppleHfs[16] = { 0x00,0x53,0x46,0x48, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
-    static const uint8_t kAppleApfs[16]= { 0xEF,0x57,0x34,0x7C, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
+    static const uint8_t kWinRe[16]   = { 0xA4,0xBB,0x94,0xDE, 0xD1,0x06, 0x40,0x4D, 0xA1,0x6A, 0xBF,0xD5,0x01,0x79,0xD6,0xAC };
+    static const uint8_t kLinuxFs[16] = { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
+    static const uint8_t kAppleHfs[16]= { 0x00,0x53,0x46,0x48, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
+    static const uint8_t kAppleApfs[16]={ 0xEF,0x57,0x34,0x7C, 0x00,0x00, 0xAA,0x11, 0xAA,0x11, 0x00,0x30,0x65,0x43,0xEC,0xAC };
     if (std::memcmp(guid, kEfiSys, 16) == 0)   return "EFI System Partition (ESP)";
+    if (std::memcmp(guid, kMsRes, 16) == 0)    return "Microsoft Reserved (MSR)";
     if (std::memcmp(guid, kMsBasic, 16) == 0)  return "Microsoft Basic Data";
+    if (std::memcmp(guid, kWinRe, 16) == 0)    return "Windows Recovery (WinRE)";
     if (std::memcmp(guid, kLinuxFs, 16) == 0)  return "Linux Filesystem Data";
     if (std::memcmp(guid, kAppleHfs, 16) == 0) return "Apple HFS+ Volume";
     if (std::memcmp(guid, kAppleApfs, 16) == 0)return "Apple APFS Container";
@@ -66,19 +78,28 @@ bool InspectDisk(const std::wstring& path, DiskInspection& out, std::string* err
     if (!dev) return false;
     out.disk_info = dev->Info();
 
+    uint64_t lss = (out.disk_info.sector_size == 4096) ? 4096ULL : 512ULL;
     uint8_t sec0[512]{}, sec1[512]{};
     if (!dev->Read(0, sec0, 512, err)) return false;
-    dev->Read(512, sec1, 512, nullptr);
+    dev->Read(lss, sec1, 512, nullptr);
+    if (std::memcmp(sec1, "EFI PART", 8) != 0 && lss == 512ULL) {
+        // Fallback probe at 4096-byte LBA 1 in case disk uses 4Kn GPT inside 512e container
+        uint8_t sec4k[512]{};
+        if (dev->Read(4096, sec4k, 512, nullptr) && std::memcmp(sec4k, "EFI PART", 8) == 0) {
+            std::memcpy(sec1, sec4k, 512);
+            lss = 4096ULL;
+        }
+    }
 
     // Check GPT signature at LBA 1 ("EFI PART")
     if (std::memcmp(sec1, "EFI PART", 8) == 0) {
-        out.table_type = "GPT (GUID Partition Table)";
+        out.table_type = (lss == 4096ULL) ? "GPT (GUID Partition Table, 4Kn)" : "GPT (GUID Partition Table)";
         uint64_t part_lba = R64(sec1 + 72);
         uint32_t num_parts = std::min<uint32_t>(R32(sec1 + 80), 128);
         uint32_t entry_sz  = R32(sec1 + 84);
         if (entry_sz >= 128 && entry_sz <= 512) {
             std::vector<uint8_t> table((size_t)num_parts * entry_sz);
-            if (dev->Read(part_lba * 512ULL, table.data(), table.size())) {
+            if (dev->Read(part_lba * lss, table.data(), table.size())) {
                 for (uint32_t i = 0; i < num_parts; ++i) {
                     const uint8_t* e = table.data() + (size_t)i * entry_sz;
                     bool empty = true;
@@ -93,8 +114,8 @@ bool InspectDisk(const std::wstring& path, DiskInspection& out, std::string* err
                     pi.type_name = GptTypeName(e);
                     pi.start_lba = first_lba;
                     pi.sector_count = last_lba - first_lba + 1;
-                    pi.size_bytes = pi.sector_count * 512ULL;
-                    pi.fs_magic = ProbeFilesystem(*dev, first_lba * 512ULL);
+                    pi.size_bytes = pi.sector_count * lss;
+                    pi.fs_magic = ProbeFilesystem(*dev, first_lba * lss);
                     pi.bootable = (pi.type_name.find("EFI") != std::string::npos);
                     out.partitions.push_back(std::move(pi));
                 }

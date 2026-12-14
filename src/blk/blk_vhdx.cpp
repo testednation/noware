@@ -66,8 +66,13 @@ public:
             return false;
         }
         const uint8_t* hdr = (v1 && (!v2 || ReadLE64(h1 + 8) >= ReadLE64(h2 + 8))) ? h1 : h2;
-        uint16_t version = ReadLE16(hdr + 64);
-        if (version != 1) {
+        // Official [MS-VHDX] Section 2.2.2 Header layout:
+        //   +64 (uint16): LogVersion (0)
+        //   +66 (uint16): Version (1)
+        // Also accept legacy NoWare-created VHDX where version=1 was written at +64 and +66 was 0.
+        uint16_t log_ver = ReadLE16(hdr + 64);
+        uint16_t version = ReadLE16(hdr + 66);
+        if (!(version == 1 || (version == 0 && log_ver == 1))) {
             if (err) *err = "Unsupported VHDX version";
             return false;
         }
@@ -328,7 +333,8 @@ bool CreateVhdx(const std::wstring& path, uint64_t size_bytes, bool dynamic, std
         WriteLE64(h + 32, size_bytes ^ 0x5648445844415441ULL); // DataWriteGuid
         WriteLE64(h + 40, 0x8877665544332211ULL);
         // LogGuid = 0 (clean, no log replay needed)
-        WriteLE16(h + 64, 1);          // Version = 1
+        WriteLE16(h + 64, 0);          // LogVersion = 0 ([MS-VHDX] 2.2.2)
+        WriteLE16(h + 66, 1);          // Version = 1 ([MS-VHDX] 2.2.2)
         WriteLE32(h + 68, 0x100000u);  // LogLength = 1MB
         WriteLE64(h + 72, log_off);    // LogOffset
         StampVhdxCrc(h, 4096, 4);

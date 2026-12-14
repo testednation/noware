@@ -20,6 +20,7 @@
 #include "noware/v13_features.h"
 #include "noware/vmware_parity.h"
 #include "noware/virtualbox_parity.h"
+#include "noware/hypercore_vmpal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -168,6 +169,12 @@ enum BtnId {
     // v2.1.0 1:1 VirtualBox Parity actions
     BTN_EXPORT_VBOX = 120,
     BTN_CLIP_MODE_CYCLE,
+    // v2.2.0 VMPal AI Agent MCP & Scale Computing HyperCore actions
+    BTN_AGENT_MCP_TOGGLE = 130,
+    BTN_HEAT_CYCLE,
+    BTN_HA_TOGGLE,
+    BTN_DR_REPLICATE,
+    BTN_ISOLATE_VM,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -963,7 +970,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
 
     // Virtual Network Editor (VMnet0 / VMnet1 / VMnet8 / LAN-1) + Traffic Shaper + Port Forwarding
     float ny = y0 + 2 * (ch + 12) + 8;
-    D2D1_RECT_F net_card = D2D1::RectF(vp.left + 20, ny, vp.right - 20, vp.bottom - 94);
+    D2D1_RECT_F net_card = D2D1::RectF(vp.left + 20, ny, vp.right - 20, vp.bottom - 134);
     DrawPanel(net_card, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
     DrawTextBox(L"VIRTUAL NETWORK EDITOR (VMnet0 Bridged • VMnet1 Host-Only • VMnet8 NAT • LAN Segments)",
                 g_app.font_small.Get(), D2D1::RectF(net_card.left + 14, net_card.top + 9, net_card.right - 16, net_card.top + 26),
@@ -1015,6 +1022,35 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
         DrawTextBox(rbuf, g_app.font_mono.Get(), D2D1::RectF(net_card.left + 16, ry, net_card.right - 16, ry + 20), D2D1::ColorF(0xC9D1D9, 1.0f));
         ry += 22;
     }
+
+    // v2.2.0 VMPal AI Agent MCP & Scale Computing HyperCore Bar (HEAT / HA / DR / Isolated Process)
+    float hcy = vp.bottom - 124.0f;
+    float hc_avail = vp.right - vp.left - 40.0f;
+    float hcbw = (hc_avail - 24.0f) / 5.0f;
+    float hcx = vp.left + 20.0f;
+    auto ap = noware::hc::LoadAgentPolicy(cur->config.id);
+    auto hp = noware::hc::LoadHeatPolicy(cur->config.id);
+    auto ha = noware::hc::LoadHaPolicy(cur->config.id);
+
+    AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), ap.enabled ? L"🤖 Agent MCP: ON" : L"🤖 Agent MCP: OFF",
+                       L"VMPal Per-VM AI Agent MCP Access", L"Toggles sandboxed AI agent control (noware-mcp.exe) for this VM. Off by default with 1-click instant revoke!",
+                       BTN_AGENT_MCP_TOGGLE, 0, ap.enabled, false, !ap.enabled });
+    hcx += hcbw + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), L"🔥 HEAT: P" + std::to_wstring(hp.ssd_priority) + L"/11",
+                       L"Scale HyperCore HEAT Auto-Tiering", L"Cycles SSD Priority (0=Archive, 4=Balanced, 8=Hot Flash, 11=Pin NVMe). Tier: " + Utf8ToW(hp.active_tier),
+                       BTN_HEAT_CYCLE, 0, false, false, true });
+    hcx += hcbw + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), ha.enabled ? L"🛡 HA Heal: ON" : L"🛡 HA Heal: OFF",
+                       L"Scale Self-Healing HA Watchdog", L"Monitors VM health, Ring-0 VT-x status, and host 30 GB free-space guard with auto-restart.",
+                       BTN_HA_TOGGLE, 0, ha.enabled });
+    hcx += hcbw + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), L"🔁 DR Replicate",
+                       L"Scale Async DR Replication", L"Replicates VM profile (.nwvm/.vmx/.vbox) & snapshots to a DR target with SHA-256 verification manifest!",
+                       BTN_DR_REPLICATE });
+    hcx += hcbw + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), L"🪟 Isolate VM",
+                       L"VMPal Process Isolation", L"Launches this VM in its own dedicated standalone OS process so crashes never impact other VMs!",
+                       BTN_ISOLATE_VM });
 
     // Performance Advisor Bar
     D2D1_RECT_F adv = D2D1::RectF(vp.left + 20, vp.bottom - 82, vp.right - 20, vp.bottom - 16);
@@ -1812,7 +1848,7 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_EXPAND_DISK) {
         std::wstring file;
-        if (PickFile(L"VDI / Fixed VHD / RAW Disks (*.vdi;*.vhd;*.raw;*.img)\0*.vdi;*.vhd;*.raw;*.img\0", file)) {
+        if (PickFile(L"VHDX / VDI / Fixed VHD / RAW Disks (*.vhdx;*.vdi;*.vhd;*.raw;*.img)\0*.vhdx;*.vdi;*.vhd;*.raw;*.img\0", file)) {
             noware::features::DiskInspection ins{}; std::string err;
             if (noware::features::InspectDisk(file, ins, &err)) {
                 uint64_t new_mb = (ins.disk_info.virtual_size / (1024ULL * 1024ULL)) + 64ULL;
@@ -1838,6 +1874,41 @@ void HandleButtonClick(int id, int tag = 0) {
         noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/ClipboardMode", noware::vbox::ShareModeName(g_app.clip_mode));
         noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/DragAndDropMode", noware::vbox::ShareModeName(g_app.dnd_mode));
         g_app.toast = L"Clipboard & Drag-and-Drop Mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.clip_mode));
+    } else if (id == BTN_AGENT_MCP_TOGGLE) {
+        auto ap = noware::hc::LoadAgentPolicy(cur->config.id);
+        if (ap.enabled) {
+            noware::hc::RevokeAgentAccess(cur->config.id);
+            g_app.toast = L"VMPal AI Agent MCP access REVOKED immediately for " + cur->name;
+        } else {
+            ap.enabled = true;
+            noware::hc::SaveAgentPolicy(ap);
+            g_app.toast = L"VMPal AI Agent MCP access ENABLED (sandboxed via noware-mcp.exe) for " + cur->name;
+        }
+    } else if (id == BTN_HEAT_CYCLE) {
+        auto hp = noware::hc::LoadHeatPolicy(cur->config.id);
+        hp.ssd_priority = (hp.ssd_priority == 0) ? 4 : (hp.ssd_priority < 8 ? 8 : (hp.ssd_priority < 11 ? 11 : 0));
+        hp.active_tier = noware::hc::ComputeHeatTier(hp.ssd_priority, hp.heat_score);
+        noware::hc::SaveHeatPolicy(hp);
+        g_app.toast = L"Scale HEAT SSD Priority -> P" + std::to_wstring(hp.ssd_priority) + L"/11 (" + Utf8ToW(hp.active_tier) + L")";
+    } else if (id == BTN_HA_TOGGLE) {
+        auto ha = noware::hc::LoadHaPolicy(cur->config.id);
+        ha.enabled = !ha.enabled;
+        noware::hc::SaveHaPolicy(ha);
+        auto hud = noware::hc::QueryHyperCoreHud();
+        g_app.toast = std::wstring(ha.enabled ? L"Scale HA Watchdog ON" : L"Scale HA Watchdog OFF")
+                    + L" • Cluster Health: " + std::to_wstring(hud.health_score) + L"% (" + Utf8ToW(hud.health_status) + L")";
+    } else if (id == BTN_DR_REPLICATE) {
+        noware::hc::ReplicationReport rep{}; std::string err;
+        std::wstring drRoot = noware::features::GetNoWareDataRoot() + L"\\dr_replicas";
+        if (noware::hc::ReplicateVmToTarget(cur->config, drRoot, rep, &err)) {
+            g_app.toast = L"Scale DR Replica VERIFIED (" + std::to_wstring(rep.files_replicated) + L" files, SHA-256 OK) -> " + rep.replica_dir;
+        } else g_app.toast = L"DR Replication failed: " + Utf8ToW(err);
+    } else if (id == BTN_ISOLATE_VM) {
+        wchar_t selfExe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+        std::wstring args = L"--isolated \"" + cur->config.id + L"\"";
+        ShellExecuteW(g_app.hwnd, L"open", selfExe, args.c_str(), nullptr, SW_SHOWNORMAL);
+        g_app.toast = L"Launched VMPal Isolated VM Process for " + cur->name + L"!";
     } else if (id == BTN_VNET_SELECT) {
         if (tag >= 0 && tag < (int)g_app.vnets.size()) {
             g_app.selected_vnet = tag;
@@ -2606,6 +2677,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
             for (int i = 1; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--boot") == 0) {
                     auto_boot = true;
+                } else if (_wcsicmp(argv[i], L"--isolated") == 0 && i + 1 < argc) {
+                    std::wstring want = argv[++i];
+                    for (int k = 0; k < (int)g_app.vms.size(); ++k) {
+                        if (_wcsicmp(g_app.vms[k]->config.id.c_str(), want.c_str()) == 0) {
+                            g_app.selected_vm = k;
+                            break;
+                        }
+                    }
                 } else if (GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) {
                     HandleDroppedPath(argv[i]);
                 }

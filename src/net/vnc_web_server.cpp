@@ -4,6 +4,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include "noware/v13_features.h"
+#include "noware/hypercore_vmpal.h"
 #include "noware/version.h"
 #include <atomic>
 #include <cstdio>
@@ -200,6 +201,35 @@ struct RemoteDisplayServer::Impl {
                             + std::to_string(bmp.size()) + "\r\nConnection: close\r\n\r\n";
             SendAll(cli, hdr.data(), hdr.size());
             SendAll(cli, bmp.data(), bmp.size());
+        } else if (req.find("GET /api/hud") != std::string::npos) {
+            std::string body = noware::hc::BuildHyperCoreHudJson();
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: "
+                             + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            SendAll(cli, resp.data(), resp.size());
+        } else if (req.find("GET /hud") != std::string::npos) {
+            std::string html =
+                "<!doctype html><html><head><meta charset='utf-8'><title>NoWare HyperCore HUD</title>"
+                "<style>body{background:#0b0f17;color:#e6edf3;font-family:Segoe UI,sans-serif;margin:24px}"
+                ".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:18px 0}"
+                ".card{background:#131924;border:1px solid #263245;border-radius:10px;padding:16px}"
+                ".val{font-size:26px;font-weight:700;color:#58a6ff}.lbl{font-size:12px;color:#8b949e;text-transform:uppercase}"
+                "img{max-width:100%;border:2px solid #38bdf8;border-radius:10px;background:#000}</style></head>"
+                "<body><h2>NoWare v" NOWARE_VERSION_STR " — Scale HyperCore Single-Pane Web HUD</h2>"
+                "<div class='grid'>"
+                "<div class='card'><div class='lbl'>Cluster Health</div><div class='val' id='hlth'>--</div></div>"
+                "<div class='card'><div class='lbl'>CPU / Ring-0 VT-x</div><div class='val' id='cpu'>--</div></div>"
+                "<div class='card'><div class='lbl'>Host RAM Available</div><div class='val' id='ram'>--</div></div>"
+                "<div class='card'><div class='lbl'>SCRIBE Storage Free</div><div class='val' id='dsk'>--</div></div>"
+                "</div><div><img id='fb' src='/frame.bmp'/></div>"
+                "<script>async function tick(){const r=await fetch('/api/hud');const j=await r.json();"
+                "document.getElementById('hlth').textContent=j.health_score+'% '+j.health_status;"
+                "document.getElementById('cpu').textContent=j.cpu_cores+' cores • '+(j.ring0_vtx_active?'VT-x ON':'SW');"
+                "document.getElementById('ram').textContent=Math.round(j.ram_avail_mb/1024*10)/10+' / '+Math.round(j.ram_total_mb/1024*10)/10+' GB';"
+                "document.getElementById('dsk').textContent=j.disk_free_gb.toFixed(1)+' GB'+(j.disk_guard_30gb_ok?' ✓':' ⚠');"
+                "document.getElementById('fb').src='/frame.bmp?t='+Date.now();}tick();setInterval(tick,1000);</script></body></html>";
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
+                             + std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            SendAll(cli, resp.data(), resp.size());
         } else if (req.find("GET /status") != std::string::npos) {
             std::string body = std::string("{\"service\":\"NoWare Web Console\",\"version\":\"") + NOWARE_VERSION_STR +
                                "\",\"vnc_port\":" + std::to_string(vnc_port) +
@@ -223,7 +253,7 @@ struct RemoteDisplayServer::Impl {
                 "img{max-width:95vw;border:2px solid #38bdf8;border-radius:10px;background:#000}"
                 "input{padding:8px 12px;width:320px;border-radius:6px;border:1px solid #334155;background:#131924;color:#fff}"
                 "button{padding:8px 14px;border-radius:6px;border:0;background:#2563eb;color:#fff;cursor:pointer}</style></head>"
-                "<body><h2>NoWare v1.3.0 Live Web Console (VNC :" + std::to_string(vnc_port) + ")</h2>"
+                "<body><h2>NoWare v" NOWARE_VERSION_STR " Live Web Console (VNC :" + std::to_string(vnc_port) + ") • <a href='/hud' style='color:#58a6ff'>HyperCore HUD</a></h2>"
                 "<div><img id='fb' src='/frame.bmp'/></div><p>"
                 "<input id='k' placeholder='Type command to send to VM...'/> "
                 "<button onclick=\"fetch('/key',{method:'POST',body:document.getElementById('k').value+'\\n'});document.getElementById('k').value=''\">Send</button>"

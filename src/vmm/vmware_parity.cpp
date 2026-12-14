@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 #include "noware/vmware_parity.h"
 #include "noware/virtualbox_parity.h"
+#include "noware/hypercore_vmpal.h"
 #include "noware/block.h"
 
 #include <algorithm>
@@ -527,11 +528,15 @@ bool ExpandVirtualDisk(const std::wstring& disk_path, uint64_t new_size_mb, std:
     GetFileSizeEx(h, &cur_sz);
     uint64_t new_bytes = new_size_mb * 1024ULL * 1024ULL;
 
-    // Check if Oracle VirtualBox .vdi (magic 0xBEDA107F at offset 0x40) -> delegate to native VDI expander!
+    // Check if Microsoft VHDX ("vhdxfile" at offset 0) or VirtualBox VDI (0xBEDA107F at offset 0x40)
     if (cur_sz.QuadPart >= 512) {
         uint8_t vdi_hdr[0x44]{};
         DWORD vnr = 0;
         if (ReadFile(h, vdi_hdr, sizeof(vdi_hdr), &vnr, nullptr) && vnr == sizeof(vdi_hdr)) {
+            if (std::memcmp(vdi_hdr, "vhdxfile", 8) == 0) {
+                CloseHandle(h);
+                return hc::ExpandVhdxDisk(disk_path, new_size_mb, err);
+            }
             uint32_t vmagic = 0;
             std::memcpy(&vmagic, vdi_hdr + 0x40, 4);
             if (vmagic == 0xBEDA107Fu) {
