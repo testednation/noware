@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v1.3.2</h1>
+<h1 align="center">NoWare Workstation v2.0.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v1.3.2-x64.exe`) | 32-bit x86 (`NoWare-v1.3.2-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.2-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.0.0-x64.exe`) | 32-bit x86 (`NoWare-v2.0.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.0.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,18 @@
 
 ---
 
-## What's New in `v1.3.2`
+## What's New in `v2.0.0` — 1:1 VMware Workstation Pro Feature Parity
+
+- **True Multi-vCPU SMP (`INIT-SIPI-SIPI`)**: Local APIC ICR (`0x300`/`0x310`) dispatches Startup IPIs to dynamically boot secondary AP vCPUs (`1–16` cores) at real-mode CS:IP (`vector << 8`), with live `Active/Total vCPUs` telemetry.
+- **Native PS/2 Mouse (8042 IRQ 12) + VMware Tools `0x5658` `"VMXh"` Backdoor & VMMouse**: Seamless host↔guest mouse movement, buttons, and wheel directly inside the Display viewport, plus native `0x5658`/`0x5659` VMware Tools protocol (`GETVERSION`, `GETMEMSIZE`, `GETHZ`, `GETTIME`, host→guest Clipboard sync, and `VMMouse` absolute coordinates).
+- **Full Guest Power & Input Controls**: One-click **Graceful ACPI Shutdown** (PIIX4 `PWRBTN_STS` + SCI IRQ 9), **Cold Reset**, **Suspend-to-Disk (`.nwmem`)**, and **Hardware `Ctrl+Alt+Del`**.
+- **Hierarchical Branching Snapshot Tree Manager & AutoProtect**: Parent→child snapshot trees with visual indentation, `★ CURRENT` indicator, **Revert**, **Delete & Consolidate** (re-parenting child branches cleanly), and rolling **AutoProtect** policies.
+- **Virtual Network Editor & Traffic Shaper**: Interactive **`VMnet0` (Bridged)**, **`VMnet1` (Host-Only)**, **`VMnet8` (NAT)**, and private **LAN Segments** (`LAN-1`) with DHCP pools and bandwidth/latency/loss presets (`Unlimited`, `100 Mbps`, `4G LTE`, `3G Lossy`).
+- **Authenticated VM Encryption (AES-256-GCM + PBKDF2-SHA256)**: Encrypt & unlock `.nwvm`, `.nwsnap`, or disk files natively via Windows CNG (`bcrypt.dll`, 100,000 PBKDF2 iterations + 128-bit GCM authentication tag).
+- **Round-Trip VMware Workstation 17.x `.vmx` Exporter, Full Clone & Disk Expander**: Export VMs directly to `.vmx` (`virtualHW.version = "21"`), create independent **Full Clones**, and grow RAW / Fixed VHD disks in-place with automatic Connectix footer relocation & checksum recomputation.
+- **1:1 `vmrun`-Compatible Automation CLI (`noware-vmrun.exe`)**: Script VMs with familiar VMware commands (`list`, `start`, `listSnapshots`, `snapshot`, `revertToSnapshot`, `deleteSnapshot`, `clone`, `exportVmx`, `encrypt`, `decrypt`, `expandDisk`, `vnet`, `copyFileFromHostToGuest`, `writeVariable`, `readVariable`).
+
+### Earlier Highlights (v1.3.2)
 
 - **GUI Boot as Default (`🖥 Display` Tab)**: Full 64-bit UEFI GOP graphical boot (`🖥 GUI Boot`) is now the clean default landing view with an unobstructed framebuffer viewport and a subtle top-right live resolution badge (`GUI Boot • WxH GOP`).
 - **Dedicated `>_ Console` Tab**: Moved UEFI firmware (`0x402`) and COM1 (`0x3F8`) serial output into its own full-height interactive terminal tab with **`📋 Paste`**, **`↵ Enter`**, **`Ctrl+C`**, **`🔌 COM1 TCP (:4444)`**, **`🗑 Clear`**, and an optional mini-overlay toggle.
@@ -76,12 +87,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v1.3.2` Releases
+### 1. Run Prebuilt `v2.0.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v1.3.2-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v1.3.2-x64-Portable.zip`** / **`NoWare-v1.3.2-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v1.3.2-x86-Portable.zip`** / **`NoWare-v1.3.2-x86.exe`** — Native 32-bit x86 Workstation.
-- **`NoWare-v1.3.2-XP-SP3-Portable.zip`** / **`NoWare-v1.3.2-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.2-XP-x86.exe`.
+- **`NoWare-v2.0.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v2.0.0-x64-Portable.zip`** / **`NoWare-v2.0.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v2.0.0-x86-Portable.zip`** / **`NoWare-v2.0.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe`.
+- **`NoWare-v2.0.0-XP-SP3-Portable.zip`** / **`NoWare-v2.0.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.0.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

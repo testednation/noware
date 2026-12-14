@@ -1,8 +1,0 @@
-a180b4c61d6e08e4bfece2df6436a605aaac60eda5174cc2762fa3b7c773ce3b  noware-img-v1.2.0-XP-x86.exe
-ead8a941a89db7eb2ab6dd40e10cb6aca47dcefc7cbecbe31ee505473ea5c6b6  NoWare-v1.2.0-Setup.exe
-3c506c8e8a7f5980285ee396bd345f5bd6d2c0aed4b5a02ef1346f38deb17eb5  NoWare-v1.2.0-x64-Portable.zip
-e42b8f54e97969162dec83f1b21290a021c924e437074ddbf1153a8373e3e38a  NoWare-v1.2.0-x64.exe
-be92c88fa838a6eaae5afa1d776d617805c68179c3c9bcc15041fd89b2679d6d  NoWare-v1.2.0-x86-Portable.zip
-e034e7561a9f7cfa80c1aebc6afdc117cd7d20fbe8dbc364121b27a114c1124f  NoWare-v1.2.0-x86.exe
-8150cc8fe539bb63dbac31b6e6244f28e8060d301ec87bec2f1b2e023ecf7021  NoWare-v1.2.0-XP-SP3-Portable.zip
-a7ad114bff5521a8422807adb73d29fc6fa15c803e1a0b3694fd49e434c51bbc  NoWare-v1.2.0-XP-x86.exe

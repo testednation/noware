@@ -48,8 +48,8 @@ public:
 
 class Piix4PmDevice final : public IPciDevice, public IIoDevice {
 public:
-    explicit Piix4PmDevice(std::function<void()> on_shutdown)
-        : on_shutdown_(std::move(on_shutdown))
+    Piix4PmDevice(std::function<void()> on_shutdown, IIrqSink* irq = nullptr)
+        : on_shutdown_(std::move(on_shutdown)), irq_(irq)
     {
         InitStandardConfig(0x1AF4, 0x1100);
         uint32_t pmbase = 0x0601u; // I/O base 0x0600
@@ -63,6 +63,11 @@ public:
     uint16_t DeviceId() const override { return 0x7113; }
     uint8_t  ClassCode() const override { return 0x06; }
     uint8_t  SubClass() const override { return 0x80; }
+
+    void PressPowerButton() {
+        pm1_sts_ |= (1u << 8); // PWRBTN_STS
+        if (irq_) irq_->SetIrqLine(9, true); // ACPI SCI IRQ 9
+    }
 
     uint64_t Read(uint64_t offset, uint32_t) override {
         if (offset == 0x00) return pm1_sts_;
@@ -91,6 +96,7 @@ public:
 
 private:
     std::function<void()> on_shutdown_;
+    IIrqSink* irq_ = nullptr;
     LARGE_INTEGER qpf_{}, qpc0_{};
     uint16_t pm1_sts_ = 0, pm1_en_ = 0, pm1_cnt_ = 0;
 };
@@ -614,7 +620,9 @@ private:
 // =========================================================================
 class LocalApicMmio final : public IIoDevice {
 public:
-    explicit LocalApicMmio(IIrqSink* irq) : irq_(irq) {
+    LocalApicMmio(IIrqSink* irq, std::function<void(uint32_t, uint8_t)> on_sipi = {})
+        : irq_(irq), on_sipi_(std::move(on_sipi))
+    {
         QueryPerformanceFrequency(&qpf_);
         QueryPerformanceCounter(&timer_start_);
     }
@@ -681,9 +689,21 @@ public:
             case 0x0F0: svr_ = v; break;
             case 0x300: {
                 icr_lo_ = v & ~(1u << 12); // Clear delivery status immediately
+                uint32_t deliv_mode = (v >> 8) & 7u;
+                uint32_t shorthand  = (v >> 18) & 3u;
                 // Self-IPI (shorthand == 1)
-                if (((v >> 18) & 3u) == 1u && irq_ && (v & 0xFFu) >= 0x10) {
+                if (shorthand == 1u && irq_ && (v & 0xFFu) >= 0x10) {
                     irq_->TriggerMsi(0, v & 0xFFu);
+                }
+                // SMP SIPI (Start-Up IPI, delivery_mode == 6) -> wake target AP vCPU(s)!
+                if (deliv_mode == 6u && on_sipi_) {
+                    uint8_t vec = (uint8_t)(v & 0xFFu);
+                    if (shorthand == 3u) { // All excluding self
+                        on_sipi_(0xFFFFFFFFu, vec);
+                    } else {
+                        uint32_t dest_id = (icr_hi_ >> 24) & 0xFFu;
+                        if (dest_id > 0) on_sipi_(dest_id, vec);
+                    }
                 }
                 break;
             }
@@ -696,6 +716,7 @@ public:
     }
 private:
     IIrqSink* irq_ = nullptr;
+    std::function<void(uint32_t, uint8_t)> on_sipi_;
     LARGE_INTEGER qpf_{}, timer_start_{};
     uint32_t tpr_ = 0, svr_ = 0x1FF, icr_lo_ = 0, icr_hi_ = 0;
     uint32_t lvt_timer_ = 0x10000, timer_init_ = 0, timer_div_ = 0;
@@ -781,9 +802,11 @@ private:
 // Factory helpers exported to vm_machine.cpp
 std::shared_ptr<IPciDevice> CreateI440fxHostBridge() { return std::make_shared<I440fxHostBridge>(); }
 std::shared_ptr<IPciDevice> CreatePiix3IsaBridge()   { return std::make_shared<Piix3IsaBridge>(); }
-std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdown, IIoDevice** out_io) {
-    auto p = std::make_shared<Piix4PmDevice>(std::move(on_shutdown));
+std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdown, IIoDevice** out_io,
+                                                std::function<void()>* out_power_btn, IIrqSink* irq) {
+    auto p = std::make_shared<Piix4PmDevice>(std::move(on_shutdown), irq);
     if (out_io) *out_io = p.get();
+    if (out_power_btn) *out_power_btn = [p]() { p->PressPowerButton(); };
     return p;
 }
 std::unique_ptr<IIoDevice> CreateQemuDebugConsole(std::function<void(char)> cb) {
@@ -792,8 +815,9 @@ std::unique_ptr<IIoDevice> CreateQemuDebugConsole(std::function<void(char)> cb) 
 std::unique_ptr<IIoDevice> CreateFwCfgDevice(GuestMemory& mem, uint64_t ram_size, uint16_t nb_cpus) {
     return std::make_unique<FwCfgDevice>(mem, ram_size, nb_cpus);
 }
-std::unique_ptr<IIoDevice> CreateLocalApicMmio(IIrqSink* irq, std::function<void()>* out_tick) {
-    auto p = std::make_unique<LocalApicMmio>(irq);
+std::unique_ptr<IIoDevice> CreateLocalApicMmio(IIrqSink* irq, std::function<void()>* out_tick,
+                                               std::function<void(uint32_t, uint8_t)> on_sipi) {
+    auto p = std::make_unique<LocalApicMmio>(irq, std::move(on_sipi));
     LocalApicMmio* raw = p.get();
     if (out_tick) *out_tick = [raw]() { raw->Tick(); };
     return p;

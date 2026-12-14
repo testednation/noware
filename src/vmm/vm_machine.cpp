@@ -92,11 +92,15 @@ bool VmMachine::Start(std::string* err) {
     dbgcon_ = CreateQemuDebugConsole([this](char c) {
         if (serial_cb_) serial_cb_(c);
     });
-    // Report active started vCPU count (1 BSP thread) so OVMF MpInitLib never stalls waiting for AP SIPIs
-    fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, 1);
-    lapic_  = CreateLocalApicMmio(irq_.get(), &lapic_tick_);
+    // Wire Local APIC timer ticks + SMP INIT-SIPI-SIPI AP vCPU startup
+    uint32_t ncpus_cfg = (cfg_.vcpus > 0 && cfg_.vcpus <= 16) ? cfg_.vcpus : 1;
+    fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, 1); // Keep OVMF PEI single-BSP fast; SMP APs wake dynamically via SIPI!
+    lapic_  = CreateLocalApicMmio(irq_.get(), &lapic_tick_, [this](uint32_t ap_id, uint8_t vec) {
+        StartApVcpu(ap_id, vec);
+    });
     ioapic_ = CreateIoApicMmio();
     hpet_   = CreateHpetMmio();
+    (void)ncpus_cfg;
 
     // Register legacy PC + UEFI platform I/O ports (preserving absolute port numbers for multi-range devices!)
     auto reg_alias = [&](uint64_t base, uint64_t size, IIoDevice* target) {
@@ -129,7 +133,7 @@ bool VmMachine::Start(std::string* err) {
     pci_->AttachDeviceFn(1, 0, CreatePiix3IsaBridge(), false);
     pci_->AttachDeviceFn(1, 1, CreatePiix3IdePci(), false);
     IIoDevice* pm_io = nullptr;
-    pci_->AttachDeviceFn(1, 3, CreatePiix4PmDevice([this]() { running_.store(false); }, &pm_io), false);
+    pci_->AttachDeviceFn(1, 3, CreatePiix4PmDevice([this]() { running_.store(false); }, &pm_io, &acpi_pwr_btn_, irq_.get()), false);
     if (pm_io) pio_.Register(0x0600, 0x40, pm_io);
 
     // Attach Bochs/QEMU UEFI GOP VGA at PCI 0:2.0 (so OVMF QemuVideoDxe lights up 1280x800/1024x768 GOP graphics!)
@@ -294,8 +298,41 @@ bool VmMachine::Start(std::string* err) {
 
     running_.store(true);
     paused_.store(false);
+    std::memset(ap_started_, 0, sizeof(ap_started_));
+    ap_started_[0] = true;
+    active_vcpus_.store(1);
     vcpu_threads_.emplace_back(&VmMachine::VcpuThreadMain, this, 0);
     return true;
+}
+
+void VmMachine::StartApVcpu(uint32_t ap_id, uint8_t sipi_vector) {
+    std::lock_guard<std::mutex> lk(smp_mtx_);
+    if (!running_.load()) return;
+    auto launch_one = [&](uint32_t id) {
+        if (id == 0 || id >= vcpus_.size() || id >= 16 || ap_started_[id]) return;
+        auto* ap = vcpus_[id].get();
+        if (!ap) return;
+        nw_sregs sr{};
+        ap->GetSregs(sr);
+        sr.cs.selector = (uint16_t)((uint32_t)sipi_vector << 8);
+        sr.cs.base = (uint64_t)sipi_vector << 12;
+        sr.cs.limit = 0xFFFF;
+        sr.cs.type = 0xB; sr.cs.s = 1; sr.cs.present = 1; sr.cs.unusable = 0;
+        sr.cr0 = 0x00000030ULL; sr.cr3 = 0; sr.cr4 = 0; sr.efer = 0;
+        sr.apic_base = 0xFEE00800ULL; // AP (non-BSP)
+        ap->SetSregs(sr);
+        nw_regs r{};
+        r.rip = 0; r.rflags = 0x2ULL;
+        ap->SetRegs(r);
+        ap_started_[id] = true;
+        active_vcpus_.fetch_add(1);
+        vcpu_threads_.emplace_back(&VmMachine::VcpuThreadMain, this, id);
+    };
+    if (ap_id == 0xFFFFFFFFu) {
+        for (uint32_t i = 1; i < (uint32_t)vcpus_.size(); ++i) launch_one(i);
+    } else {
+        launch_one(ap_id);
+    }
 }
 
 void VmMachine::Stop() {
@@ -367,6 +404,134 @@ bool VmMachine::RestoreSnapshot(const std::wstring& path, std::string* err) {
 
 void VmMachine::SendKey(uint8_t scancode) {
     if (legacy_) legacy_->PushScancode(scancode);
+}
+
+void VmMachine::SendCtrlAltDel() {
+    if (!legacy_) return;
+    // Left Ctrl + Left Alt + Delete make & break
+    const uint8_t seq[] = { 0x1D, 0x38, 0x53, 0xD3, 0xB8, 0x9D };
+    for (uint8_t sc : seq) legacy_->PushScancode(sc);
+}
+
+void VmMachine::SendMouse(int dx, int dy, uint16_t abs_x, uint16_t abs_y, uint8_t buttons, int wheel) {
+    {
+        std::lock_guard<std::mutex> lk(bdoor_mtx_);
+        vmmouse_x_ = abs_x;
+        vmmouse_y_ = abs_y;
+        vmmouse_buttons_ = buttons;
+        vmmouse_wheel_ += wheel;
+        vmmouse_dirty_ = true;
+    }
+    if (legacy_) legacy_->PushMouseEvent(dx, dy, buttons, wheel);
+}
+
+void VmMachine::SendAcpiPowerButton() {
+    if (acpi_pwr_btn_) acpi_pwr_btn_();
+}
+
+bool VmMachine::SuspendToDisk(const std::wstring& path, uint64_t* out_bytes, std::string* err) {
+    if (!SaveSnapshot(path, out_bytes, err)) return false;
+    Stop();
+    return true;
+}
+
+bool VmMachine::Reset(std::string* err) {
+    Stop();
+    return Start(err);
+}
+
+void VmMachine::SetGuestClipboardText(const std::string& text) {
+    std::lock_guard<std::mutex> lk(bdoor_mtx_);
+    bdoor_clip_ = text;
+    bdoor_clip_pos_ = 0;
+}
+
+// Native VMware Workstation Backdoor Protocol (Port 0x5658 "VMXh")
+// Enables real VMware Tools detection, VMMouse absolute pointer, host time sync & clipboard!
+bool VmMachine::HandleVmwareBackdoor(nw_regs& regs) {
+    if ((regs.rax & 0xFFFFFFFFULL) != 0x564D5868ULL) return false; // "VMXh"
+    uint32_t cmd = (uint32_t)(regs.rcx & 0xFFFFu);
+    switch (cmd) {
+        case 0x0A: // BDOOR_CMD_GETVERSION
+            regs.rax = 6;              // VMware Workstation Pro version 6 protocol
+            regs.rbx = 0x564D5868ULL;  // "VMXh" signature
+            regs.rcx = 1;              // Product type: VMware Workstation
+            return true;
+        case 0x14: // BDOOR_CMD_GETMEMSIZE
+            regs.rax = cfg_.memory_mb;
+            return true;
+        case 0x2D: // BDOOR_CMD_GETHZ
+            regs.rax = 3000000000ULL;  // 3.0 GHz virtual TSC
+            regs.rbx = 0;
+            regs.rcx = 100000000ULL;   // 100 MHz APIC bus
+            return true;
+        case 0x17: { // BDOOR_CMD_GETTIME (UTC seconds + usec)
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            uint64_t t100ns = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+            uint64_t unix_us = (t100ns > 116444736000000000ULL) ? ((t100ns - 116444736000000000ULL) / 10ULL) : 0ULL;
+            regs.rax = unix_us / 1000000ULL;
+            regs.rbx = unix_us % 1000000ULL;
+            regs.rcx = 0;
+            regs.rdx = 0;
+            return true;
+        }
+        case 0x06: { // BDOOR_CMD_GETCLIPBOARD_LEN
+            std::lock_guard<std::mutex> lk(bdoor_mtx_);
+            bdoor_clip_pos_ = 0;
+            regs.rax = (uint32_t)bdoor_clip_.size();
+            return true;
+        }
+        case 0x07: { // BDOOR_CMD_GETCLIPBOARD_DATA (4 bytes per call)
+            std::lock_guard<std::mutex> lk(bdoor_mtx_);
+            uint32_t chunk = 0;
+            for (int i = 0; i < 4 && bdoor_clip_pos_ < bdoor_clip_.size(); ++i) {
+                chunk |= ((uint32_t)(uint8_t)bdoor_clip_[bdoor_clip_pos_++] << (i * 8));
+            }
+            regs.rax = chunk;
+            return true;
+        }
+        case 0x28: { // BDOOR_CMD_ABSPOINTER_STATUS
+            std::lock_guard<std::mutex> lk(bdoor_mtx_);
+            if (vmmouse_id_pending_) { regs.rax = 1; return true; }
+            regs.rax = (vmmouse_abs_enabled_ && vmmouse_dirty_) ? 4u : 0u;
+            return true;
+        }
+        case 0x27: { // BDOOR_CMD_ABSPOINTER_DATA
+            std::lock_guard<std::mutex> lk(bdoor_mtx_);
+            if (vmmouse_id_pending_) {
+                regs.rax = vmmouse_id_pending_;
+                vmmouse_id_pending_ = 0;
+                return true;
+            }
+            uint32_t st = 0;
+            if (vmmouse_buttons_ & 1) st |= 0x20u; // Left
+            if (vmmouse_buttons_ & 2) st |= 0x10u; // Right
+            if (vmmouse_buttons_ & 4) st |= 0x08u; // Middle
+            regs.rax = st;
+            regs.rbx = vmmouse_x_;
+            regs.rcx = vmmouse_y_;
+            regs.rdx = (uint32_t)(int32_t)vmmouse_wheel_;
+            vmmouse_wheel_ = 0;
+            vmmouse_dirty_ = false;
+            return true;
+        }
+        case 0x29: { // BDOOR_CMD_ABSPOINTER_COMMAND
+            std::lock_guard<std::mutex> lk(bdoor_mtx_);
+            uint32_t sub = (uint32_t)(regs.rbx & 0xFFFFFFFFULL);
+            if (sub == 0x45414552u) { // READ_ID
+                vmmouse_id_pending_ = 0x3442554Au; // VMMOUSE_VERSION_ID
+            } else if (sub == 0x53424152u) { // REQUEST_ABSOLUTE
+                vmmouse_abs_enabled_ = true;
+            } else if (sub == 0x4C455252u) { // REQUEST_RELATIVE
+                vmmouse_abs_enabled_ = false;
+            }
+            return true;
+        }
+        default:
+            regs.rax = 0xFFFFFFFFULL;
+            return true;
+    }
 }
 
 void VmMachine::SendSerialInput(const std::string& text) {
@@ -450,14 +615,18 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
                 } else if (run.u.io.direction == 1) { // OUT
                     pio_.Write(run.u.io.port, run.u.io.size, run.u.io.data);
                 } else { // IN
-                    uint64_t val = 0;
-                    pio_.Read(run.u.io.port, run.u.io.size, val);
                     nw_regs regs{};
                     vc->GetRegs(regs);
-                    if (run.u.io.size == 1) regs.rax = (regs.rax & ~0xFFULL) | (val & 0xFFULL);
-                    else if (run.u.io.size == 2) regs.rax = (regs.rax & ~0xFFFFULL) | (val & 0xFFFFULL);
-                    else regs.rax = val & 0xFFFFFFFFULL;
-                    vc->SetRegs(regs);
+                    if ((run.u.io.port == 0x5658 || run.u.io.port == 0x5659) && HandleVmwareBackdoor(regs)) {
+                        vc->SetRegs(regs);
+                    } else {
+                        uint64_t val = 0;
+                        pio_.Read(run.u.io.port, run.u.io.size, val);
+                        if (run.u.io.size == 1) regs.rax = (regs.rax & ~0xFFULL) | (val & 0xFFULL);
+                        else if (run.u.io.size == 2) regs.rax = (regs.rax & ~0xFFFFULL) | (val & 0xFFFFULL);
+                        else regs.rax = val & 0xFFFFFFFFULL;
+                        vc->SetRegs(regs);
+                    }
                 }
                 break;
             }

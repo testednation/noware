@@ -13,3 +13,7 @@ firmware/
 *.nwdiff
 *.nwsnap
 *.log
+
+vars/
+vnet_config.cfg
+snapshots/

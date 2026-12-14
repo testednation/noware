@@ -1,4 +1,5 @@
 #include "noware/vmm.h"
+#include <algorithm>
 #include <ctime>
 
 namespace noware::vmm {
@@ -134,6 +135,21 @@ void PitCmosPs2::PushScancode(uint8_t sc) {
     if (irq_) irq_->SetIrqLine(1, true);
 }
 
+void PitCmosPs2::PushMouseEvent(int dx, int dy, uint8_t buttons, int /*wheel*/) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (!mouse_reporting_) return;
+    if (mouse_fifo_.size() > 60) return;
+    int cdx = std::clamp(dx, -127, 127);
+    int cdy = std::clamp(-dy, -127, 127); // PS/2 Y-axis is inverted relative to Win32 screen Y
+    uint8_t hdr = 0x08u | (buttons & 0x07u);
+    if (cdx < 0) hdr |= 0x10u;
+    if (cdy < 0) hdr |= 0x20u;
+    mouse_fifo_.push_back(hdr);
+    mouse_fifo_.push_back((uint8_t)(cdx & 0xFF));
+    mouse_fifo_.push_back((uint8_t)(cdy & 0xFF));
+    if (irq_) irq_->SetIrqLine(12, true);
+}
+
 static uint8_t ToBcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
@@ -148,6 +164,11 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
             kbd_fifo_.erase(kbd_fifo_.begin());
             return sc;
         }
+        if (!mouse_fifo_.empty()) {
+            uint8_t mb = mouse_fifo_.front();
+            mouse_fifo_.erase(mouse_fifo_.begin());
+            return mb;
+        }
         return 0;
     }
     if (offset == 0x61) {
@@ -155,7 +176,9 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
         return port61_;
     }
     if (offset == 0x64) {
-        return kbd_fifo_.empty() ? 0x10 : 0x11;
+        if (!kbd_fifo_.empty()) return 0x11;   // OBF=1, keyboard data
+        if (!mouse_fifo_.empty()) return 0x31; // OBF=1 | AUXB=1 (0x20), PS/2 mouse data!
+        return 0x10;
     }
     if (offset == 0x92) {
         return a20_;
@@ -206,16 +229,29 @@ void PitCmosPs2::Write(uint64_t offset, uint32_t, uint64_t value) {
     else if (offset == 0x61) port61_ = v;
     else if (offset == 0x92) a20_ = v | 0x02;
     else if (offset == 0x64) {
-        // Intel 8042 PS/2 Controller Commands (vital for OVMF Ps2KeyboardDxe & Windows i8042prt!)
+        // Intel 8042 PS/2 Keyboard + Auxiliary Mouse Controller Commands
         ps2_cmd_ = 0;
         if (v == 0xAA) { kbd_fifo_.push_back(0x55); }          // Controller Self-Test OK
         else if (v == 0xAB) { kbd_fifo_.push_back(0x00); }     // Keyboard Interface Test OK
+        else if (v == 0xA9) { kbd_fifo_.push_back(0x00); }     // Aux Mouse Interface Test OK
+        else if (v == 0xA8) { mouse_reporting_ = true; }       // Enable Aux Mouse
+        else if (v == 0xA7) { mouse_reporting_ = false; }      // Disable Aux Mouse
         else if (v == 0x20) { kbd_fifo_.push_back(ps2_cfg_); } // Read Controller Config Byte
-        else if (v == 0x60 || v == 0xD1) { ps2_cmd_ = v; }     // Next write to 0x60 is param
+        else if (v == 0x60 || v == 0xD1 || v == 0xD4) { ps2_cmd_ = v; } // Next 0x60 byte is param / aux mouse
         else if (v == 0xD0) { kbd_fifo_.push_back(0x03); }     // Read Output Port (A20 enabled)
     } else if (offset == 0x60) {
         if (ps2_cmd_ == 0x60) { ps2_cfg_ = v; ps2_cmd_ = 0; }
         else if (ps2_cmd_ == 0xD1) { ps2_cmd_ = 0; }
+        else if (ps2_cmd_ == 0xD4) {
+            // Aux PS/2 Mouse Command (response queued into mouse_fifo_ with IRQ 12!)
+            ps2_cmd_ = 0;
+            if (v == 0xFF) { mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(0xAA); mouse_fifo_.push_back(0x00); }
+            else if (v == 0xF2) { mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(0x00); }
+            else if (v == 0xF4) { mouse_reporting_ = true; mouse_fifo_.push_back(0xFA); }
+            else if (v == 0xF5) { mouse_reporting_ = false; mouse_fifo_.push_back(0xFA); }
+            else { mouse_fifo_.push_back(0xFA); }
+            if (irq_) irq_->SetIrqLine(12, true);
+        }
         else if (v == 0xFF) { kbd_fifo_.push_back(0xFA); kbd_fifo_.push_back(0xAA); } // Reset + BAT OK
         else if (v == 0xF2) { kbd_fifo_.push_back(0xFA); kbd_fifo_.push_back(0xAB); kbd_fifo_.push_back(0x83); } // Identify MF2 kbd
         else if (v == 0xEE) { kbd_fifo_.push_back(0xEE); }     // Echo

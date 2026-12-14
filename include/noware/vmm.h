@@ -83,6 +83,7 @@ public:
     uint64_t Read(uint64_t offset, uint32_t size) override;
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
     void PushScancode(uint8_t sc);
+    void PushMouseEvent(int dx, int dy, uint8_t buttons, int wheel = 0);
 
 private:
     IIrqSink* irq_ = nullptr;
@@ -95,7 +96,9 @@ private:
     uint8_t a20_ = 0x02;
     uint8_t ps2_cmd_ = 0;
     uint8_t ps2_cfg_ = 0x45;
+    bool mouse_reporting_ = true;
     std::vector<uint8_t> kbd_fifo_;
+    std::vector<uint8_t> mouse_fifo_;
     uint32_t pit_counter_ = 0xFFFF;
 };
 
@@ -278,10 +281,13 @@ private:
 // UEFI / Platform Factory Helpers (implemented in uefi_platform.cpp & storage_ide.cpp)
 std::shared_ptr<IPciDevice> CreateI440fxHostBridge();
 std::shared_ptr<IPciDevice> CreatePiix3IsaBridge();
-std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdown, IIoDevice** out_io);
+std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdown, IIoDevice** out_io,
+                                                std::function<void()>* out_power_btn = nullptr,
+                                                IIrqSink* irq = nullptr);
 std::unique_ptr<IIoDevice>  CreateQemuDebugConsole(std::function<void(char)> cb);
 std::unique_ptr<IIoDevice>  CreateFwCfgDevice(GuestMemory& mem, uint64_t ram_size, uint16_t nb_cpus);
-std::unique_ptr<IIoDevice>  CreateLocalApicMmio(IIrqSink* irq = nullptr, std::function<void()>* out_tick = nullptr);
+std::unique_ptr<IIoDevice>  CreateLocalApicMmio(IIrqSink* irq = nullptr, std::function<void()>* out_tick = nullptr,
+                                                std::function<void(uint32_t, uint8_t)> on_sipi = {});
 std::unique_ptr<IIoDevice>  CreateIoApicMmio();
 std::unique_ptr<IIoDevice>  CreateHpetMmio();
 std::shared_ptr<IPciDevice> CreateBochsVgaDevice(uint8_t* vram, uint32_t vram_size, gpu::FramebufferHub& fb,
@@ -353,10 +359,18 @@ public:
 
     bool SaveSnapshot(const std::wstring& path, uint64_t* out_bytes = nullptr, std::string* err = nullptr);
     bool RestoreSnapshot(const std::wstring& path, std::string* err = nullptr);
+    bool SuspendToDisk(const std::wstring& path, uint64_t* out_bytes = nullptr, std::string* err = nullptr);
+    bool Reset(std::string* err = nullptr);
+    void SendAcpiPowerButton();
 
     void SendKey(uint8_t scancode);
+    void SendCtrlAltDel();
+    void SendMouse(int dx, int dy, uint16_t abs_x, uint16_t abs_y, uint8_t buttons, int wheel = 0);
     void SendSerialInput(const std::string& text);
     void SetSerialOutputCallback(Uart16550::TxCallback cb);
+    void SetGuestClipboardText(const std::string& text);
+    bool HandleVmwareBackdoor(nw_regs& regs);
+    uint32_t ActiveVcpuCount() const { return active_vcpus_.load(); }
 
     gpu::FramebufferHub& Display() { return fb_; }
     VmTelemetry GetTelemetry() const;
@@ -364,6 +378,7 @@ public:
 
 private:
     void VcpuThreadMain(uint32_t idx);
+    void StartApVcpu(uint32_t ap_id, uint8_t sipi_vector);
 
     VmConfig cfg_;
     std::unique_ptr<accel::IVmAccel> accel_;
@@ -386,6 +401,22 @@ private:
     std::vector<std::unique_ptr<IIoDevice>> port_aliases_;
     std::function<void()> bochs_vga_flush_;
     std::function<void()> lapic_tick_;
+    std::function<void()> acpi_pwr_btn_;
+    std::mutex smp_mtx_;
+    std::atomic<uint32_t> active_vcpus_{0};
+    bool ap_started_[16]{};
+
+    // VMware Tools 0x5658 Backdoor + VMMouse absolute pointer state
+    std::mutex bdoor_mtx_;
+    uint16_t vmmouse_x_ = 32768;
+    uint16_t vmmouse_y_ = 32768;
+    uint8_t  vmmouse_buttons_ = 0;
+    int      vmmouse_wheel_ = 0;
+    bool     vmmouse_dirty_ = false;
+    bool     vmmouse_abs_enabled_ = false;
+    uint32_t vmmouse_id_pending_ = 0;
+    std::string bdoor_clip_;
+    size_t   bdoor_clip_pos_ = 0;
     void* rom_alloc_ = nullptr;
     uint64_t rom_size_ = 0;
     void* vram_alloc_ = nullptr;

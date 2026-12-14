@@ -94,7 +94,9 @@ bool ImportVmxFile(const std::wstring& vmx_path, VmConfig& out_cfg, std::string*
             std::transform(lval.begin(), lval.end(), lval.begin(), [](unsigned char c) { return (char)std::tolower(c); });
             if (lval.ends_with(".iso")) {
                 out_cfg.iso_path = full;
-            } else if (lval.ends_with(".vmdk") || lval.ends_with(".vhd") || lval.ends_with(".vhdx") || lval.ends_with(".qcow2")) {
+            } else if (lval.ends_with(".vmdk") || lval.ends_with(".vhd") || lval.ends_with(".vhdx") ||
+                       lval.ends_with(".qcow2") || lval.ends_with(".vdi") || lval.ends_with(".raw") ||
+                       lval.ends_with(".img") || lval.ends_with(".dmg")) {
                 DiskAttachment da{};
                 da.path = full;
                 da.bus = (lkey.rfind("ide", 0) == 0) ? "ide" : "virtio-scsi";

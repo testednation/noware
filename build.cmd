@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v1.3.2 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.0.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v1.3.2 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.0.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -55,7 +55,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\ova_clone.cpp src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\firmware.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
@@ -66,10 +66,11 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
 lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj build\obj\net\*.obj || exit /b 1
 
 echo.
-echo === [4/5] Building nowared.exe, noware-cli.exe, and Native D3D11/D2D NoWare.exe ===
-set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib user32.lib"
+echo === [4/5] Building nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vmrun.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
    user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib ^
    /Fe:build\NoWare.exe /Fo:build\obj\ui\ /link /SUBSYSTEM:WINDOWS || exit /b 1
@@ -82,6 +83,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_pillars.cpp %COMMON
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_file_transfer_docker.cpp %COMMON_LIBS% /Fe:build\test_file_transfer_docker.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_dmg.cpp build\noware_blk.lib /Fe:build\test_dmg.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_v13_apfs_packs.cpp %COMMON_LIBS% /Fe:build\test_v13_apfs_packs.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmware_parity.cpp %COMMON_LIBS% /Fe:build\test_vmware_parity.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v1.3.2 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.0.0 X64 TARGETS BUILT SUCCESSFULLY ===
