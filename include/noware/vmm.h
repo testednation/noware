@@ -402,6 +402,8 @@ private:
     std::function<void()> bochs_vga_flush_;
     std::function<void()> lapic_tick_;
     std::function<void()> acpi_pwr_btn_;
+    std::function<void(uint32_t, uint32_t)> vbox_set_mouse_;
+    std::function<void(uint32_t, uint32_t)> vbox_set_display_;
     std::mutex smp_mtx_;
     std::atomic<uint32_t> active_vcpus_{0};
     bool ap_started_[16]{};

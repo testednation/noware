@@ -19,6 +19,7 @@
 #include "noware/soft_x86.h"
 #include "noware/v13_features.h"
 #include "noware/vmware_parity.h"
+#include "noware/virtualbox_parity.h"
 
 #include <algorithm>
 #include <chrono>
@@ -164,6 +165,9 @@ enum BtnId {
     BTN_EXPAND_DISK,
     BTN_VNET_SELECT,
     BTN_VNET_SHAPER,
+    // v2.1.0 1:1 VirtualBox Parity actions
+    BTN_EXPORT_VBOX = 120,
+    BTN_CLIP_MODE_CYCLE,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -242,6 +246,10 @@ struct AppState {
     D2D1_RECT_F display_draw_rect{};
     int last_guest_mx = -1, last_guest_my = -1;
     uint8_t guest_mouse_btns = 0;
+
+    // v2.1.0 VirtualBox Parity state (Clipboard / DnD Mode)
+    noware::vbox::ShareMode clip_mode = noware::vbox::ShareMode::Bidirectional;
+    noware::vbox::ShareMode dnd_mode  = noware::vbox::ShareMode::Bidirectional;
 
     float mouse_x = 0.0f, mouse_y = 0.0f;
     int hover_btn = 0;
@@ -567,7 +575,7 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     gbtn(BTN_CTRL_ALT_DEL,  L"⌨ Ctrl+Alt+Del", 104.0f, L"Send Ctrl+Alt+Del", L"Sends hardware PS/2 Ctrl+Alt+Del scancodes directly into the guest OS login/security screen.");
     gbtn(BTN_FULLSCREEN,    g_app.is_fullscreen ? L"🗗 Windowed" : L"⛶ Fullscreen", 94.0f, L"Toggle Fullscreen (F11)", L"Enters or exits borderless fullscreen workstation mode.");
 
-    std::wstring mstatus = running ? L"🖱 VMMouse + PS/2 Live" : L"🖥 GUI Boot • UEFI GOP";
+    std::wstring mstatus = running ? L"🖱 VMMouse + VBoxGuest" : L"🖥 GUI Boot • UEFI GOP";
     DrawTextBox(mstatus, g_app.font_small.Get(), D2D1::RectF(bar.right - 156, bar.top + 6, bar.right - 8, bar.bottom - 4),
                 running ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
@@ -783,7 +791,7 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
                        L"Shrink & Compact Sparse Disk", L"Reclaims unused zero blocks from dynamic virtual disks.", BTN_COMPACT_DISK });
     bx += bw7 + 6;
     AddAndDrawButton({ D2D1::RectF(bx, by, bx + bw7, by + 30), L"↔ Expand",
-                       L"Expand Virtual Disk (+64 MB)", L"Grows RAW or Fixed VHD virtual disk capacity in-place with Connectix footer relocation & checksum update!", BTN_EXPAND_DISK, 0, false, false, true });
+                       L"Expand Disk (+64 MB)", L"Grows VirtualBox .vdi, Fixed .vhd, or RAW disk capacity in-place safely!", BTN_EXPAND_DISK, 0, false, false, true });
     bx += bw7 + 6;
     AddAndDrawButton({ D2D1::RectF(bx, by, bx + bw7, by + 30), L"Import .vmx",
                        L"VMware Importer", L"Imports a VMware Workstation .vmx VM.", BTN_IMPORT_VMX });
@@ -805,14 +813,14 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"Import .vbox",
                        L"VirtualBox Importer", L"Imports a VirtualBox .vbox VM.", BTN_IMPORT_VBOX });
     bx2 += bw7 + 6;
+    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"📤 Export .vbox",
+                       L"Export VirtualBox 7.x .vbox", L"Exports this VM to a round-trip VirtualBox 7.x XML (.vbox v1.19) file!", BTN_EXPORT_VBOX, 0, false, false, true });
+    bx2 += bw7 + 6;
     AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"📦 .ova I/O",
                        L"Import OVA/OVF Appliance", L"Extracts and imports VMware/VirtualBox .ova or .ovf appliances.", BTN_IMPORT_OVA });
     bx2 += bw7 + 6;
     AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"💿 Pack ISO",
                        L"Folder-to-ISO Builder", L"Packs any folder into a real ISO-9660 .iso disc image!", BTN_PACK_ISO });
-    bx2 += bw7 + 6;
-    AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"☁ Auto-ISO",
-                       L"Build cloud-init / Unattend ISO", L"Creates a ready-to-boot CIDATA cloud-init auto-install ISO!", BTN_MK_CLOUDINIT });
 
     float y = by2 + 40;
     // File & Folder Transfer + Drag-and-Drop Card
@@ -822,21 +830,25 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
                 g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 10, xfer.right - 14, xfer.top + 28),
                 D2D1::ColorF(0x79C0FF, 1.0f));
     float fx = xfer.left + 14, fy = xfer.top + 32;
-    float fbw = (xfer.right - xfer.left - 28.0f - 24.0f) / 5.0f;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📤 Send File...", L"Send File to Guest",
-                       L"Copies any host file into this VM's live VirtIO-FS shared folder (NoWareShare).", BTN_SEND_FILE, 0, true });
+    float fbw = (xfer.right - xfer.left - 28.0f - 30.0f) / 6.0f;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📤 Send File", L"Send File to Guest",
+                       L"Copies any host file into this VM's live VirtIO-FS / VBoxSharedFolders share.", BTN_SEND_FILE, 0, true });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📁 Send Folder", L"Send Entire Folder to Guest",
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📁 Folder", L"Send Entire Folder to Guest",
                        L"Recursively transfers a host folder (code, Docker project, media) into the guest share.", BTN_SEND_FOLDER, 0, false, false, true });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📂 Open Share", L"Open Shared Folder in Explorer",
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📂 Share", L"Open Shared Folder in Explorer",
                        L"Opens NoWareShare in Windows Explorer (live auto-watched!).", BTN_OPEN_SHARE });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📥 Export Host", L"Export Shared Files to Host",
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📥 Export", L"Export Shared Files to Host",
                        L"Copies guest-created files from NoWareShare to your Desktop or chosen host folder.", BTN_EXPORT_SHARE });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"⚡ Context Menu", L"Add 'Boot with NoWare' to Explorer",
-                       L"Adds 'Boot with NoWare' right-click menu to .iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox & .nwvm!", BTN_REG_CONTEXT_MENU });
+    std::wstring clip_lbl = L"📋 " + Utf8ToW(noware::vbox::ShareModeName(g_app.clip_mode));
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), clip_lbl, L"VirtualBox Clipboard & DnD Mode",
+                       L"Cycles Bidirectional, HostToGuest, GuestToHost, or Disabled shared clipboard & drag-and-drop.", BTN_CLIP_MODE_CYCLE, 0, false, false, true });
+    fx += fbw + 6;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"⚡ Menu", L"Add 'Boot with NoWare' to Explorer",
+                       L"Adds 'Boot with NoWare' right-click menu to all 15 supported VM/disk/ISO/DMG formats!", BTN_REG_CONTEXT_MENU });
 
     std::wstring slist = L"Shared with Guest (" + std::to_wstring(g_app.shared_items.size()) + L" items): ";
     if (g_app.shared_items.empty()) {
@@ -1010,7 +1022,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
     std::wstring tip_msg = L"💡 Performance Advisor: ";
     if (!g_app.ring0_ok) tip_msg += L"Ring-0 driver is stopped — click 'Start Ring-0 Driver' in the sidebar for bare-metal VT-x/EPT speed!";
     else if (cur->config.memory_mb < 512 && cur->config.firmware == noware::FirmwareMode::Uefi) tip_msg += L"Increase RAM to 512 MB+ for smoother 64-bit UEFI & OS installer boot.";
-    else tip_msg += L"Optimal! Ring-0 VT-x/EPT active, VirtIO-SCSI hotplug ready, vTPM 2.0 enabled, and CoW disk protection ON.";
+    else tip_msg += L"Optimal! Ring-0 VT-x/EPT active, VMware 0x5658 & VBoxGuest 80EE:CAFE PCI ready, vTPM 2.0 ON, and CoW safe.";
     DrawTextBox(tip_msg, g_app.font_body.Get(), D2D1::RectF(adv.left + 16, adv.top + 18, adv.right - 16, adv.bottom - 12), D2D1::ColorF(0x7EE787, 1.0f));
 }
 
@@ -1800,7 +1812,7 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_EXPAND_DISK) {
         std::wstring file;
-        if (PickFile(L"RAW / Fixed VHD Disks (*.vhd;*.raw;*.img)\0*.vhd;*.raw;*.img\0", file)) {
+        if (PickFile(L"VDI / Fixed VHD / RAW Disks (*.vdi;*.vhd;*.raw;*.img)\0*.vdi;*.vhd;*.raw;*.img\0", file)) {
             noware::features::DiskInspection ins{}; std::string err;
             if (noware::features::InspectDisk(file, ins, &err)) {
                 uint64_t new_mb = (ins.disk_info.virtual_size / (1024ULL * 1024ULL)) + 64ULL;
@@ -1811,6 +1823,21 @@ void HandleButtonClick(int id, int tag = 0) {
                 } else g_app.toast = L"Expand failed: " + Utf8ToW(err);
             } else g_app.toast = L"Expand inspect failed: " + Utf8ToW(err);
         }
+    } else if (id == BTN_EXPORT_VBOX) {
+        std::wstring outVbox;
+        if (PickSaveFile(L"Oracle VirtualBox Config (*.vbox)\0*.vbox\0", L"vbox", (cur->config.id + L".vbox").c_str(), outVbox)) {
+            std::string err;
+            if (noware::vbox::ExportVmToVbox(cur->config, outVbox, g_app.clip_mode, g_app.dnd_mode, &err))
+                g_app.toast = L"Exported VirtualBox 7.x config (.vbox v1.19) -> " + outVbox;
+            else g_app.toast = L"Export .vbox failed: " + Utf8ToW(err);
+        }
+    } else if (id == BTN_CLIP_MODE_CYCLE) {
+        int next = ((int)g_app.clip_mode + 1) % 4;
+        g_app.clip_mode = (noware::vbox::ShareMode)next;
+        g_app.dnd_mode  = g_app.clip_mode;
+        noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/ClipboardMode", noware::vbox::ShareModeName(g_app.clip_mode));
+        noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/DragAndDropMode", noware::vbox::ShareModeName(g_app.dnd_mode));
+        g_app.toast = L"Clipboard & Drag-and-Drop Mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.clip_mode));
     } else if (id == BTN_VNET_SELECT) {
         if (tag >= 0 && tag < (int)g_app.vnets.size()) {
             g_app.selected_vnet = tag;

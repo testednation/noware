@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "noware/vmm.h"
 #include "noware/ipc.h"
+#include "noware/virtualbox_parity.h"
 #include <chrono>
 #include <cstring>
 
@@ -269,6 +270,15 @@ bool VmMachine::Start(std::string* err) {
         extra_pci_devs_.push_back(xhci);
         next_pci_dev++;
     }
+    // VirtualBox Guest Additions PCI Device (0x80EE:0xCAFE + VMMDev Channel on I/O 0xD000)
+    {
+        IIoDevice* vbox_io = nullptr;
+        auto vbox_dev = vbox::CreateVBoxGuestPciDevice(mem_, *irq_, 11, &vbox_io, &vbox_set_mouse_, &vbox_set_display_);
+        pci_->AttachDevice(next_pci_dev, vbox_dev);
+        if (vbox_io) pio_.Register(0xD000, 0x20, vbox_io);
+        extra_pci_devs_.push_back(vbox_dev);
+        next_pci_dev++;
+    }
 
     // Create vCPUs
     uint32_t ncpus = (cfg_.vcpus > 0 && cfg_.vcpus <= 16) ? cfg_.vcpus : 1;
@@ -422,6 +432,7 @@ void VmMachine::SendMouse(int dx, int dy, uint16_t abs_x, uint16_t abs_y, uint8_
         vmmouse_wheel_ += wheel;
         vmmouse_dirty_ = true;
     }
+    if (vbox_set_mouse_) vbox_set_mouse_(abs_x, abs_y);
     if (legacy_) legacy_->PushMouseEvent(dx, dy, buttons, wheel);
 }
 

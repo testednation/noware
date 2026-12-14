@@ -154,6 +154,22 @@ bool ImportVboxFile(const std::wstring& vbox_path, VmConfig& out_cfg, std::strin
         int v = std::atoi(ExtractXmlAttr(cputag, "count").c_str());
         if (v >= 1 && v <= 16) out_cfg.vcpus = (uint32_t)v;
     }
+    std::string fwtag = tag_slice("<Firmware ", 0, pos);
+    if (!fwtag.empty()) {
+        std::string ft = ExtractXmlAttr(fwtag, "type");
+        if (_stricmp(ft.c_str(), "BIOS") == 0) out_cfg.firmware = FirmwareMode::BuiltInMonitor;
+        else out_cfg.firmware = FirmwareMode::Uefi;
+    }
+    std::string tpmtag = tag_slice("<TPM ", 0, pos);
+    if (!tpmtag.empty()) {
+        std::string tt = ExtractXmlAttr(tpmtag, "type");
+        out_cfg.enable_tpm2 = (_stricmp(tt.c_str(), "None") != 0 && !tt.empty());
+    }
+    std::string disptag = tag_slice("<Display ", 0, pos);
+    if (!disptag.empty()) {
+        std::string a3d = ExtractXmlAttr(disptag, "accelerate3D");
+        if (!a3d.empty()) out_cfg.enable_3d = (_stricmp(a3d.c_str(), "true") == 0);
+    }
     for (size_t p = 0; p != std::string::npos;) {
         std::string hd = tag_slice("<HardDisk ", p, p);
         if (hd.empty()) break;

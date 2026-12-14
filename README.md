@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.0.0</h1>
+<h1 align="center">NoWare Workstation v2.1.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.0.0-x64.exe`) | 32-bit x86 (`NoWare-v2.0.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.0.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.1.0-x64.exe`) | 32-bit x86 (`NoWare-v2.1.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.1.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,15 @@
 
 ---
 
-## What's New in `v2.0.0` — 1:1 VMware Workstation Pro Feature Parity
+## What's New in `v2.1.0` — 1:1 Oracle VirtualBox Feature Parity (Dual VMware + VirtualBox)
+
+- **Native VirtualBox Guest Additions PCI Device (`0x80EE:0xCAFE` + VMMDev Channel)**: Real VirtualBox `VMMDev` PCI peripheral on I/O `0xD000` handling `ReportGuestInfo`, `GetHostTime`, `GetMouseStatus`/`SetMouseStatus` seamless absolute pointer, `GetDisplayChangeRequest2` auto-resize hints, `GetSessionId`, and HGCM requests alongside VMware's `0x5658` `"VMXh"` backdoor.
+- **1:1 `VBoxManage`-Compatible CLI (`noware-vboxmanage.exe`)**: Full VirtualBox automation CLI for x64 & 32-bit x86 (`list vms|runningvms|hostinfo|hostonlyifs|natnetworks|usbhost`, `createvm`, `modifyvm`, `showvminfo`, `createmedium`, `modifymedium --resize|--compact`, `clonemedium`, `sharedfolder add|remove|list`, `guestproperty set|get|enumerate`, `snapshot list|take|restore|delete`, `export`, `import`, `startvm`).
+- **Round-Trip VirtualBox 7.x `.vbox` XML (v1.19) Exporter & Upgraded Importer**: Export VMs to `.vbox` XML with full `<Hardware>` (EFI/BIOS, TPM 2.0, VBoxSVGA/VMSVGA 3D, Clipboard/DnD mode), `<StorageControllers>`, `<SharedFolders>`, and `<GuestProperties>`, and import them cleanly back.
+- **Native Dynamic/Fixed `.vdi` Capacity Expander**: In-place Oracle VirtualBox `.vdi` growth (`VBoxManage modifymedium disk <file.vdi> --resize <MB>` & UI **`↔ Expand`**) with safe BAM relocation & data-block shifting.
+- **VirtualBox Shared Folders & Multi-Mode Clipboard/DnD**: Per-VM named Shared Folders (`autoMount`, `readOnly`), Guest Properties, and 1-click `Bidirectional / HostToGuest / GuestToHost / Disabled` Clipboard & Drag-and-Drop toggle in the UI.
+
+### Earlier Highlights (v2.0.0 — 1:1 VMware Workstation Pro Feature Parity)
 
 - **True Multi-vCPU SMP (`INIT-SIPI-SIPI`)**: Local APIC ICR (`0x300`/`0x310`) dispatches Startup IPIs to dynamically boot secondary AP vCPUs (`1–16` cores) at real-mode CS:IP (`vector << 8`), with live `Active/Total vCPUs` telemetry.
 - **Native PS/2 Mouse (8042 IRQ 12) + VMware Tools `0x5658` `"VMXh"` Backdoor & VMMouse**: Seamless host↔guest mouse movement, buttons, and wheel directly inside the Display viewport, plus native `0x5658`/`0x5659` VMware Tools protocol (`GETVERSION`, `GETMEMSIZE`, `GETHZ`, `GETTIME`, host→guest Clipboard sync, and `VMMouse` absolute coordinates).
@@ -87,12 +95,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.0.0` Releases
+### 1. Run Prebuilt `v2.1.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v2.0.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v2.0.0-x64-Portable.zip`** / **`NoWare-v2.0.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v2.0.0-x86-Portable.zip`** / **`NoWare-v2.0.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe`.
-- **`NoWare-v2.0.0-XP-SP3-Portable.zip`** / **`NoWare-v2.0.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.0.0-XP-x86.exe`.
+- **`NoWare-v2.1.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v2.1.0-x64-Portable.zip`** / **`NoWare-v2.1.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v2.1.0-x86-Portable.zip`** / **`NoWare-v2.1.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe`.
+- **`NoWare-v2.1.0-XP-SP3-Portable.zip`** / **`NoWare-v2.1.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.1.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

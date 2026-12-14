@@ -17,3 +17,7 @@ firmware/
 vars/
 vnet_config.cfg
 snapshots/
+
+vbox_sharedfolders/
+vbox_guestprops/
+vms/

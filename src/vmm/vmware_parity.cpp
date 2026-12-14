@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include "noware/vmware_parity.h"
+#include "noware/virtualbox_parity.h"
 #include "noware/block.h"
 
 #include <algorithm>
@@ -525,6 +526,20 @@ bool ExpandVirtualDisk(const std::wstring& disk_path, uint64_t new_size_mb, std:
     LARGE_INTEGER cur_sz{};
     GetFileSizeEx(h, &cur_sz);
     uint64_t new_bytes = new_size_mb * 1024ULL * 1024ULL;
+
+    // Check if Oracle VirtualBox .vdi (magic 0xBEDA107F at offset 0x40) -> delegate to native VDI expander!
+    if (cur_sz.QuadPart >= 512) {
+        uint8_t vdi_hdr[0x44]{};
+        DWORD vnr = 0;
+        if (ReadFile(h, vdi_hdr, sizeof(vdi_hdr), &vnr, nullptr) && vnr == sizeof(vdi_hdr)) {
+            uint32_t vmagic = 0;
+            std::memcpy(&vmagic, vdi_hdr + 0x40, 4);
+            if (vmagic == 0xBEDA107Fu) {
+                CloseHandle(h);
+                return vbox::ExpandVdiDisk(disk_path, new_size_mb, err);
+            }
+        }
+    }
 
     // Check if Fixed VHD ("conectix" footer in last 512 bytes)
     bool is_fixed_vhd = false;
