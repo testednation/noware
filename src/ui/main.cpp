@@ -40,11 +40,12 @@ void AddNatPortForward(const features::PortForwardRule& rule);
 namespace {
 
 enum class ViewTab {
-    Console = 0,
-    Snapshots = 1,
-    Disks = 2,
-    Hardware = 3,
-    WslDocker = 4,
+    Display = 0,       // Default: Graphical GUI Boot (UEFI GOP / Direct3D 11)
+    SerialConsole = 1, // Dedicated live UEFI / COM1 Serial Console tab
+    Snapshots = 2,
+    Disks = 3,
+    Hardware = 4,
+    WslDocker = 5,
 };
 
 struct ManagedVm {
@@ -95,11 +96,17 @@ enum BtnId {
     BTN_CMD_PALETTE,
     BTN_CLOSE_PALETTE,
     // View tabs
-    BTN_TAB_CONSOLE = 20,
+    BTN_TAB_DISPLAY = 20,
+    BTN_TAB_CONSOLE,
     BTN_TAB_SNAPSHOTS,
     BTN_TAB_DISKS,
     BTN_TAB_HARDWARE,
     BTN_TAB_WSL,
+    // Serial Console tab quick actions & RAM input
+    BTN_CONSOLE_CLEAR = 30,
+    BTN_CONSOLE_ENTER,
+    BTN_CONSOLE_CTRLC,
+    BTN_RAM_CUSTOM,
     // Feature actions
     BTN_TAKE_SNAPSHOT = 40,
     BTN_RESTORE_SNAPSHOT,
@@ -175,10 +182,20 @@ struct AppState {
 
     std::vector<std::unique_ptr<ManagedVm>> vms;
     int selected_vm = 0;
-    ViewTab active_tab = ViewTab::Console;
-    bool show_serial_overlay = true;
+    ViewTab active_tab = ViewTab::Display;
+    bool show_serial_overlay = false; // GUI Boot is clean by default; use the '>_ Console' tab anytime!
     bool show_guide = false;
     bool show_palette = false;
+
+    // Interactive Memory (RAM) Slider & Custom MB Input
+    static constexpr uint64_t kMinRamMb = 128;
+    static constexpr uint64_t kMaxRamMb = 2816; // Below 3 GB PCI MMIO hole (0xB0000000)
+    D2D1_RECT_F ram_slider_rect{};
+    D2D1_RECT_F ram_input_rect{};
+    bool dragging_ram_slider = false;
+    bool hover_ram_slider = false;
+    bool editing_ram = false;
+    std::wstring ram_input_text;
 
     // Disk Inspector, Shared Files, Docker Compose, Tray & Live Watcher
     bool has_inspection = false;
@@ -503,9 +520,9 @@ void DrawTooltip(float W, float H) {
 }
 
 // =========================================================================
-// Center Workspace Views (All 5 Pillars!)
+// Center Workspace Views (Display GUI Boot + Dedicated Serial Console + Pillars!)
 // =========================================================================
-void RenderConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
+void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     D2D1_RECT_F inner = D2D1::RectF(vp.left + 8, vp.top + 8, vp.right - 8, vp.bottom - 8);
     auto fit_rect = [&](ID2D1Bitmap1* bmp) -> D2D1_RECT_F {
         D2D1_SIZE_F sz = bmp->GetSize();
@@ -532,35 +549,88 @@ void RenderConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
         }
     }
 
+    if (drew && g_app.cpu_bmp_w > 0 && g_app.cpu_bmp_h > 0) {
+        // Subtle floating live resolution badge in top-right corner of Display
+        wchar_t rbadge[64]{};
+        swprintf_s(rbadge, L"GUI Boot • %ux%u GOP", g_app.cpu_bmp_w, g_app.cpu_bmp_h);
+        D2D1_RECT_F br = D2D1::RectF(inner.right - 168, inner.top + 6, inner.right - 6, inner.top + 28);
+        DrawPanel(br, 6.0f, D2D1::ColorF(0x0D131E, 0.78f), D2D1::ColorF(0x388BFD, 0.65f));
+        DrawTextBox(rbadge, g_app.font_small.Get(), D2D1::RectF(br.left + 6, br.top + 3, br.right - 6, br.bottom - 2),
+                    D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
     if (!drew) {
         float hx = (inner.left + inner.right) * 0.5f;
-        float hy = (inner.top + inner.bottom) * 0.5f - (g_app.show_serial_overlay ? 80.0f : 10.0f);
-        D2D1_RECT_F hero = D2D1::RectF(hx - 280, hy - 110, hx + 280, hy + 110);
+        float hy = (inner.top + inner.bottom) * 0.5f - (g_app.show_serial_overlay ? 65.0f : 6.0f);
+        D2D1_RECT_F hero = D2D1::RectF(hx - 290, hy - 114, hx + 290, hy + 114);
         DrawPanel(hero, 14.0f, D2D1::ColorF(0x111724, 0.94f), D2D1::ColorF(0x28354D, 1.0f));
-        DrawTextBox(running ? L"Booting 64-Bit UEFI Firmware..." : (cur ? cur->name : L"NoWare Workstation"),
+        DrawTextBox(running ? L"Starting Graphical GUI Boot (UEFI GOP)..." : (cur ? cur->name : L"NoWare Workstation"),
                     g_app.font_brand.Get(), D2D1::RectF(hero.left + 20, hero.top + 20, hero.right - 20, hero.top + 52),
                     D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
         std::wstring sub = running
-            ? L"Running on bare-metal Intel VT-x/EPT + UEFI GOP / Direct3D 11.\nWatch live firmware progress in the console below."
-            : L"Full KVM-Class Hypervisor with UEFI, vTPM 2.0, 3D GPU & Snapshots.\n\n• Click 'Power On' to boot immediately   • Click 'Mount ISO...' for OS auto-detect\n• Press Ctrl+K for Command Palette   • Click 'Hardware Map' for beginner diagram";
-        DrawTextBox(sub, g_app.font_body.Get(), D2D1::RectF(hero.left + 24, hero.top + 60, hero.right - 24, hero.bottom - 16),
+            ? L"Booting 64-bit UEFI GOP graphics on bare-metal Intel VT-x/EPT.\nYour graphical OS display will appear here automatically.\n(Switch to the '>_ Console' tab anytime to watch live UEFI/COM1 logs.)"
+            : L"GUI Boot (64-bit UEFI GOP + Direct3D 11) is enabled by default.\n\n• Click '▶ Power On' to launch Graphical Boot   • Click 'Mount ISO' for OS auto-detect\n• Drag the RAM slider (or type custom MB) on the right   • Open '>_ Console' for serial logs";
+        DrawTextBox(sub, g_app.font_body.Get(), D2D1::RectF(hero.left + 22, hero.top + 60, hero.right - 22, hero.bottom - 14),
                     D2D1::ColorF(0x8B949E, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (cur && g_app.show_serial_overlay) {
-        float con_h = drew ? 116.0f : 186.0f;
+        float con_h = drew ? 112.0f : 170.0f;
         D2D1_RECT_F con = D2D1::RectF(inner.left + 10, inner.bottom - con_h, inner.right - 10, inner.bottom - 10);
         DrawPanel(con, 9.0f, D2D1::ColorF(0x090D15, drew ? 0.72f : 0.88f), D2D1::ColorF(0x2B374B, 1.0f));
-        DrawTextBox(L"LIVE UEFI / COM1 SERIAL CONSOLE (0x3F8 & 0x402)  •  Click 'Log: ON' in toolbar to hide", g_app.font_small.Get(),
+        DrawTextBox(L"MINI SERIAL OVERLAY (0x3F8 & 0x402)  •  Use the '>_ Console' tab for full view", g_app.font_small.Get(),
                     D2D1::RectF(con.left + 12, con.top + 6, con.right - 12, con.top + 22), D2D1::ColorF(0x3FB950, 1.0f));
         std::string slog;
         { std::lock_guard<std::mutex> lk(cur->serial_mtx); slog = cur->serial_log; }
         if (slog.empty()) slog = "(Waiting for guest firmware / serial output — press Power On to boot)";
-        size_t max_chars = drew ? 450 : 950;
+        size_t max_chars = drew ? 420 : 850;
         if (slog.size() > max_chars) slog = slog.substr(slog.size() - max_chars);
         DrawTextBox(Utf8ToW(slog), g_app.font_mono.Get(),
                     D2D1::RectF(con.left + 12, con.top + 24, con.right - 12, con.bottom - 8), D2D1::ColorF(0xD2E4F8, 1.0f));
     }
+}
+
+void RenderSerialConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
+    DrawTextBox(L"Live Serial & UEFI Firmware Console (COM1 0x3F8 + DebugCon 0x402)", g_app.font_heading.Get(),
+                D2D1::RectF(vp.left + 18, vp.top + 14, vp.right - 18, vp.top + 40), D2D1::ColorF(0xF0F6FC, 1.0f));
+
+    float bx = vp.left + 18.0f, by = vp.top + 46.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 98, by + 30), L"📋 Paste",
+                       L"Paste Clipboard to COM1", L"Streams host clipboard text directly into guest COM1 serial.", BTN_PASTE_CLIP, 0, true });
+    bx += 104.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 92, by + 30), L"↵ Enter",
+                       L"Send Enter Key", L"Sends CR/LF and PS/2 Enter to the running guest console.", BTN_CONSOLE_ENTER });
+    bx += 98.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 84, by + 30), L"Ctrl+C",
+                       L"Send Ctrl+C Interrupt", L"Sends ASCII ETX (0x03) over COM1 to interrupt guest commands.", BTN_CONSOLE_CTRLC });
+    bx += 90.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 128, by + 30), g_app.serial_tcp.IsRunning() ? L"🔌 TCP :4444 ON" : L"🔌 COM1 TCP",
+                       L"COM1-over-TCP Bridge (:4444)", L"Expose live COM1 serial over 127.0.0.1:4444 for PuTTY or telnet.", BTN_SERIAL_TCP, 0, false, false, g_app.serial_tcp.IsRunning() });
+    bx += 134.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 86, by + 30), L"🗑 Clear",
+                       L"Clear Console Output", L"Clears the displayed serial console buffer.", BTN_CONSOLE_CLEAR });
+    bx += 92.0f;
+    AddAndDrawButton({ D2D1::RectF(bx, by, bx + 122, by + 30), g_app.show_serial_overlay ? L"Overlay: ON" : L"Overlay: OFF",
+                       L"Display Mini Overlay", L"Optionally show or hide a mini serial log bar at the bottom of the Display tab.", BTN_TOGGLE_CONSOLE });
+
+    D2D1_RECT_F term = D2D1::RectF(vp.left + 16, by + 38, vp.right - 16, vp.bottom - 34);
+    DrawPanel(term, 10.0f, D2D1::ColorF(0x060A10, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
+
+    std::string slog;
+    if (cur) { std::lock_guard<std::mutex> lk(cur->serial_mtx); slog = cur->serial_log; }
+    if (slog.empty()) {
+        slog = running
+            ? "(VM running — waiting for COM1 / OVMF debugcon output...)\n"
+            : "(VM is powered off — click 'Power On' to boot. Graphical output renders in the 'Display' tab while firmware/kernel serial logs stream here.)\n";
+    }
+    if (slog.size() > 3800) slog = slog.substr(slog.size() - 3800);
+    DrawTextBox(Utf8ToW(slog), g_app.font_mono.Get(),
+                D2D1::RectF(term.left + 12, term.top + 10, term.right - 12, term.bottom - 10),
+                D2D1::ColorF(0xD2E4F8, 1.0f));
+
+    DrawTextBox(L"Tip: Type directly on your keyboard while on this tab to send input to guest COM1 / PS/2. Switch back to '🖥 Display' anytime for full GUI graphics.",
+                g_app.font_small.Get(), D2D1::RectF(vp.left + 18, vp.bottom - 26, vp.right - 18, vp.bottom - 6),
+                D2D1::ColorF(0x8B949E, 1.0f));
 }
 
 void RenderSnapshotsView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
@@ -1016,7 +1086,7 @@ void RenderFrame() {
     DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
     DrawPanel(D2D1::RectF(20, 20, 48, 48), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
     DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, 21, 48, 48), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(L"NoWare v1.3.1", g_app.font_brand.Get(), D2D1::RectF(56, 17, sidebar_w - 6, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
+    DrawTextBox(L"NoWare v1.3.2", g_app.font_brand.Get(), D2D1::RectF(56, 17, sidebar_w - 6, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
     DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"KVM • UEFI • APFS • VNC", g_app.font_small.Get(), D2D1::RectF(56, 39, sidebar_w - 6, 56), D2D1::ColorF(0x8B949E, 1.0f));
 
     float right_ctrl_x = W - 294.0f;
@@ -1036,18 +1106,14 @@ void RenderFrame() {
             L"Mount Bootable ISO (Smart Auto-Detect)", L"Pick any Windows or Linux .iso! NoWare reads its label and auto-applies UEFI, vTPM 2.0, GPU & RAM presets.");
     top_btn(BTN_ATTACH_DISK, L"Disk...", 64.0f,
             L"Attach Virtual Disk", L"Open VHD, VHDX, VMDK, QCOW2, VDI, DMG, or RAW natively with safe Copy-on-Write protection.");
-    top_btn(BTN_TOGGLE_FW, (!cur || cur->config.firmware == noware::FirmwareMode::Uefi) ? L"UEFI" : L"3D Lab", 62.0f,
-            L"Firmware Mode", L"UEFI (OVMF x64) boots real Windows/Linux OSes & ISOs. 3D Lab runs an instant Direct3D 11 VT-x sandbox.");
-    top_btn(BTN_TOGGLE_CONSOLE, g_app.show_serial_overlay ? L"Log: ON" : L"Log: OFF", 68.0f,
-            L"Toggle Live UEFI / Serial Log", L"Shows or hides live UEFI & COM1 serial output on the Console view.");
+    top_btn(BTN_TOGGLE_FW, (!cur || cur->config.firmware == noware::FirmwareMode::Uefi) ? L"🖥 GUI Boot" : L"🎮 3D Lab", 90.0f,
+            L"Boot Mode (GUI Boot Default)", L"GUI Boot (Default): Boots full 64-bit UEFI GOP graphics in the Display tab. Click to switch to Instant 3D Sandbox.", false, false, (!cur || cur->config.firmware == noware::FirmwareMode::Uefi));
     top_btn(BTN_SCREENSHOT, L"📷 F12", 62.0f,
             L"Capture Screenshot (F12)", L"Saves live VM framebuffer to BMP and copies it to Windows Clipboard!");
     top_btn(BTN_REC_AVI, g_app.avi_rec.IsRecording() ? L"⏹ AVI" : L"⏺ AVI", 62.0f,
             L"Native AVI Video Recorder", L"Records live VM display straight to a standard .avi video (zero FFmpeg needed)!", false, g_app.avi_rec.IsRecording());
     top_btn(BTN_VNC_WEB, g_app.remote_srv.IsRunning() ? L"🌐 ON" : L"🌐 VNC", 68.0f,
             L"Built-In VNC (:5900) + Web Console (:6080)", L"Stream & control this VM from any VNC client or web browser on your LAN!", g_app.remote_srv.IsRunning());
-    top_btn(BTN_PASTE_CLIP, L"📋 Paste", 66.0f,
-            L"Paste Host Clipboard to VM", L"Streams your Windows clipboard text directly into the running VM serial console!");
     top_btn(BTN_LINKED_CLONE, L"🧬 Clone", 68.0f,
             L"Instant Linked Clone", L"Clones this VM using zero-space .nwdiff Copy-on-Write overlays!");
 
@@ -1107,15 +1173,16 @@ void RenderFrame() {
     float center_l = sidebar_w + 10.0f, center_r = W - right_w - 10.0f;
     float ty = top_h + 10.0f;
     struct TabDef { ViewTab t; int id; const wchar_t* lbl; const wchar_t* tip; };
-    TabDef tabs[5] = {
-        { ViewTab::Console,   BTN_TAB_CONSOLE,   L"🖥  Console",       L"Live UEFI GOP & Direct3D 11 3D display + COM1 serial output." },
-        { ViewTab::Snapshots, BTN_TAB_SNAPSHOTS, L"📸  Snapshots",     L"Capture & restore live RAM + vCPU Time-Travel snapshots." },
-        { ViewTab::Disks,     BTN_TAB_DISKS,     L"💾  Disks & Import",L"Inspect MBR/GPT partitions, compact disks, or import VMware .vmx & VirtualBox .vbox." },
-        { ViewTab::Hardware,  BTN_TAB_HARDWARE,  L"🧩  Hardware Map",  L"Interactive beginner-friendly motherboard diagram, vTPM 2.0, NAT Port Forwarding & Performance Advisor." },
-        { ViewTab::WslDocker, BTN_TAB_WSL,       L"🐳  WSL & Docker",  L"Manage WSL Reloaded, nowared daemon, distro.vhd, and Docker Engine." },
+    TabDef tabs[6] = {
+        { ViewTab::Display,       BTN_TAB_DISPLAY,   L"🖥  Display",     L"Default GUI Boot view: full UEFI GOP & Direct3D 11 graphical display." },
+        { ViewTab::SerialConsole, BTN_TAB_CONSOLE,   L">_  Console",    L"Dedicated live UEFI firmware & COM1 serial terminal with interactive input." },
+        { ViewTab::Snapshots,     BTN_TAB_SNAPSHOTS, L"📸  Snapshots",  L"Capture & restore live RAM + vCPU Time-Travel snapshots." },
+        { ViewTab::Disks,         BTN_TAB_DISKS,     L"💾  Disks",      L"Inspect MBR/GPT/APFS/DMG partitions, compact disks, or import .vmx/.vbox/.ova." },
+        { ViewTab::Hardware,      BTN_TAB_HARDWARE,  L"🧩  Hardware",   L"Interactive motherboard diagram, vTPM 2.0, NAT Port Forwarding & Performance Advisor." },
+        { ViewTab::WslDocker,     BTN_TAB_WSL,       L"🐳  Docker",     L"Manage WSL Reloaded, nowared daemon, distro.vhd, and Docker Engine." },
     };
     float tx = center_l;
-    float tw = (center_r - center_l - 24.0f) / 5.0f;
+    float tw = (center_r - center_l - 30.0f) / 6.0f;
     for (const auto& td : tabs) {
         bool active = (g_app.active_tab == td.t);
         AddAndDrawButton({ D2D1::RectF(tx, ty, tx + tw, ty + tab_h - 4), td.lbl, td.lbl, td.tip, td.id, 0, false, false, active });
@@ -1126,29 +1193,86 @@ void RenderFrame() {
     D2D1_RECT_F vp = D2D1::RectF(center_l, ty + tab_h + 2, center_r, H - status_h - 10);
     DrawPanel(vp, 12.0f, D2D1::ColorF(0x080B12, 1.0f), D2D1::ColorF(0x253042, 1.0f));
     switch (g_app.active_tab) {
-        case ViewTab::Console:   RenderConsoleView(vp, cur, running); break;
-        case ViewTab::Snapshots: RenderSnapshotsView(vp, cur, running); break;
-        case ViewTab::Disks:     RenderDisksView(vp); break;
-        case ViewTab::Hardware:  RenderHardwareView(vp, cur); break;
-        case ViewTab::WslDocker: RenderWslView(vp); break;
+        case ViewTab::Display:       RenderDisplayView(vp, cur, running); break;
+        case ViewTab::SerialConsole: RenderSerialConsoleView(vp, cur, running); break;
+        case ViewTab::Snapshots:     RenderSnapshotsView(vp, cur, running); break;
+        case ViewTab::Disks:         RenderDisksView(vp); break;
+        case ViewTab::Hardware:      RenderHardwareView(vp, cur); break;
+        case ViewTab::WslDocker:     RenderWslView(vp); break;
     }
 
     // ---- Right Live Telemetry Inspector ----
     D2D1_RECT_F insp = D2D1::RectF(W - right_w, top_h + 10, W - 10, H - status_h - 10);
     DrawPanel(insp, 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
-    DrawTextBox(L"LIVE TELEMETRY & MEDIA", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 14, insp.right - 14, insp.top + 32), D2D1::ColorF(0x7D8590, 1.0f));
+    DrawTextBox(L"LIVE TELEMETRY & MEMORY", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 12, insp.right - 14, insp.top + 28), D2D1::ColorF(0x7D8590, 1.0f));
 
     if (cur) {
-        float py = insp.top + 38.0f;
-        wchar_t ram_lbl[64]{}, cpu_lbl[64]{};
-        swprintf_s(ram_lbl, L"RAM: %llu MB ▾", (unsigned long long)cur->config.memory_mb);
-        swprintf_s(cpu_lbl, L"CPUs: %u ▾", cur->config.vcpus);
-        AddAndDrawButton({ D2D1::RectF(insp.left + 14, py, insp.left + 142, py + 30), ram_lbl,
-                           L"Guest RAM", L"Click to cycle 256 MB / 512 MB / 1 GB / 2 GB.", BTN_RAM_CYCLE });
-        AddAndDrawButton({ D2D1::RectF(insp.left + 150, py, insp.right - 14, py + 30), cpu_lbl,
-                           L"Guest vCPUs", L"Click to cycle 1 / 2 / 4 virtual CPU cores.", BTN_VCPU_CYCLE });
+        // ---- Interactive Guest Memory (RAM) Slider + Custom MB Input Card ----
+        float py = insp.top + 34.0f;
+        D2D1_RECT_F rcard = D2D1::RectF(insp.left + 12, py, insp.right - 12, py + 84.0f);
+        DrawPanel(rcard, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x232D3F, 1.0f));
 
-        D2D1_RECT_F sbox = D2D1::RectF(insp.left + 14, py + 38, insp.right - 14, py + 190);
+        wchar_t ram_hdr[64]{};
+        swprintf_s(ram_hdr, L"RAM (%.2f GB)", (double)cur->config.memory_mb / 1024.0);
+        DrawTextBox(ram_hdr, g_app.font_bold.Get(), D2D1::RectF(rcard.left + 10, rcard.top + 8, rcard.right - 98, rcard.top + 28), D2D1::ColorF(0x79C0FF, 1.0f));
+
+        // Editable Custom MB Box (click to type custom MB value & press Enter!)
+        g_app.ram_input_rect = D2D1::RectF(rcard.right - 94, rcard.top + 6, rcard.right - 8, rcard.top + 28);
+        DrawPanel(g_app.ram_input_rect, 5.0f,
+                  g_app.editing_ram ? D2D1::ColorF(0x162235, 1.0f) : D2D1::ColorF(0x151C28, 1.0f),
+                  g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x313D52, 1.0f),
+                  g_app.editing_ram ? 1.4f : 1.0f);
+        std::wstring box_txt = g_app.editing_ram
+            ? (g_app.ram_input_text + (((g_app.frame_counter / 25) % 2 == 0) ? L"|" : L""))
+            : (std::to_wstring(cur->config.memory_mb) + L" MB");
+        DrawTextBox(box_txt, g_app.font_mono.Get(),
+                    D2D1::RectF(g_app.ram_input_rect.left + 4, g_app.ram_input_rect.top + 4, g_app.ram_input_rect.right - 4, g_app.ram_input_rect.bottom - 2),
+                    g_app.editing_ram ? D2D1::ColorF(0xF0F6FC, 1.0f) : D2D1::ColorF(0xE6EDF3, 1.0f),
+                    DWRITE_TEXT_ALIGNMENT_CENTER);
+        g_app.info_zones.push_back({ g_app.ram_input_rect, L"Custom Memory (MB)", L"Click to type any custom RAM size (128 – 2816 MB), then press Enter to apply!" });
+
+        // Draggable Slider Track + Glowing Thumb
+        float sl_l = rcard.left + 12.0f, sl_r = rcard.right - 12.0f, sl_cy = rcard.top + 48.0f;
+        g_app.ram_slider_rect = D2D1::RectF(sl_l, sl_cy - 11.0f, sl_r, sl_cy + 11.0f);
+        g_app.info_zones.push_back({ g_app.ram_slider_rect, L"Memory Slider (128 – 2816 MB)", L"Click or drag smoothly to adjust guest RAM in 64 MB steps, or click the MB box above for any exact custom value." });
+
+        uint64_t clamped_ram = std::clamp<uint64_t>(cur->config.memory_mb, AppState::kMinRamMb, AppState::kMaxRamMb);
+        float frac = (float)(clamped_ram - AppState::kMinRamMb) / (float)(AppState::kMaxRamMb - AppState::kMinRamMb);
+        float thumb_x = sl_l + frac * (sl_r - sl_l);
+
+        DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, sl_r, sl_cy + 3.0f), 3.0f, D2D1::ColorF(0x1E293B, 1.0f), D2D1::ColorF(0x313D52, 0.5f), 0.5f);
+        if (thumb_x > sl_l + 2.0f) {
+            DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, thumb_x, sl_cy + 3.0f), 3.0f, D2D1::ColorF(0x388BFD, 1.0f), D2D1::ColorF(0x58A6FF, 1.0f), 0.0f);
+        }
+        {
+            ComPtr<ID2D1SolidColorBrush> br_ring, br_core;
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x58A6FF, 1.0f), &br_ring);
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0xF0F6FC, 1.0f), &br_core);
+            float rad = (g_app.dragging_ram_slider || g_app.hover_ram_slider) ? 8.0f : 6.8f;
+            g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x, sl_cy), rad, rad), br_ring.Get());
+            g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x, sl_cy), rad - 2.6f, rad - 2.6f), br_core.Get());
+        }
+
+        // Scale ticks under slider
+        DrawTextBox(L"128M", g_app.font_small.Get(), D2D1::RectF(sl_l, rcard.top + 62, sl_l + 42, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
+        DrawTextBox(L"1G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.30f, rcard.top + 62, sl_l + (sl_r - sl_l) * 0.30f + 32, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
+        DrawTextBox(L"2G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.67f, rcard.top + 62, sl_l + (sl_r - sl_l) * 0.67f + 32, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
+        DrawTextBox(L"2.75G",g_app.font_small.Get(), D2D1::RectF(sl_r - 44, rcard.top + 62, sl_r, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        // vCPUs + Quick Custom RAM button row
+        float row2_y = rcard.bottom + 6.0f;
+        float half_w = (insp.right - insp.left - 30.0f) * 0.5f;
+        wchar_t cpu_lbl[64]{};
+        swprintf_s(cpu_lbl, L"CPUs: %u ▾", cur->config.vcpus);
+        AddAndDrawButton({ D2D1::RectF(insp.left + 12, row2_y, insp.left + 12 + half_w, row2_y + 28), cpu_lbl,
+                           L"Guest vCPUs", L"Click to cycle 1 / 2 / 4 virtual CPU cores.", BTN_VCPU_CYCLE });
+        AddAndDrawButton({ D2D1::RectF(insp.left + 18 + half_w, row2_y, insp.right - 12, row2_y + 28),
+                           g_app.editing_ram ? L"✓ Apply MB" : L"✎ Custom MB",
+                           L"Custom Guest Memory", L"Type any exact custom RAM size in megabytes (128 – 2816 MB).",
+                           BTN_RAM_CUSTOM, 0, g_app.editing_ram });
+
+        float sy = row2_y + 34.0f;
+        D2D1_RECT_F sbox = D2D1::RectF(insp.left + 12, sy, insp.right - 12, sy + 142.0f);
         DrawPanel(sbox, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
         wchar_t stats[512]{};
         swprintf_s(stats,
@@ -1161,15 +1285,16 @@ void RenderFrame() {
             L"Snapshots : %zu saved",
             running ? (tel.paused ? L"Paused" : L"Running") : L"Powered Off",
             running ? Utf8ToW(tel.accel_name).c_str() : L"Standby (VT-x Ready)",
-            running ? Utf8ToW(tel.gpu_name).c_str() : (cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d ? L"SVGA3D-DX11" : L"VirtIO-GPU"),
+            running ? Utf8ToW(tel.gpu_name).c_str() : (cur->config.firmware == noware::FirmwareMode::Uefi ? L"GUI Boot (UEFI GOP)" : L"SVGA3D-DX11"),
             cur->config.enable_tpm2 ? L"CRB Active" : L"Off",
             (unsigned long long)tel.vm_exits_total,
             (unsigned long long)tel.io_exits, (unsigned long long)tel.mmio_exits,
             cur->snapshots.size());
-        DrawTextBox(stats, g_app.font_mono.Get(), D2D1::RectF(sbox.left + 10, sbox.top + 8, sbox.right - 10, sbox.bottom - 8), D2D1::ColorF(0xC9D1D9, 1.0f));
+        DrawTextBox(stats, g_app.font_mono.Get(), D2D1::RectF(sbox.left + 10, sbox.top + 8, sbox.right - 10, sbox.bottom - 6), D2D1::ColorF(0xC9D1D9, 1.0f));
 
         // Sparkline
-        D2D1_RECT_F graph = D2D1::RectF(insp.left + 14, py + 200, insp.right - 14, py + 286);
+        float gy = sbox.bottom + 8.0f;
+        D2D1_RECT_F graph = D2D1::RectF(insp.left + 12, gy, insp.right - 12, gy + 78.0f);
         DrawPanel(graph, 8.0f, D2D1::ColorF(0x0A0E16, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
         DrawTextBox(L"LIVE CPU / VM-EXIT PULSE", g_app.font_small.Get(), D2D1::RectF(graph.left + 10, graph.top + 6, graph.right - 10, graph.top + 22), D2D1::ColorF(0x58A6FF, 1.0f));
         if (cur->exit_history.size() >= 2) {
@@ -1177,7 +1302,7 @@ void RenderFrame() {
             for (uint64_t v : cur->exit_history) max_v = std::max(max_v, v);
             ComPtr<ID2D1SolidColorBrush> lbr;
             g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x3FB950, 1.0f), &lbr);
-            float gw = graph.right - graph.left - 20.0f, gh = graph.bottom - graph.top - 32.0f;
+            float gw = graph.right - graph.left - 20.0f, gh = graph.bottom - graph.top - 30.0f;
             for (size_t i = 1; i < cur->exit_history.size(); ++i) {
                 float x1 = graph.left + 10 + gw * (float)(i - 1) / 47.0f;
                 float y1 = graph.bottom - 8 - gh * (float)cur->exit_history[i - 1] / (float)max_v;
@@ -1188,7 +1313,7 @@ void RenderFrame() {
         }
 
         // Attached ISO & Disks
-        float dy = py + 298.0f;
+        float dy = graph.bottom + 10.0f;
         DrawTextBox(L"ATTACHED MEDIA", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, dy, insp.right - 14, dy + 20), D2D1::ColorF(0x7D8590, 1.0f));
         dy += 22.0f;
         if (!cur->config.iso_path.empty()) {
@@ -1262,7 +1387,7 @@ void MinimizeToTray() {
         g_app.tray_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.tray_nid.uCallbackMessage = WM_NOWARE_TRAY;
         g_app.tray_nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_NOWARE_ICON));
-        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.3.1 — Click to restore Workstation", _TRUNCATE);
+        wcsncpy_s(g_app.tray_nid.szTip, L"NoWare v1.3.2 — Click to restore Workstation", _TRUNCATE);
         Shell_NotifyIconW(NIM_ADD, &g_app.tray_nid);
         g_app.tray_added = true;
     }
@@ -1274,16 +1399,53 @@ void RestoreFromTray() {
     SetForegroundWindow(g_app.hwnd);
 }
 
+void ApplyRamFromSliderX(float x) {
+    if (g_app.selected_vm < 0 || g_app.selected_vm >= (int)g_app.vms.size()) return;
+    ManagedVm* cur = g_app.vms[g_app.selected_vm].get();
+    float w = g_app.ram_slider_rect.right - g_app.ram_slider_rect.left;
+    if (w <= 1.0f) return;
+    float t = std::clamp((x - g_app.ram_slider_rect.left) / w, 0.0f, 1.0f);
+    uint64_t raw = AppState::kMinRamMb + (uint64_t)std::llround(t * (double)(AppState::kMaxRamMb - AppState::kMinRamMb));
+    uint64_t snapped = ((raw + 32) / 64) * 64;
+    cur->config.memory_mb = std::clamp<uint64_t>(snapped, AppState::kMinRamMb, AppState::kMaxRamMb);
+    if (g_app.editing_ram) g_app.ram_input_text = std::to_wstring(cur->config.memory_mb);
+}
+
+void BeginRamEdit() {
+    if (g_app.selected_vm < 0 || g_app.selected_vm >= (int)g_app.vms.size()) return;
+    g_app.editing_ram = true;
+    g_app.ram_input_text = std::to_wstring(g_app.vms[g_app.selected_vm]->config.memory_mb);
+    g_app.toast = L"Type custom RAM in MB (128 – 2816), then press Enter to apply or Esc to cancel.";
+}
+
+void CommitRamEdit() {
+    if (!g_app.editing_ram) return;
+    g_app.editing_ram = false;
+    if (g_app.selected_vm < 0 || g_app.selected_vm >= (int)g_app.vms.size()) return;
+    ManagedVm* cur = g_app.vms[g_app.selected_vm].get();
+    if (!g_app.ram_input_text.empty()) {
+        uint64_t v = _wcstoui64(g_app.ram_input_text.c_str(), nullptr, 10);
+        if (v > 0) {
+            cur->config.memory_mb = std::clamp<uint64_t>(v, AppState::kMinRamMb, AppState::kMaxRamMb);
+            bool running = cur->machine && cur->machine->GetTelemetry().running;
+            g_app.toast = L"Custom Guest RAM set to " + std::to_wstring(cur->config.memory_mb) + L" MB"
+                        + (running ? L" (applied on next Power On)" : L"!");
+        }
+    }
+}
+
 void HandleDroppedPath(const std::wstring& path);
 
 void HandleButtonClick(int id, int tag = 0) {
+    if (id != BTN_RAM_CUSTOM && g_app.editing_ram) CommitRamEdit();
     if (id == BTN_GUIDE) { g_app.show_palette = false; g_app.show_guide = !g_app.show_guide; return; }
     if (id == BTN_CLOSE_GUIDE) { g_app.show_guide = false; return; }
     if (id == BTN_CMD_PALETTE) { g_app.show_guide = false; g_app.show_palette = !g_app.show_palette; return; }
     if (id == BTN_CLOSE_PALETTE) { g_app.show_palette = false; return; }
     g_app.show_palette = false;
 
-    if (id == BTN_TAB_CONSOLE)   { g_app.active_tab = ViewTab::Console; return; }
+    if (id == BTN_TAB_DISPLAY)   { g_app.active_tab = ViewTab::Display; return; }
+    if (id == BTN_TAB_CONSOLE)   { g_app.active_tab = ViewTab::SerialConsole; return; }
     if (id == BTN_TAB_SNAPSHOTS) { g_app.active_tab = ViewTab::Snapshots; return; }
     if (id == BTN_TAB_DISKS)     { g_app.active_tab = ViewTab::Disks; return; }
     if (id == BTN_TAB_HARDWARE)  { g_app.active_tab = ViewTab::Hardware; return; }
@@ -1316,7 +1478,7 @@ void HandleButtonClick(int id, int tag = 0) {
             });
             std::string err;
             if (!cur->machine->Start(&err)) { g_app.toast = L"Start failed: " + Utf8ToW(err); cur->machine.reset(); }
-            else { g_app.active_tab = ViewTab::Console; g_app.toast = L"Running " + cur->name + L" on " + Utf8ToW(cur->machine->GetTelemetry().accel_name); }
+            else { g_app.active_tab = ViewTab::Display; g_app.toast = L"GUI Boot running: " + cur->name + L" on " + Utf8ToW(cur->machine->GetTelemetry().accel_name); }
         }
     } else if (id == BTN_PAUSE && cur->machine) {
         bool p = !cur->machine->GetTelemetry().paused;
@@ -1353,15 +1515,34 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_TOGGLE_FW) {
         cur->config.firmware = (cur->config.firmware == noware::FirmwareMode::Uefi) ? noware::FirmwareMode::BuiltInMonitor : noware::FirmwareMode::Uefi;
-        g_app.toast = (cur->config.firmware == noware::FirmwareMode::Uefi) ? L"Boot mode: Full 64-bit OVMF UEFI" : L"Boot mode: Instant 3D Sandbox";
+        g_app.toast = (cur->config.firmware == noware::FirmwareMode::Uefi) ? L"Boot mode: GUI Boot (Full 64-bit OVMF UEFI GOP)" : L"Boot mode: Instant 3D Sandbox";
     } else if (id == BTN_TOGGLE_GPU) {
         cur->config.gpu_mode = (cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d) ? noware::gpu::GpuMode::VirtioGpu : noware::gpu::GpuMode::Svga3d;
         g_app.toast = (cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d) ? L"GPU: SVGA3D (Direct3D 11)" : L"GPU: VirtIO-GPU (VirGL)";
     } else if (id == BTN_TOGGLE_CONSOLE) {
         g_app.show_serial_overlay = !g_app.show_serial_overlay;
+        g_app.toast = g_app.show_serial_overlay ? L"Mini serial overlay enabled on Display tab" : L"Mini serial overlay hidden (use '>_ Console' tab for full view)";
+    } else if (id == BTN_CONSOLE_CLEAR) {
+        std::lock_guard<std::mutex> lk(cur->serial_mtx);
+        cur->serial_log.clear();
+        g_app.toast = L"Cleared serial console buffer";
+    } else if (id == BTN_CONSOLE_ENTER) {
+        if (cur->machine && cur->machine->GetTelemetry().running) {
+            cur->machine->SendKey(0x1C); cur->machine->SendKey(0x9C);
+            cur->machine->SendSerialInput("\r\n");
+            g_app.toast = L"Sent Enter key to guest console";
+        }
+    } else if (id == BTN_CONSOLE_CTRLC) {
+        if (cur->machine && cur->machine->GetTelemetry().running) {
+            cur->machine->SendSerialInput(std::string(1, '\x03'));
+            g_app.toast = L"Sent Ctrl+C (ETX) to guest COM1";
+        }
+    } else if (id == BTN_RAM_CUSTOM) {
+        if (g_app.editing_ram) CommitRamEdit();
+        else BeginRamEdit();
     } else if (id == BTN_RAM_CYCLE) {
         uint64_t m = cur->config.memory_mb;
-        cur->config.memory_mb = (m < 512) ? 512 : (m < 1024 ? 1024 : (m < 2048 ? 2048 : 256));
+        cur->config.memory_mb = (m < 512) ? 512 : (m < 1024 ? 1024 : (m < 2048 ? 2048 : (m < 2816 ? 2816 : 256)));
         g_app.toast = L"Guest RAM set to " + std::to_wstring(cur->config.memory_mb) + L" MB";
     } else if (id == BTN_VCPU_CYCLE) {
         uint32_t c = cur->config.vcpus;
@@ -1538,8 +1719,7 @@ void HandleButtonClick(int id, int tag = 0) {
             cur->serial_log += "\n[Soft-x86 BIOS] " + sx.SerialOutput()
                             + "VGA Row 0: " + sx.GetVgaTextLine(0) + "\n";
         }
-        g_app.active_tab = ViewTab::Console;
-        g_app.show_serial_overlay = true;
+        g_app.active_tab = ViewTab::SerialConsole;
         g_app.toast = L"Soft-x86 BIOS Engine executed " + std::to_wstring(sx.InstructionsExecuted()) + L" instructions (AX=0x1337)!";
     } else if (id == BTN_OPEN_COMPOSE) {
         std::wstring file;
@@ -1886,6 +2066,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEMOVE: {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             g_app.mouse_x = x; g_app.mouse_y = y;
+            if (g_app.dragging_ram_slider) {
+                ApplyRamFromSliderX(x);
+                return 0;
+            }
+            g_app.hover_ram_slider = (x >= g_app.ram_slider_rect.left && x <= g_app.ram_slider_rect.right &&
+                                      y >= g_app.ram_slider_rect.top && y <= g_app.ram_slider_rect.bottom);
             g_app.hover_btn = 0; g_app.hover_tag = 0; g_app.hover_vm = -1;
             g_app.active_tip_title.clear(); g_app.active_tip_body.clear();
             for (const auto& b : g_app.buttons) {
@@ -1918,6 +2104,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_LBUTTONDOWN: {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            // Check interactive RAM Custom MB input box & draggable RAM slider first (when no modal overlay is open)
+            if (!g_app.show_guide && !g_app.show_palette) {
+                if (x >= g_app.ram_input_rect.left && x <= g_app.ram_input_rect.right &&
+                    y >= g_app.ram_input_rect.top && y <= g_app.ram_input_rect.bottom) {
+                    BeginRamEdit();
+                    return 0;
+                }
+                if (x >= g_app.ram_slider_rect.left && x <= g_app.ram_slider_rect.right &&
+                    y >= g_app.ram_slider_rect.top && y <= g_app.ram_slider_rect.bottom) {
+                    if (g_app.editing_ram) CommitRamEdit();
+                    g_app.dragging_ram_slider = true;
+                    SetCapture(hwnd);
+                    ApplyRamFromSliderX(x);
+                    return 0;
+                }
+            }
             // Reverse iterate so topmost overlay buttons (Guide / Ctrl+K palette) take priority!
             for (auto it = g_app.buttons.rbegin(); it != g_app.buttons.rend(); ++it) {
                 if (x >= it->rect.left && x <= it->rect.right && y >= it->rect.top && y <= it->rect.bottom) {
@@ -1925,6 +2127,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
             }
+            if (g_app.editing_ram) CommitRamEdit();
             if (g_app.show_palette) { g_app.show_palette = false; return 0; }
             if (!g_app.show_guide) {
                 for (int i = 0; i < (int)g_app.vm_rects.size(); ++i) {
@@ -1941,7 +2144,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_LBUTTONUP:
+        case WM_CAPTURECHANGED: {
+            if (g_app.dragging_ram_slider) {
+                g_app.dragging_ram_slider = false;
+                if (msg == WM_LBUTTONUP) ReleaseCapture();
+                if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
+                    auto* cur = g_app.vms[g_app.selected_vm].get();
+                    bool running = cur->machine && cur->machine->GetTelemetry().running;
+                    g_app.toast = L"Guest RAM set to " + std::to_wstring(cur->config.memory_mb) + L" MB"
+                                + (running ? L" (applied on next Power On)" : L"!");
+                }
+            }
+            return 0;
+        }
+
         case WM_KEYDOWN: {
+            if (g_app.editing_ram) {
+                if (wp == VK_RETURN) { CommitRamEdit(); return 0; }
+                if (wp == VK_ESCAPE) { g_app.editing_ram = false; g_app.toast = L"Cancelled custom RAM edit"; return 0; }
+                if (wp == VK_BACK && !g_app.ram_input_text.empty()) { g_app.ram_input_text.pop_back(); return 0; }
+                return 0;
+            }
             if (wp == VK_F11) { HandleButtonClick(BTN_FULLSCREEN); return 0; }
             if (wp == VK_F12) { HandleButtonClick(BTN_SCREENSHOT); return 0; }
             if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -1960,6 +2184,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_KEYUP: {
+            if (g_app.editing_ram) return 0;
             if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
                 auto* cur = g_app.vms[g_app.selected_vm].get();
                 if (cur && cur->machine && cur->machine->GetTelemetry().running) {
@@ -1970,6 +2195,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_CHAR: {
+            if (g_app.editing_ram) {
+                if (wp >= L'0' && wp <= L'9' && g_app.ram_input_text.size() < 5) {
+                    g_app.ram_input_text.push_back((wchar_t)wp);
+                }
+                return 0;
+            }
             if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size() && wp >= 1 && wp < 128 && !g_app.show_palette) {
                 auto* cur = g_app.vms[g_app.selected_vm].get();
                 if (cur && cur->machine && cur->machine->GetTelemetry().running) {

@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v1.3.1</h1>
+<h1 align="center">NoWare Workstation v1.3.2</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v1.3.1-x64.exe`) | 32-bit x86 (`NoWare-v1.3.1-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.1-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v1.3.2-x64.exe`) | 32-bit x86 (`NoWare-v1.3.2-x86.exe`) | Windows XP SP3 (`NoWare-v1.3.2-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,13 @@
 
 ---
 
-## What's New in `v1.3.1`
+## What's New in `v1.3.2`
+
+- **GUI Boot as Default (`🖥 Display` Tab)**: Full 64-bit UEFI GOP graphical boot (`🖥 GUI Boot`) is now the clean default landing view with an unobstructed framebuffer viewport and a subtle top-right live resolution badge (`GUI Boot • WxH GOP`).
+- **Dedicated `>_ Console` Tab**: Moved UEFI firmware (`0x402`) and COM1 (`0x3F8`) serial output into its own full-height interactive terminal tab with **`📋 Paste`**, **`↵ Enter`**, **`Ctrl+C`**, **`🔌 COM1 TCP (:4444)`**, **`🗑 Clear`**, and an optional mini-overlay toggle.
+- **Interactive Memory (RAM) Slider & Custom MB Input**: Drag the live RAM slider (`128 MB – 2816 MB`, 64 MB steps) directly in the right panel or click the MB box / **`✎ Custom MB`** to type any exact custom RAM size in MB.
+
+### Earlier Highlights (v1.3.1)
 
 - **Full UEFI GOP Display & Windows Server 2025 / WinPE Boot Fixes**:
   - **Dynamic VRAM `BAR0` EPT Remapping**: `BochsVgaPciDevice` (`00:02.0`) dynamically remaps EPT slot 18 whenever OVMF relocates `BAR0`, dropping UEFI graphics MMIO exits from 2,097,329 → 58 and enabling crisp 1280×800×32 UEFI GOP / Windows Boot Manager display.
@@ -70,12 +76,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v1.3.1` Releases
+### 1. Run Prebuilt `v1.3.2` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v1.3.1-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v1.3.1-x64-Portable.zip`** / **`NoWare-v1.3.1-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v1.3.1-x86-Portable.zip`** / **`NoWare-v1.3.1-x86.exe`** — Native 32-bit x86 Workstation.
-- **`NoWare-v1.3.1-XP-SP3-Portable.zip`** / **`NoWare-v1.3.1-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.1-XP-x86.exe`.
+- **`NoWare-v1.3.2-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v1.3.2-x64-Portable.zip`** / **`NoWare-v1.3.2-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v1.3.2-x86-Portable.zip`** / **`NoWare-v1.3.2-x86.exe`** — Native 32-bit x86 Workstation.
+- **`NoWare-v1.3.2-XP-SP3-Portable.zip`** / **`NoWare-v1.3.2-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v1.3.2-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
