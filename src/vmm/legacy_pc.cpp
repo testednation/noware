@@ -193,7 +193,7 @@ void PitCmosPs2::PushScancode(uint8_t sc) {
     if (irq_) irq_->SetIrqLine(1, true);
 }
 
-void PitCmosPs2::PushMouseEvent(int dx, int dy, uint8_t buttons, int /*wheel*/) {
+void PitCmosPs2::PushMouseEvent(int dx, int dy, uint8_t buttons, int wheel) {
     std::lock_guard<std::mutex> lk(mtx_);
     if (!mouse_reporting_) return;
     if (mouse_fifo_.size() > 60) return;
@@ -205,6 +205,10 @@ void PitCmosPs2::PushMouseEvent(int dx, int dy, uint8_t buttons, int /*wheel*/) 
     mouse_fifo_.push_back(hdr);
     mouse_fifo_.push_back((uint8_t)(cdx & 0xFF));
     mouse_fifo_.push_back((uint8_t)(cdy & 0xFF));
+    if (mouse_id_ == 3) {
+        int cdz = std::clamp(-wheel, -7, 7);
+        mouse_fifo_.push_back((uint8_t)(cdz & 0xFF));
+    }
     if (irq_) irq_->SetIrqLine(12, true);
 }
 
@@ -220,11 +224,14 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
         if (!kbd_fifo_.empty()) {
             uint8_t sc = kbd_fifo_.front();
             kbd_fifo_.erase(kbd_fifo_.begin());
+            if (irq_ && !kbd_fifo_.empty()) irq_->SetIrqLine(1, true);
+            else if (irq_ && !mouse_fifo_.empty()) irq_->SetIrqLine(12, true);
             return sc;
         }
         if (!mouse_fifo_.empty()) {
             uint8_t mb = mouse_fifo_.front();
             mouse_fifo_.erase(mouse_fifo_.begin());
+            if (irq_ && !mouse_fifo_.empty()) irq_->SetIrqLine(12, true);
             return mb;
         }
         return 0;
@@ -303,11 +310,39 @@ void PitCmosPs2::Write(uint64_t offset, uint32_t, uint64_t value) {
         else if (ps2_cmd_ == 0xD4) {
             // Aux PS/2 Mouse Command (response queued into mouse_fifo_ with IRQ 12!)
             ps2_cmd_ = 0;
-            if (v == 0xFF) { mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(0xAA); mouse_fifo_.push_back(0x00); }
-            else if (v == 0xF2) { mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(0x00); }
-            else if (v == 0xF4) { mouse_reporting_ = true; mouse_fifo_.push_back(0xFA); }
-            else if (v == 0xF5) { mouse_reporting_ = false; mouse_fifo_.push_back(0xFA); }
-            else { mouse_fifo_.push_back(0xFA); }
+            if (mouse_expect_param_) {
+                mouse_expect_param_ = false;
+                if (mouse_param_cmd_ == 0xF3) {
+                    // IntelliMouse scroll wheel magic sequence: 200, 100, 80 -> ID = 3
+                    mouse_rate_hist_[0] = mouse_rate_hist_[1];
+                    mouse_rate_hist_[1] = mouse_rate_hist_[2];
+                    mouse_rate_hist_[2] = v;
+                    if (mouse_rate_hist_[0] == 200 && mouse_rate_hist_[1] == 100 && mouse_rate_hist_[2] == 80) {
+                        mouse_id_ = 3;
+                    }
+                }
+                mouse_fifo_.push_back(0xFA);
+            } else if (v == 0xFF) {
+                mouse_id_ = 0;
+                mouse_rate_hist_[0] = mouse_rate_hist_[1] = mouse_rate_hist_[2] = 0;
+                mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(0xAA); mouse_fifo_.push_back(0x00);
+            } else if (v == 0xF2) {
+                mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(mouse_id_);
+            } else if (v == 0xF3 || v == 0xE8) {
+                mouse_expect_param_ = true; mouse_param_cmd_ = v;
+                mouse_fifo_.push_back(0xFA);
+            } else if (v == 0xE9) {
+                mouse_fifo_.push_back(0xFA); mouse_fifo_.push_back(mouse_reporting_ ? 0x20 : 0x00);
+                mouse_fifo_.push_back(0x02); mouse_fifo_.push_back(100);
+            } else if (v == 0xF4) {
+                mouse_reporting_ = true; mouse_fifo_.push_back(0xFA);
+            } else if (v == 0xF5) {
+                mouse_reporting_ = false; mouse_fifo_.push_back(0xFA);
+            } else if (v == 0xF6) {
+                mouse_id_ = 0; mouse_reporting_ = false; mouse_fifo_.push_back(0xFA);
+            } else {
+                mouse_fifo_.push_back(0xFA);
+            }
             if (irq_) irq_->SetIrqLine(12, true);
         }
         else if (v == 0xFF) { kbd_fifo_.push_back(0xFA); kbd_fifo_.push_back(0xAA); } // Reset + BAT OK

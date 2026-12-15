@@ -68,6 +68,8 @@ enum {
     BTN_MIN_TRAY     = 115,
     BTN_WEB_CONSOLE  = 116,
     BTN_SCREENSHOT   = 117,
+    BTN_TEXT_MINUS   = 118,
+    BTN_TEXT_PLUS    = 119,
 };
 
 struct XpDockerService {
@@ -136,9 +138,12 @@ struct AppState {
 
     XpSoftVm vm;
 
-    UiButton buttons[20];
+    UiButton buttons[24];
     int buttonCount;
     int hoverBtn;
+    int fontScalePct;
+    int vmFocused;
+    RECT vgaRect;
 };
 
 static AppState g_app;
@@ -723,23 +728,23 @@ static void ParseDockerComposeXp(const wchar_t* path) {
 }
 
 static int BuildDockerHttpReply(const char* req, char* out) {
-    const char* body = "{\"message\":\"NoWare XP v2.2.1 Docker Engine\"}";
+    const char* body = "{\"message\":\"NoWare XP v2.3.0 Docker Engine\"}";
     const char* ctype = "application/json";
     for (int i = 0; req[i] && i < 240; ++i) {
         if (req[i]=='/'&&req[i+1]=='_'&&req[i+2]=='p'&&req[i+3]=='i'&&req[i+4]=='n'&&req[i+5]=='g') { body = "OK"; ctype = "text/plain"; break; }
         if (req[i]=='/'&&req[i+1]=='v'&&req[i+2]=='e'&&req[i+3]=='r'&&req[i+4]=='s'&&req[i+5]=='i') {
-            body = "{\"Platform\":{\"Name\":\"NoWare XP v2.2.1 Docker Engine\"},\"Version\":\"28.0.0-noware-2.2.1-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
+            body = "{\"Platform\":{\"Name\":\"NoWare XP v2.3.0 Docker Engine\"},\"Version\":\"28.0.0-noware-2.3.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='n'&&req[i+3]=='f'&&req[i+4]=='o') {
-            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v2.2.1\"}";
+            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v2.3.0\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='c'&&req[i+2]=='o'&&req[i+3]=='n'&&req[i+4]=='t'&&req[i+5]=='a') { body = "[]"; break; }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='m'&&req[i+3]=='a'&&req[i+4]=='g'&&req[i+5]=='e') { body = "[{\"RepoTags\":[\"alpine:3.24\"]}]"; break; }
     }
     return wsprintfA(out,
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/2.2.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/2.3.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
         ctype, lstrlenA(body), body);
 }
 
@@ -824,7 +829,7 @@ static DWORD WINAPI XpWebConsoleThreadProc(LPVOID) {
             int blen = wsprintfA(html,
                 "<html><head><meta http-equiv='refresh' content='2'><title>NoWare XP Web Console</title></head>"
                 "<body style='background:#0b0f17;color:#86efac;font-family:monospace;padding:20px'>"
-                "<h2>NoWare v2.2.1 XP SP3 Live Web Console (:6080)</h2><pre>%s</pre></body></html>", vga0);
+                "<h2>NoWare v2.3.0 XP SP3 Live Web Console (:6080)</h2><pre>%s</pre></body></html>", vga0);
             int hlen = wsprintfA(hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", blen);
             send(cli, hdr, hlen, 0);
             send(cli, html, blen, 0);
@@ -994,7 +999,7 @@ static void MinimizeToTrayXp(HWND hwnd) {
         g_app.trayNid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_app.trayNid.uCallbackMessage = WM_TRAY_ICON;
         g_app.trayNid.hIcon = g_app.hIcon;
-        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v2.2.1 XP - Click to restore");
+        CopyStrW(g_app.trayNid.szTip, 64, L"NoWare v2.3.0 XP - Click to restore");
         Shell_NotifyIconW(NIM_ADD, &g_app.trayNid);
         g_app.trayAdded = 1;
     }
@@ -1032,16 +1037,36 @@ static void LayoutButtons(int w) {
         { L"Reg Docker",      BTN_DOCKER_REG,    88, RGB(126, 34, 206) },
         { L"Web :6080",       BTN_WEB_CONSOLE,   82, RGB(2, 132, 199)  },
         { L"Snap F12",        BTN_SCREENSHOT,    74, RGB(14, 165, 233) },
+        { L"A-",              BTN_TEXT_MINUS,    34, RGB(51, 65, 85)   },
+        { L"A+",              BTN_TEXT_PLUS,     34, RGB(51, 65, 85)   },
         { L"Tray",            BTN_MIN_TRAY,      52, RGB(71, 85, 105)  },
     };
     int count = sizeof(defs) / sizeof(defs[0]);
+    int sc = (g_app.fontScalePct >= 80 && g_app.fontScalePct <= 160) ? g_app.fontScalePct : 100;
+    int sbh = (bh * sc) / 100;
+    if (sbh < 26) sbh = 26;
     for (int i = 0; i < count; ++i) {
-        if (x + defs[i].bw > w - 18) { x = 18; y += bh + 6; }
+        int sbw = (defs[i].bw * (100 + (sc - 100) / 2)) / 100;
+        if (x + sbw > w - 18) { x = 18; y += sbh + 6; }
         UiButton& b = g_app.buttons[g_app.buttonCount++];
-        b.rc.left = x; b.rc.top = y; b.rc.right = x + defs[i].bw; b.rc.bottom = y + bh;
+        b.rc.left = x; b.rc.top = y; b.rc.right = x + sbw; b.rc.bottom = y + sbh;
         b.label = defs[i].label; b.id = defs[i].id; b.accent = defs[i].col;
-        x += defs[i].bw + gap;
+        x += sbw + gap;
     }
+}
+
+static void RebuildXpFonts() {
+    if (g_app.fontScalePct < 80) g_app.fontScalePct = 80;
+    if (g_app.fontScalePct > 160) g_app.fontScalePct = 160;
+    if (g_app.hFontTitle) DeleteObject(g_app.hFontTitle);
+    if (g_app.hFontSub)   DeleteObject(g_app.hFontSub);
+    if (g_app.hFontUi)    DeleteObject(g_app.hFontUi);
+    if (g_app.hFontMono)  DeleteObject(g_app.hFontMono);
+    int sc = g_app.fontScalePct;
+    g_app.hFontTitle = CreateFontW(-(19 * sc) / 100, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
+    g_app.hFontSub   = CreateFontW(-(12 * sc) / 100, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
+    g_app.hFontUi    = CreateFontW(-(12 * sc) / 100, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
+    g_app.hFontMono  = CreateFontW(-(13 * sc) / 100, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Courier New");
 }
 
 static void FillSolid(HDC hdc, int l, int t, int r, int b, COLORREF c) {
@@ -1077,7 +1102,7 @@ static void PaintWindow(HWND hwnd) {
 
     SelectObject(hdc, g_app.hFontTitle);
     SetTextColor(hdc, RGB(248, 250, 252));
-    TextOutW(hdc, 60, 8, L"NoWare Workstation v2.2.1  [Windows XP SP3 / 5.01]", 50);
+    TextOutW(hdc, 60, 8, L"NoWare Workstation v2.3.0  [Windows XP SP3 / 5.01]", 50);
     SelectObject(hdc, g_app.hFontSub);
     SetTextColor(hdc, RGB(148, 163, 184));
     TextOutW(hdc, 60, 35, g_app.hvStatus, lstrlenW(g_app.hvStatus));
@@ -1130,9 +1155,12 @@ static void PaintWindow(HWND hwnd) {
     int botY = h - 16;
 
     // Left-top: Pack 1/2 Live VGA 80x25 Text Screen (top 8 rows)
-    int vgaH = 148;
+    int vgaH = (148 * g_app.fontScalePct) / 100;
+    if (vgaH < 130) vgaH = 130;
+    if (vgaH > 240) vgaH = 240;
+    g_app.vgaRect.left = 18; g_app.vgaRect.top = splitY; g_app.vgaRect.right = 18 + leftW; g_app.vgaRect.bottom = splitY + vgaH;
     FillSolid(hdc, 18, splitY, 18 + leftW, splitY + vgaH, RGB(4, 12, 8));
-    FrameBox(hdc, 18, splitY, 18 + leftW, splitY + vgaH, RGB(34, 197, 94));
+    FrameBox(hdc, 18, splitY, 18 + leftW, splitY + vgaH, g_app.vmFocused ? RGB(56, 189, 248) : RGB(34, 197, 94));
     SelectObject(hdc, g_app.hFontUi);
     SetTextColor(hdc, RGB(74, 222, 128));
     TextOutW(hdc, 28, splitY + 6, L"Live VGA 80x25 Text Display (BIOS INT 10h / Interactive Keyboard)", 65);
@@ -1238,7 +1266,22 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_MOUSEWHEEL: {
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                int dz = (short)HIWORD(wp);
+                g_app.fontScalePct += (dz > 0) ? 10 : -10;
+                RebuildXpFonts();
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+
         case WM_KEYDOWN:
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                if (wp == VK_OEM_PLUS || wp == VK_ADD)       { g_app.fontScalePct += 10; RebuildXpFonts(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+                if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) { g_app.fontScalePct -= 10; RebuildXpFonts(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+                if (wp == '0' || wp == VK_NUMPAD0)           { g_app.fontScalePct = 100; RebuildXpFonts(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+            }
             if (wp == VK_F11) ToggleXpFullscreen(hwnd);
             else if (wp == VK_F12) CaptureXpScreenshot(hwnd);
             return 0;
@@ -1300,11 +1343,22 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         case BTN_DOCKER_REG:   RegisterDockerXp(); break;
                         case BTN_WEB_CONSOLE:  StartXpWebConsole(); break;
                         case BTN_SCREENSHOT:   CaptureXpScreenshot(hwnd); break;
+                        case BTN_TEXT_MINUS:   g_app.fontScalePct -= 10; RebuildXpFonts(); break;
+                        case BTN_TEXT_PLUS:    g_app.fontScalePct += 10; RebuildXpFonts(); break;
                         case BTN_MIN_TRAY:     MinimizeToTrayXp(hwnd); break;
                     }
+                    g_app.vmFocused = 0;
                     InvalidateRect(hwnd, NULL, FALSE);
-                    break;
+                    return 0;
                 }
+            }
+            if (PtInRect(&g_app.vgaRect, pt)) {
+                g_app.vmFocused = 1;
+                AddLog(L"[Input] VM display focused — type to send keys into Soft-x86 BIOS!");
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (g_app.vmFocused) {
+                g_app.vmFocused = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
@@ -1338,15 +1392,13 @@ extern "C" void WINAPI XpWinMainEntry() {
     SoftVmReset();
     RefreshShareItems();
 
-    AddLog(L"NoWare Workstation v2.2.1 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
+    AddLog(L"NoWare Workstation v2.3.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
     AddLog(L"All 6 Packs Active: Soft-x86 BIOS, VGA 80x25, Docker Compose, VHD Creator, Snapshots, Tray & Auto-Sync!");
 
     HINSTANCE hInst = GetModuleHandleW(NULL);
     g_app.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
-    g_app.hFontTitle = CreateFontW(-19, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
-    g_app.hFontSub   = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
-    g_app.hFontUi    = CreateFontW(-12, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Tahoma");
-    g_app.hFontMono  = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Courier New");
+    g_app.fontScalePct = 100;
+    RebuildXpFonts();
 
     WNDCLASSW wc; memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = XpWndProc;
@@ -1358,7 +1410,7 @@ extern "C" void WINAPI XpWinMainEntry() {
 
     HWND hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES, L"NoWareXpWndClass",
-        L"NoWare Workstation v2.2.1 - Windows XP SP3 / 32-bit x86",
+        L"NoWare Workstation v2.3.0 - Windows XP SP3 / 32-bit x86",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1060, 680,
         NULL, NULL, hInst, NULL);
     g_app.hwnd = hwnd;

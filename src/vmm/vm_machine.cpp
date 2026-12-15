@@ -416,6 +416,12 @@ void VmMachine::SendKey(uint8_t scancode) {
     if (legacy_) legacy_->PushScancode(scancode);
 }
 
+void VmMachine::SendExtendedKey(uint8_t scancode, bool is_extended) {
+    if (!legacy_) return;
+    if (is_extended) legacy_->PushScancode(0xE0);
+    legacy_->PushScancode(scancode);
+}
+
 void VmMachine::SendCtrlAltDel() {
     if (!legacy_) return;
     // Left Ctrl + Left Alt + Delete make & break

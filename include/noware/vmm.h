@@ -115,6 +115,10 @@ private:
     uint8_t ps2_cmd_ = 0;
     uint8_t ps2_cfg_ = 0x45;
     bool mouse_reporting_ = true;
+    bool mouse_expect_param_ = false;
+    uint8_t mouse_param_cmd_ = 0;
+    uint8_t mouse_id_ = 0; // 0 = standard 3-byte PS/2, 3 = IntelliMouse 4-byte wheel
+    uint8_t mouse_rate_hist_[3] = { 0, 0, 0 };
     std::vector<uint8_t> kbd_fifo_;
     std::vector<uint8_t> mouse_fifo_;
     uint32_t pit_counter_ = 0xFFFF;
@@ -383,6 +387,7 @@ public:
     void SendAcpiPowerButton();
 
     void SendKey(uint8_t scancode);
+    void SendExtendedKey(uint8_t scancode, bool is_extended);
     void SendCtrlAltDel();
     void SendMouse(int dx, int dy, uint16_t abs_x, uint16_t abs_y, uint8_t buttons, int wheel = 0);
     void SendSerialInput(const std::string& text);

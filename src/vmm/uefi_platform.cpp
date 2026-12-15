@@ -418,6 +418,47 @@ private:
         buf_body.push_back((uint8_t)crs_bytes.size());
         buf_body.insert(buf_body.end(), crs_bytes.begin(), crs_bytes.end());
 
+        // Build ISA bridge child devices: KBD (PNP0303, IO 0x60/0x64, IRQ 1) + MOU (PNP0F13, IRQ 12)
+        // Required by Windows i8042prt.sys on UEFI systems so clicking & typing inside Windows guests work out of the box!
+        std::vector<uint8_t> kbd_crs = {
+            0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01, // IO(Decode16, 0x60, 0x60, 1, 1)
+            0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01, 0x01, // IO(Decode16, 0x64, 0x64, 1, 1)
+            0x22, 0x02, 0x00,                               // IRQNoFlags() {1}
+            0x79, 0x00                                      // EndTag
+        };
+        std::vector<uint8_t> kbd_buf = { 0x0A, (uint8_t)kbd_crs.size() };
+        kbd_buf.insert(kbd_buf.end(), kbd_crs.begin(), kbd_crs.end());
+        std::vector<uint8_t> kbd_body = {
+            'K', 'B', 'D', '_',
+            0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x03, 0x03, // EisaId("PNP0303")
+            0x08, '_', 'S', 'T', 'A', 0x0A, 0x0F,                   // Present|Enabled|Func
+            0x08, '_', 'C', 'R', 'S', 0x11
+        };
+        encode_pkg(kbd_body, kbd_buf);
+
+        std::vector<uint8_t> mou_crs = {
+            0x22, 0x00, 0x10,                               // IRQNoFlags() {12}
+            0x79, 0x00                                      // EndTag
+        };
+        std::vector<uint8_t> mou_buf = { 0x0A, (uint8_t)mou_crs.size() };
+        mou_buf.insert(mou_buf.end(), mou_crs.begin(), mou_crs.end());
+        std::vector<uint8_t> mou_body = {
+            'M', 'O', 'U', '_',
+            0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x0F, 0x13, // EisaId("PNP0F13")
+            0x08, '_', 'S', 'T', 'A', 0x0A, 0x0F,                   // Present|Enabled|Func
+            0x08, '_', 'C', 'R', 'S', 0x11
+        };
+        encode_pkg(mou_body, mou_buf);
+
+        std::vector<uint8_t> isa_body = {
+            'I', 'S', 'A', '_',
+            0x08, '_', 'A', 'D', 'R', 0x0C, 0x00, 0x00, 0x01, 0x00, // PCI Dev 1, Func 0 (PIIX3 ISA Bridge)
+            0x5B, 0x82
+        };
+        encode_pkg(isa_body, kbd_body);
+        isa_body.push_back(0x5B); isa_body.push_back(0x82);
+        encode_pkg(isa_body, mou_body);
+
         std::vector<uint8_t> pci0_body = {
             'P', 'C', 'I', '0',
             0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x0A, 0x03, // Name(_HID, EisaId("PNP0A03"))
@@ -427,6 +468,8 @@ private:
             0x08, '_', 'C', 'R', 'S', 0x11                          // Name(_CRS, Buffer(...) { ... })
         };
         encode_pkg(pci0_body, buf_body);
+        pci0_body.push_back(0x5B); pci0_body.push_back(0x82);       // Device(ISA_) { KBD_, MOU_ }
+        encode_pkg(pci0_body, isa_body);
 
         std::vector<uint8_t> sb_body = { '\\', '_', 'S', 'B', '_', 0x5B, 0x82 }; // Scope(\_SB_) { Device(PCI0) ... }
         encode_pkg(sb_body, pci0_body);

@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -21,6 +22,7 @@
 #include "noware/vmware_parity.h"
 #include "noware/virtualbox_parity.h"
 #include "noware/hypercore_vmpal.h"
+#include "noware/shared_bridge.h"
 
 #include <algorithm>
 #include <chrono>
@@ -175,6 +177,16 @@ enum BtnId {
     BTN_HA_TOGGLE,
     BTN_DR_REPLICATE,
     BTN_ISOLATE_VM,
+    // v2.3.0 Resizable UI Text, Splitters, Seamless Input & Driverless Shared Folders
+    BTN_SCALE_DOWN = 140,
+    BTN_SCALE_RESET,
+    BTN_SCALE_UP,
+    BTN_SF_ADD_FOLDER,
+    BTN_SF_TOGGLE_DROP_MODE,
+    BTN_SF_TOGGLE_RO,
+    BTN_SF_REMOVE,
+    BTN_SF_SYNC_DRIVE,
+    BTN_SF_PACK_DMG,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -257,6 +269,18 @@ struct AppState {
     // v2.1.0 VirtualBox Parity state (Clipboard / DnD Mode)
     noware::vbox::ShareMode clip_mode = noware::vbox::ShareMode::Bidirectional;
     noware::vbox::ShareMode dnd_mode  = noware::vbox::ShareMode::Bidirectional;
+
+    // v2.3.0 Seamless VM Input, Resizable Text/Splitters, and Driverless Shared Folders
+    noware::share::UiSettings ui{};
+    noware::share::SharedBridgeServer share_bridge;
+    std::vector<noware::vbox::SharedFolderEntry> linked_folders;
+    bool vm_input_focused = false;
+    bool dragging_left_split = false;
+    bool dragging_right_split = false;
+    D2D1_RECT_F left_split_rect{};
+    D2D1_RECT_F right_split_rect{};
+    float view_scroll_y = 0.0f;
+    int drop_flash_frames = 0;
 
     float mouse_x = 0.0f, mouse_y = 0.0f;
     int hover_btn = 0;
@@ -405,6 +429,24 @@ void InitDefaultVms() {
         g_app.vms.push_back(std::move(vm));
     }
 
+    // 5. Apple macOS Workstation (UEFI + OpenCore + Native DMG / APFS / HFS+ + Auto Shared Drive)
+    {
+        auto vm = std::make_unique<ManagedVm>();
+        vm->name = L"macOS Workstation (DMG)";
+        vm->badge = L"macOS";
+        vm->subtitle = L"UEFI • DMG/APFS • Auto Share";
+        vm->tip = L"Pre-configured for Apple macOS & .dmg images (UDIF UDZO/ADC/Raw, APFS & HFS+) with UEFI GOP, USB 3.0 xHCI, and auto-mapped Shared Drive (.dmg + WebDAV).";
+        vm->config.id = L"macos-dmg";
+        vm->config.name = vm->name;
+        vm->config.vcpus = 2;
+        vm->config.memory_mb = 2048;
+        vm->config.firmware = noware::FirmwareMode::Uefi;
+        vm->config.gpu_mode = noware::gpu::GpuMode::Svga3d;
+        vm->config.enable_3d = true;
+        vm->config.enable_usb_xhci = true;
+        g_app.vms.push_back(std::move(vm));
+    }
+
     for (auto& vm : g_app.vms) {
         noware::parity::LoadSnapshotTree(vm->config.id, vm->snap_tree);
     }
@@ -423,6 +465,93 @@ bool CreateRenderTarget() {
     if (FAILED(g_app.d2d_ctx->CreateBitmapFromDxgiSurface(backbuf.Get(), &props, &g_app.target_bmp))) return false;
     g_app.d2d_ctx->SetDpi(96.0f, 96.0f);
     g_app.d2d_ctx->SetTarget(g_app.target_bmp.Get());
+    return true;
+}
+
+void RebuildFonts() {
+    if (!g_app.dwrite) return;
+    float sc = std::clamp(g_app.ui.ui_scale, 0.75f, 1.75f);
+    auto mk_font = [&](const wchar_t* fam, DWRITE_FONT_WEIGHT w, float sz, ComPtr<IDWriteTextFormat>& out) {
+        out.Reset();
+        g_app.dwrite->CreateTextFormat(fam, nullptr, w, DWRITE_FONT_STYLE_NORMAL,
+                                       DWRITE_FONT_STRETCH_NORMAL, sz * sc, L"en-us", &out);
+    };
+    mk_font(L"Segoe UI Variable Display", DWRITE_FONT_WEIGHT_BOLD,      20.0f, g_app.font_brand);
+    mk_font(L"Segoe UI Variable Display", DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.0f, g_app.font_heading);
+    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0f, g_app.font_bold);
+    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_NORMAL,    13.0f, g_app.font_body);
+    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_NORMAL,    11.5f, g_app.font_small);
+    mk_font(L"Cascadia Mono",             DWRITE_FONT_WEIGHT_NORMAL,    11.5f, g_app.font_mono);
+}
+
+void SetUiScale(float new_scale, bool save = true) {
+    float clamped = std::clamp(std::round(new_scale * 20.0f) / 20.0f, 0.75f, 1.75f);
+    if (std::fabs(clamped - g_app.ui.ui_scale) < 0.001f) return;
+    g_app.ui.ui_scale = clamped;
+    RebuildFonts();
+    if (save) noware::share::SaveUiSettings(g_app.ui);
+    int pct = (int)std::lround(g_app.ui.ui_scale * 100.0f);
+    g_app.toast = L"UI & Text Scale set to " + std::to_wstring(pct) + L"% (Ctrl++/Ctrl+-/Ctrl+0 or A-/A+)";
+}
+
+void SyncVmSharedBridge() {
+    if (g_app.selected_vm < 0 || g_app.selected_vm >= (int)g_app.vms.size()) return;
+    const auto& vm_id = g_app.vms[g_app.selected_vm]->config.id;
+    g_app.linked_folders = noware::vbox::LoadSharedFolders(vm_id);
+    std::vector<noware::share::LinkedFolder> lfs;
+    for (const auto& f : g_app.linked_folders) {
+        lfs.push_back({ f.name, f.host_path, f.read_only, f.auto_mount });
+    }
+    g_app.share_bridge.SetActiveVmShare(noware::features::GetVmShareDir(vm_id), lfs);
+}
+
+bool SyncDriverlessShareDrive(ManagedVm* cur, uint32_t* out_files = nullptr, std::string* err = nullptr) {
+    if (!cur) return false;
+    std::wstring sdir = noware::features::GetVmShareDir(cur->config.id);
+    g_app.linked_folders = noware::vbox::LoadSharedFolders(cur->config.id);
+    std::vector<noware::share::LinkedFolder> lfs;
+    for (const auto& f : g_app.linked_folders) {
+        lfs.push_back({ f.name, f.host_path, f.read_only, f.auto_mount });
+    }
+    std::wstring img_path = noware::features::GetNoWareDataRoot() + L"\\shares\\" + cur->config.id + L"_share.img";
+    wchar_t selfDir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, selfDir, MAX_PATH);
+    std::wstring agent_path = selfDir;
+    size_t sl = agent_path.find_last_of(L"\\/");
+    agent_path = (sl != std::wstring::npos ? agent_path.substr(0, sl) : L".") + L"\\noware-guest-agent.exe";
+    if (GetFileAttributesW(agent_path.c_str()) == INVALID_FILE_ATTRIBUTES) agent_path.clear();
+
+    if (!noware::share::BuildFat32ShareImage(img_path, sdir, lfs, agent_path, 36, out_files, err)) {
+        return false;
+    }
+    // Also generate a native Apple UDIF (.dmg) shared drive for macOS VMs or whenever a .dmg is attached!
+    bool is_mac = (cur->config.id.find(L"mac") != std::wstring::npos || cur->name.find(L"macOS") != std::wstring::npos);
+    if (!is_mac) {
+        for (const auto& d : cur->config.disks) {
+            std::wstring lp = d.path;
+            std::transform(lp.begin(), lp.end(), lp.begin(), ::towlower);
+            if (lp.ends_with(L".dmg")) { is_mac = true; break; }
+        }
+    }
+    if (is_mac) {
+        std::wstring dmg_path = noware::features::GetNoWareDataRoot() + L"\\shares\\" + cur->config.id + L"_share.dmg";
+        noware::share::BuildMacOsDmgShareImage(dmg_path, sdir, lfs, agent_path, 36, nullptr, nullptr);
+    }
+    bool already = false;
+    for (const auto& d : cur->config.disks) {
+        if (_wcsicmp(d.path.c_str(), img_path.c_str()) == 0) { already = true; break; }
+    }
+    if (!already) {
+        noware::DiskAttachment da{};
+        da.path = img_path;
+        da.bus = "virtio-scsi";
+        da.lun = (int)cur->config.disks.size();
+        da.use_cow_overlay = false;
+        cur->config.disks.push_back(da);
+    }
+    if (cur->machine && cur->machine->GetTelemetry().running) {
+        cur->machine->HotAttachDisk((int)cur->config.disks.size() - 1, img_path, false, err);
+    }
     return true;
 }
 
@@ -466,16 +595,7 @@ bool InitGraphics(HWND hwnd) {
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                         reinterpret_cast<IUnknown**>(g_app.dwrite.GetAddressOf()));
 
-    auto mk_font = [&](const wchar_t* fam, DWRITE_FONT_WEIGHT w, float sz, ComPtr<IDWriteTextFormat>& out) {
-        g_app.dwrite->CreateTextFormat(fam, nullptr, w, DWRITE_FONT_STYLE_NORMAL,
-                                       DWRITE_FONT_STRETCH_NORMAL, sz, L"en-us", &out);
-    };
-    mk_font(L"Segoe UI Variable Display", DWRITE_FONT_WEIGHT_BOLD,      20.0f, g_app.font_brand);
-    mk_font(L"Segoe UI Variable Display", DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.0f, g_app.font_heading);
-    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0f, g_app.font_bold);
-    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_NORMAL,    13.0f, g_app.font_body);
-    mk_font(L"Segoe UI",                  DWRITE_FONT_WEIGHT_NORMAL,    11.5f, g_app.font_small);
-    mk_font(L"Cascadia Mono",             DWRITE_FONT_WEIGHT_NORMAL,    11.5f, g_app.font_mono);
+    RebuildFonts();
     return CreateRenderTarget();
 }
 
@@ -489,12 +609,13 @@ void DrawPanel(const D2D1_RECT_F& r, float rad, D2D1_COLOR_F fill, D2D1_COLOR_F 
 }
 
 void DrawTextBox(const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_RECT_F& r, D2D1_COLOR_F col,
-                 DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING)
+                 DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool single_line = false)
 {
     if (!fmt || txt.empty()) return;
     ComPtr<ID2D1SolidColorBrush> br;
     g_app.d2d_ctx->CreateSolidColorBrush(col, &br);
     fmt->SetTextAlignment(align);
+    fmt->SetWordWrapping(single_line ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
     g_app.d2d_ctx->DrawTextW(txt.c_str(), (UINT32)txt.size(), fmt, r, br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -509,9 +630,10 @@ void AddAndDrawButton(const UiButton& b) {
                         : b.accent  ? D2D1::ColorF(0x58A6FF, 0.9f)
                         : D2D1::ColorF(0x313D52, 1.0f);
     DrawPanel(b.rect, 8.0f, fill, border);
-    float ty = b.rect.top + ((b.rect.bottom - b.rect.top) - 18.0f) * 0.5f;
-    DrawTextBox(b.label, g_app.font_bold.Get(), D2D1::RectF(b.rect.left, ty, b.rect.right, b.rect.bottom),
-                D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    float lh = 17.5f * g_app.ui.ui_scale;
+    float ty = b.rect.top + std::max(1.0f, ((b.rect.bottom - b.rect.top) - lh) * 0.5f);
+    DrawTextBox(b.label, g_app.font_bold.Get(), D2D1::RectF(b.rect.left + 2, ty, b.rect.right - 2, b.rect.bottom),
+                D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER, true);
 }
 
 void SyncGuestFramebuffer(ManagedVm* vm) {
@@ -568,13 +690,18 @@ void DrawTooltip(float W, float H) {
 // =========================================================================
 void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     // VMware Workstation Pro Guest Power & Input Control Strip
-    D2D1_RECT_F bar = D2D1::RectF(vp.left + 8, vp.top + 6, vp.right - 8, vp.top + 36);
-    DrawPanel(bar, 7.0f, D2D1::ColorF(0x0E1420, 0.96f), D2D1::ColorF(0x232F44, 1.0f));
-    float gx = bar.left + 6.0f, gy = bar.top + 3.0f;
+    float sc = g_app.ui.ui_scale;
+    float bar_h = std::max(30.0f, 30.0f * sc);
+    D2D1_RECT_F bar = D2D1::RectF(vp.left + 8, vp.top + 6, vp.right - 8, vp.top + 6 + bar_h);
+    DrawPanel(bar, 7.0f, D2D1::ColorF(0x0E1420, 0.96f),
+              (running && g_app.vm_input_focused) ? D2D1::ColorF(0x58A6FF, 0.95f) : D2D1::ColorF(0x232F44, 1.0f));
+    float gx = bar.left + 6.0f, gy = bar.top + 3.0f, bh = bar_h - 6.0f;
+    float badge_w = std::max(185.0f, 185.0f * sc);
     auto gbtn = [&](int id, const std::wstring& lbl, float bw, const std::wstring& tt, const std::wstring& tb, bool acc = false) {
-        if (gx + bw > bar.right - 160.0f) return;
-        AddAndDrawButton({ D2D1::RectF(gx, gy, gx + bw, gy + 24), lbl, tt, tb, id, 0, false, false, acc });
-        gx += bw + 5.0f;
+        float sbw = bw * std::min(sc, 1.35f);
+        if (gx + sbw > bar.right - badge_w) return;
+        AddAndDrawButton({ D2D1::RectF(gx, gy, gx + sbw, gy + bh), lbl, tt, tb, id, 0, false, false, acc });
+        gx += sbw + 5.0f;
     };
     gbtn(BTN_ACPI_SHUTDOWN, L"⏻ ACPI Off", 86.0f, L"Graceful ACPI Shutdown", L"Triggers the virtual PIIX4 ACPI Power Button (SCI IRQ 9) so the guest OS shuts down cleanly.");
     gbtn(BTN_RESET_VM,      L"↻ Reset",    68.0f, L"Hard Reset VM", L"Performs an instant cold reset of the selected virtual machine.");
@@ -582,11 +709,14 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     gbtn(BTN_CTRL_ALT_DEL,  L"⌨ Ctrl+Alt+Del", 104.0f, L"Send Ctrl+Alt+Del", L"Sends hardware PS/2 Ctrl+Alt+Del scancodes directly into the guest OS login/security screen.");
     gbtn(BTN_FULLSCREEN,    g_app.is_fullscreen ? L"🗗 Windowed" : L"⛶ Fullscreen", 94.0f, L"Toggle Fullscreen (F11)", L"Enters or exits borderless fullscreen workstation mode.");
 
-    std::wstring mstatus = running ? L"🖱 VMMouse + VBoxGuest" : L"🖥 GUI Boot • UEFI GOP";
-    DrawTextBox(mstatus, g_app.font_small.Get(), D2D1::RectF(bar.right - 156, bar.top + 6, bar.right - 8, bar.bottom - 4),
-                running ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    std::wstring mstatus = running
+        ? (g_app.vm_input_focused ? L"⌨ VM Input Active • Right-Ctrl" : L"🖱 Click VM to interact • Seamless")
+        : L"🖥 GUI Boot • UEFI GOP";
+    DrawTextBox(mstatus, g_app.font_small.Get(), D2D1::RectF(bar.right - badge_w + 4, bar.top + 5, bar.right - 8, bar.bottom - 3),
+                (running && g_app.vm_input_focused) ? D2D1::ColorF(0x58A6FF, 1.0f) : (running ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0x79C0FF, 1.0f)),
+                DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-    D2D1_RECT_F inner = D2D1::RectF(vp.left + 8, vp.top + 40, vp.right - 8, vp.bottom - 8);
+    D2D1_RECT_F inner = D2D1::RectF(vp.left + 8, bar.bottom + 4, vp.right - 8, vp.bottom - 8);
     auto fit_rect = [&](ID2D1Bitmap1* bmp) -> D2D1_RECT_F {
         D2D1_SIZE_F sz = bmp->GetSize();
         if (sz.width <= 0 || sz.height <= 0) return inner;
@@ -617,6 +747,20 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
             g_app.d2d_ctx->DrawBitmap(g_app.guest_cpu_bmp.Get(), dr, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
             drew = true;
         }
+    }
+
+    if (running && g_app.vm_input_focused) {
+        ComPtr<ID2D1SolidColorBrush> fbr;
+        g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x388BFD, 0.92f), &fbr);
+        D2D1_RECT_F fr = g_app.display_draw_rect;
+        g_app.d2d_ctx->DrawRoundedRectangle(D2D1::RoundedRect(fr, 4.0f, 4.0f), fbr.Get(), 2.2f);
+    }
+    if (g_app.drop_flash_frames > 0) {
+        g_app.drop_flash_frames--;
+        D2D1_RECT_F ov = D2D1::RectF(inner.left + 20, inner.bottom - 48, inner.right - 20, inner.bottom - 12);
+        DrawPanel(ov, 8.0f, D2D1::ColorF(0x12263F, 0.94f), D2D1::ColorF(0x58A6FF, 1.0f), 1.5f);
+        DrawTextBox(L"📂 " + g_app.toast, g_app.font_bold.Get(), D2D1::RectF(ov.left + 12, ov.top + 8, ov.right - 12, ov.bottom - 6),
+                    D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (drew && g_app.cpu_bmp_w > 0 && g_app.cpu_bmp_h > 0) {
@@ -829,44 +973,67 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     AddAndDrawButton({ D2D1::RectF(bx2, by2, bx2 + bw7, by2 + 30), L"💿 Pack ISO",
                        L"Folder-to-ISO Builder", L"Packs any folder into a real ISO-9660 .iso disc image!", BTN_PACK_ISO });
 
-    float y = by2 + 40;
-    // File & Folder Transfer + Drag-and-Drop Card
-    D2D1_RECT_F xfer = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 132);
+    float sc = g_app.ui.ui_scale;
+    float y = by2 + 38.0f * std::min(sc, 1.25f);
+    // File & Folder Transfer + Driverless Shared Folders Manager Card
+    size_t lf_show = std::min<size_t>(g_app.linked_folders.size(), 3);
+    float xfer_h = (156.0f + (float)lf_show * 28.0f) * std::min(sc, 1.3f);
+    D2D1_RECT_F xfer = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + xfer_h);
     DrawPanel(xfer, 10.0f, D2D1::ColorF(0x0E1624, 1.0f), D2D1::ColorF(0x388BFD, 0.65f));
-    DrawTextBox(L"HOST ↔ GUEST FILE & FOLDER TRANSFER  (Drag & Drop ANY File, Folder, ISO, or Disk onto this Window!)",
-                g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 10, xfer.right - 14, xfer.top + 28),
+    DrawTextBox(L"SHARED FOLDERS & DRAG-AND-DROP  (Driverless FAT32 Drive + WebDAV http://10.0.2.2:8088 + VirtIO-FS)",
+                g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 8, xfer.right - 14, xfer.top + 28 * sc),
                 D2D1::ColorF(0x79C0FF, 1.0f));
-    float fx = xfer.left + 14, fy = xfer.top + 32;
-    float fbw = (xfer.right - xfer.left - 28.0f - 30.0f) / 6.0f;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📤 Send File", L"Send File to Guest",
-                       L"Copies any host file into this VM's live VirtIO-FS / VBoxSharedFolders share.", BTN_SEND_FILE, 0, true });
+    float fx = xfer.left + 14, fy = xfer.top + 30.0f * std::min(sc, 1.25f);
+    float fbh = std::max(28.0f, 30.0f * std::min(sc, 1.25f));
+    float fbw = (xfer.right - xfer.left - 28.0f - 36.0f) / 7.0f;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), L"📤 File", L"Send File to Guest",
+                       L"Copies any host file into this VM's share and pushes it to noware-guest-agent.exe.", BTN_SEND_FILE, 0, true });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📁 Folder", L"Send Entire Folder to Guest",
-                       L"Recursively transfers a host folder (code, Docker project, media) into the guest share.", BTN_SEND_FOLDER, 0, false, false, true });
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), L"📁 + Folder", L"Link Host Shared Folder",
+                       L"Pick any host folder to link directly into this VM (no copying, R/W or Read-Only toggle).", BTN_SF_ADD_FOLDER, 0, false, false, true });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📂 Share", L"Open Shared Folder in Explorer",
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), g_app.ui.drop_folder_links ? L"🔗 Link" : L"📋 Copy",
+                       L"Folder Drag-and-Drop Mode", L"Switch between linking dropped folders in-place (zero disk copy) or copying files into the VM share.", BTN_SF_TOGGLE_DROP_MODE });
+    fx += fbw + 6;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), L"💾 Auto Drv", L"Sync Auto-Mapped Shared Drive",
+                       L"Packs shared files, linked folders, auto-map scripts (Win/macOS/Linux), and noware-guest-agent.exe into a zero-driver FAT32 drive!", BTN_SF_SYNC_DRIVE, 0, false, false, true });
+    fx += fbw + 6;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), L"🍎 Pack DMG", L"Export macOS UDIF .dmg Share",
+                       L"Builds a native Apple macOS UDIF (.dmg) containing your shared folders + macOS WebDAV auto-mount script!", BTN_SF_PACK_DMG });
+    fx += fbw + 6;
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), L"📂 Open", L"Open Shared Folder in Explorer",
                        L"Opens NoWareShare in Windows Explorer (live auto-watched!).", BTN_OPEN_SHARE });
     fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"📥 Export", L"Export Shared Files to Host",
-                       L"Copies guest-created files from NoWareShare to your Desktop or chosen host folder.", BTN_EXPORT_SHARE });
-    fx += fbw + 6;
     std::wstring clip_lbl = L"📋 " + Utf8ToW(noware::vbox::ShareModeName(g_app.clip_mode));
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), clip_lbl, L"VirtualBox Clipboard & DnD Mode",
-                       L"Cycles Bidirectional, HostToGuest, GuestToHost, or Disabled shared clipboard & drag-and-drop.", BTN_CLIP_MODE_CYCLE, 0, false, false, true });
-    fx += fbw + 6;
-    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + 30), L"⚡ Menu", L"Add 'Boot with NoWare' to Explorer",
-                       L"Adds 'Boot with NoWare' right-click menu to all 15 supported VM/disk/ISO/DMG formats!", BTN_REG_CONTEXT_MENU });
+    AddAndDrawButton({ D2D1::RectF(fx, fy, fx + fbw, fy + fbh), clip_lbl, L"Clipboard & DnD Mode",
+                       L"Cycles Bidirectional, HostToGuest, GuestToHost, or Disabled shared clipboard & drag-and-drop.", BTN_CLIP_MODE_CYCLE });
 
-    std::wstring slist = L"Shared with Guest (" + std::to_wstring(g_app.shared_items.size()) + L" items): ";
-    if (g_app.shared_items.empty()) {
-        slist += L"(Drag & drop files or folders anywhere onto NoWare to transfer instantly!)";
+    float ly = fy + fbh + 8.0f;
+    for (size_t i = 0; i < lf_show; ++i) {
+        const auto& lf = g_app.linked_folders[i];
+        float rh = 24.0f * std::min(sc, 1.2f);
+        D2D1_RECT_F row = D2D1::RectF(xfer.left + 14, ly, xfer.right - 14, ly + rh);
+        DrawPanel(row, 5.0f, D2D1::ColorF(0x121C2E, 1.0f), D2D1::ColorF(0x283850, 1.0f));
+        std::wstring ltxt = L"🔗 " + Utf8ToW(lf.name) + L"  →  " + lf.host_path;
+        DrawTextBox(ltxt, g_app.font_small.Get(), D2D1::RectF(row.left + 8, row.top + 3, row.right - 116, row.bottom - 2), D2D1::ColorF(0xE6EDF3, 1.0f));
+        AddAndDrawButton({ D2D1::RectF(row.right - 110, row.top + 2, row.right - 46, row.bottom - 2),
+                           lf.read_only ? L"RO" : L"R/W", L"Toggle Read-Only / Read-Write",
+                           L"Switches this linked shared folder between Read-Only and Read-Write.", BTN_SF_TOGGLE_RO, (int)i, false, false, !lf.read_only });
+        AddAndDrawButton({ D2D1::RectF(row.right - 42, row.top + 2, row.right - 4, row.bottom - 2),
+                           L"✕", L"Unlink Shared Folder", L"Removes this linked folder from the VM (host files are never deleted).", BTN_SF_REMOVE, (int)i, false, true });
+        ly += rh + 4.0f;
+    }
+
+    std::wstring slist = L"Shared Files (" + std::to_wstring(g_app.shared_items.size()) + L") • Linked (" + std::to_wstring(g_app.linked_folders.size()) + L"): ";
+    if (g_app.shared_items.empty() && g_app.linked_folders.empty()) {
+        slist += L"Drag & drop ANY file or folder onto NoWare! Run noware-guest-agent.exe inside guest for live Desktop drop & clipboard.";
     } else {
         for (size_t i = 0; i < g_app.shared_items.size() && i < 6; ++i) {
             if (i > 0) slist += L"  •  ";
             slist += (g_app.shared_items[i].is_directory ? L"📁 " : L"📄 ") + g_app.shared_items[i].name;
         }
     }
-    DrawTextBox(slist, g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 74, xfer.right - 14, xfer.bottom - 8), D2D1::ColorF(0xC9D1D9, 1.0f));
+    DrawTextBox(slist, g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, ly + 2, xfer.right - 14, xfer.bottom - 6), D2D1::ColorF(0xC9D1D9, 1.0f));
 
     y = xfer.bottom + 14;
     if (!g_app.browsed_files.empty()) {
@@ -1242,9 +1409,12 @@ void RenderFrame() {
     }
 
     float W = (float)g_app.width, H = (float)g_app.height;
-    float sidebar_w = (W < 1260.0f) ? 228.0f : 272.0f;
-    float right_w   = (W < 1260.0f) ? 242.0f : 284.0f;
-    float top_h = 62.0f, tab_h = 40.0f, status_h = 28.0f;
+    float sc = g_app.ui.ui_scale;
+    float sidebar_w = std::clamp(g_app.ui.sidebar_width * (0.85f + 0.15f * sc), 180.0f, W * 0.34f);
+    float right_w   = std::clamp(g_app.ui.inspector_width * (0.85f + 0.15f * sc), 210.0f, W * 0.35f);
+    float top_h = std::max(60.0f, 62.0f * std::min(sc, 1.35f));
+    float tab_h = std::max(38.0f, 40.0f * std::min(sc, 1.35f));
+    float status_h = std::max(26.0f, 28.0f * std::min(sc, 1.35f));
 
     g_app.buttons.clear();
     g_app.info_zones.clear();
@@ -1254,18 +1424,49 @@ void RenderFrame() {
 
     // ---- Top Command Bar ----
     DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
-    DrawPanel(D2D1::RectF(20, 20, 48, 48), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
-    DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, 21, 48, 48), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(std::wstring(L"NoWare v") + NOWARE_VERSION_WSTR, g_app.font_brand.Get(), D2D1::RectF(56, 17, sidebar_w - 6, 42), D2D1::ColorF(0xF0F6FC, 1.0f));
-    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"WORKSTATION • SMP • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(56, 39, sidebar_w - 6, 56), D2D1::ColorF(0x8B949E, 1.0f));
+    float logo_sz = std::min(32.0f, top_h - 24.0f);
+    float logo_y = 10.0f + (top_h - 10.0f - logo_sz) * 0.5f;
+    DrawPanel(D2D1::RectF(20, logo_y, 20 + logo_sz, logo_y + logo_sz), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
+    DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, logo_y + 1, 20 + logo_sz, logo_y + logo_sz), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    DrawTextBox(std::wstring(L"NoWare v") + NOWARE_VERSION_WSTR, g_app.font_brand.Get(), D2D1::RectF(28 + logo_sz, 14, sidebar_w - 6, 14 + 28 * sc), D2D1::ColorF(0xF0F6FC, 1.0f));
+    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"WORKSTATION • SMP • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(28 + logo_sz, top_h - 19 * std::min(sc, 1.25f), sidebar_w - 6, top_h - 2), D2D1::ColorF(0x8B949E, 1.0f));
 
-    float right_ctrl_x = W - 294.0f;
+    // Right-side utility controls: A- / 100% / A+ + Tray + Ctrl+K + Guide
+    float tb_y1 = 18.0f, tb_y2 = top_h - 8.0f;
+    float sbtn_w = 30.0f * std::min(sc, 1.2f);
+    float spct_w = 46.0f * std::min(sc, 1.25f);
+    float tray_w = 68.0f * std::min(sc, 1.2f);
+    float cmdk_w = 88.0f * std::min(sc, 1.2f);
+    float guid_w = 82.0f * std::min(sc, 1.2f);
+    float rx = W - 18.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - guid_w, tb_y1, rx, tb_y2), L"? Guide",
+                       L"Beginner Quick-Start Guide", L"Opens a friendly 4-step walkthrough of every NoWare feature.", BTN_GUIDE, 0, false, false, true });
+    rx -= guid_w + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - cmdk_w, tb_y1, rx, tb_y2), L"⌘ Ctrl+K",
+                       L"Quick Command Palette", L"Jump to any action (Import VMX, Snapshot, Inspect Disk, WSL Daemon) from the keyboard!", BTN_CMD_PALETTE });
+    rx -= cmdk_w + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - tray_w, tb_y1, rx, tb_y2), L"⬇ Tray",
+                       L"Minimize to System Tray", L"Keeps VMs & Docker running cleanly in the Windows notification tray.", BTN_MIN_TRAY });
+    rx -= tray_w + 8.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - sbtn_w, tb_y1, rx, tb_y2), L"A+",
+                       L"Increase UI & Text Size (Ctrl++)", L"Enlarges all UI fonts and panels smoothly (up to 175%).", BTN_SCALE_UP });
+    rx -= sbtn_w + 3.0f;
+    wchar_t pct_lbl[16]{};
+    swprintf_s(pct_lbl, L"%d%%", (int)std::lround(sc * 100.0f));
+    AddAndDrawButton({ D2D1::RectF(rx - spct_w, tb_y1, rx, tb_y2), pct_lbl,
+                       L"Reset UI Scale to 100% (Ctrl+0)", L"Click or press Ctrl+0 to reset text & UI scaling back to 100%.", BTN_SCALE_RESET, 0, false, false, std::fabs(sc - 1.0f) > 0.01f });
+    rx -= spct_w + 3.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - sbtn_w, tb_y1, rx, tb_y2), L"A-",
+                       L"Decrease UI & Text Size (Ctrl+-)", L"Shrinks UI fonts and panels cleanly (down to 75%).", BTN_SCALE_DOWN });
+    float right_ctrl_x = rx - sbtn_w - 8.0f;
+
     float bx = sidebar_w + 10.0f;
     auto top_btn = [&](int id, const std::wstring& lbl, float bw, const std::wstring& tt, const std::wstring& tb,
                        bool pri = false, bool dan = false, bool acc = false) {
-        if (bx + bw > right_ctrl_x - 8.0f) return; // Keep toolbar crisp & never overlap right utility controls!
-        AddAndDrawButton({ D2D1::RectF(bx, 20, bx + bw, 52), lbl, tt, tb, id, 0, pri, dan, acc });
-        bx += bw + 6.0f;
+        float sbw = bw * std::min(sc, 1.25f);
+        if (bx + sbw > right_ctrl_x) return; // Keep toolbar crisp & never overlap right utility controls!
+        AddAndDrawButton({ D2D1::RectF(bx, tb_y1, bx + sbw, tb_y2), lbl, tt, tb, id, 0, pri, dan, acc });
+        bx += sbw + 6.0f;
     };
     top_btn(BTN_POWER_TOGGLE, running ? L"■ Stop VM" : L"▶ Power On", 98.0f,
             running ? L"Power Off VM" : L"Power On VM",
@@ -1287,25 +1488,34 @@ void RenderFrame() {
     top_btn(BTN_LINKED_CLONE, L"🧬 Clone", 68.0f,
             L"Instant Linked Clone", L"Clones this VM using zero-space .nwdiff Copy-on-Write overlays!");
 
-    AddAndDrawButton({ D2D1::RectF(W - 294, 20, W - 222, 52), L"⬇ Tray",
-                       L"Minimize to System Tray", L"Keeps VMs & Docker running cleanly in the Windows notification tray.", BTN_MIN_TRAY });
-    AddAndDrawButton({ D2D1::RectF(W - 216, 20, W - 120, 52), L"⌘ Ctrl+K",
-                       L"Quick Command Palette", L"Jump to any action (Import VMX, Snapshot, Inspect Disk, WSL Daemon) from the keyboard!", BTN_CMD_PALETTE });
-    AddAndDrawButton({ D2D1::RectF(W - 112, 20, W - 20, 52), L"? Guide",
-                       L"Beginner Quick-Start Guide", L"Opens a friendly 4-step walkthrough of every NoWare feature.", BTN_GUIDE, 0, false, false, true });
-
-    // ---- Left Sidebar ----
+    // ---- Left Sidebar & Draggable Splitters ----
     D2D1_RECT_F side_r = D2D1::RectF(10, top_h + 10, sidebar_w, H - status_h - 10);
+    g_app.left_split_rect  = D2D1::RectF(sidebar_w, top_h + 14, sidebar_w + 10.0f, H - status_h - 14);
+    g_app.right_split_rect = D2D1::RectF(W - right_w - 10.0f, top_h + 14, W - right_w, H - status_h - 14);
     DrawPanel(side_r, 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
-    DrawTextBox(L"VIRTUAL MACHINES", g_app.font_small.Get(), D2D1::RectF(side_r.left + 16, side_r.top + 14, side_r.right - 92, side_r.top + 32), D2D1::ColorF(0x7D8590, 1.0f));
-    AddAndDrawButton({ D2D1::RectF(side_r.right - 88, side_r.top + 9, side_r.right - 12, side_r.top + 33), L"+ New VM",
+    auto draw_splitter = [&](const D2D1_RECT_F& sr, bool active) {
+        bool hov = (g_app.mouse_x >= sr.left && g_app.mouse_x <= sr.right && g_app.mouse_y >= sr.top && g_app.mouse_y <= sr.bottom);
+        if (hov || active) {
+            ComPtr<ID2D1SolidColorBrush> sbr;
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x58A6FF, active ? 0.9f : 0.45f), &sbr);
+            float cx = (sr.left + sr.right) * 0.5f;
+            g_app.d2d_ctx->DrawLine(D2D1::Point2F(cx, sr.top + 24), D2D1::Point2F(cx, sr.bottom - 24), sbr.Get(), 2.5f);
+        }
+    };
+    draw_splitter(g_app.left_split_rect, g_app.dragging_left_split);
+    draw_splitter(g_app.right_split_rect, g_app.dragging_right_split);
+
+    float card_h = std::max(66.0f, 68.0f * std::min(sc, 1.35f));
+    float host_h = std::max(132.0f, 138.0f * std::min(sc, 1.35f));
+    DrawTextBox(L"VIRTUAL MACHINES", g_app.font_small.Get(), D2D1::RectF(side_r.left + 14, side_r.top + 12, side_r.right - 92 * std::min(sc, 1.25f), side_r.top + 32 * sc), D2D1::ColorF(0x7D8590, 1.0f));
+    AddAndDrawButton({ D2D1::RectF(side_r.right - 88 * std::min(sc, 1.25f), side_r.top + 9, side_r.right - 12, side_r.top + 9 + 24 * std::min(sc, 1.25f)), L"+ New VM",
                        L"Beginner New VM Wizard", L"Creates & saves a new .nwvm profile (Alpine Linux, Docker Box, FreeDOS, or Windows 11).", BTN_NEW_VM, 0, true });
 
     g_app.vm_rects.clear();
-    float vy = side_r.top + 38.0f;
+    float vy = side_r.top + 38.0f * std::min(sc, 1.25f);
     for (int i = 0; i < (int)g_app.vms.size(); ++i) {
-        if (vy + 70 > side_r.bottom - 150) break;
-        D2D1_RECT_F card = D2D1::RectF(side_r.left + 10, vy, side_r.right - 10, vy + 68);
+        if (vy + card_h > side_r.bottom - host_h - 16) break;
+        D2D1_RECT_F card = D2D1::RectF(side_r.left + 10, vy, side_r.right - 10, vy + card_h);
         g_app.vm_rects.push_back(card);
         bool sel = (i == g_app.selected_vm);
         bool vm_on = g_app.vms[i]->machine && g_app.vms[i]->machine->GetTelemetry().running;
@@ -1315,16 +1525,17 @@ void RenderFrame() {
 
         ComPtr<ID2D1SolidColorBrush> dot_br;
         g_app.d2d_ctx->CreateSolidColorBrush(vm_on ? D2D1::ColorF(0x3FB950, 1.0f) : D2D1::ColorF(0x484F58, 1.0f), &dot_br);
-        g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 16, card.top + 22), 4.5f, 4.5f), dot_br.Get());
-        DrawTextBox(g_app.vms[i]->name, g_app.font_bold.Get(), D2D1::RectF(card.left + 28, card.top + 11, card.right - 68, card.top + 32), D2D1::ColorF(0xF0F6FC, 1.0f));
-        DrawPanel(D2D1::RectF(card.right - 66, card.top + 10, card.right - 8, card.top + 29), 6.0f, D2D1::ColorF(0x1F6FEB, 0.22f), D2D1::ColorF(0x58A6FF, 0.5f));
-        DrawTextBox(g_app.vms[i]->badge, g_app.font_small.Get(), D2D1::RectF(card.right - 66, card.top + 12, card.right - 8, card.top + 28), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-        DrawTextBox(g_app.vms[i]->subtitle, g_app.font_small.Get(), D2D1::RectF(card.left + 28, card.top + 36, card.right - 10, card.top + 58), D2D1::ColorF(0x8B949E, 1.0f));
-        vy += 76.0f;
+        g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 16, card.top + 20 * std::min(sc, 1.2f)), 4.5f, 4.5f), dot_br.Get());
+        float bdw = 58.0f * std::min(sc, 1.25f);
+        DrawTextBox(g_app.vms[i]->name, g_app.font_bold.Get(), D2D1::RectF(card.left + 26, card.top + 9, card.right - bdw - 12, card.top + card_h * 0.54f), D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawPanel(D2D1::RectF(card.right - bdw - 8, card.top + 9, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), 6.0f, D2D1::ColorF(0x1F6FEB, 0.22f), D2D1::ColorF(0x58A6FF, 0.5f));
+        DrawTextBox(g_app.vms[i]->badge, g_app.font_small.Get(), D2D1::RectF(card.right - bdw - 8, card.top + 10, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER, true);
+        DrawTextBox(g_app.vms[i]->subtitle, g_app.font_small.Get(), D2D1::RectF(card.left + 26, card.top + card_h * 0.54f, card.right - 10, card.bottom - 5), D2D1::ColorF(0x8B949E, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        vy += card_h + 8.0f;
     }
 
     // Host Hypervisor Engine Card
-    D2D1_RECT_F host_card = D2D1::RectF(side_r.left + 10, side_r.bottom - 140, side_r.right - 10, side_r.bottom - 10);
+    D2D1_RECT_F host_card = D2D1::RectF(side_r.left + 10, side_r.bottom - host_h, side_r.right - 10, side_r.bottom - 10);
     DrawPanel(host_card, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), g_app.ring0_ok ? D2D1::ColorF(0x238636, 0.8f) : D2D1::ColorF(0xD29922, 0.8f));
     g_app.info_zones.push_back({ host_card, L"Host Hypervisor Engine", L"Ring-0 Intel VT-x/EPT kernel driver (noware_hv.sys) runs bare-metal with Hyper-V Off, with WHPX fallback." });
     DrawTextBox(L"HYPERVISOR ENGINE", g_app.font_small.Get(), D2D1::RectF(host_card.left + 12, host_card.top + 10, host_card.right - 12, host_card.top + 26),
@@ -1374,20 +1585,24 @@ void RenderFrame() {
     // ---- Right Live Telemetry Inspector ----
     D2D1_RECT_F insp = D2D1::RectF(W - right_w, top_h + 10, W - 10, H - status_h - 10);
     DrawPanel(insp, 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
-    DrawTextBox(L"LIVE TELEMETRY & MEMORY", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 12, insp.right - 14, insp.top + 28), D2D1::ColorF(0x7D8590, 1.0f));
+    float hdr_h = std::max(18.0f, 18.0f * sc);
+    DrawTextBox(L"LIVE TELEMETRY & MEMORY", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 10, insp.right - 14, insp.top + 10 + hdr_h), D2D1::ColorF(0x7D8590, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
 
     if (cur) {
         // ---- Interactive Guest Memory (RAM) Slider + Custom MB Input Card ----
-        float py = insp.top + 34.0f;
-        D2D1_RECT_F rcard = D2D1::RectF(insp.left + 12, py, insp.right - 12, py + 84.0f);
+        float py = insp.top + 14.0f + hdr_h;
+        float rcard_h = std::max(84.0f, 84.0f * std::min(sc, 1.25f));
+        D2D1_RECT_F rcard = D2D1::RectF(insp.left + 12, py, insp.right - 12, py + rcard_h);
         DrawPanel(rcard, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x232D3F, 1.0f));
 
+        float mb_box_w = std::max(88.0f, 86.0f * std::min(sc, 1.25f));
+        float mb_box_h = std::max(22.0f, 22.0f * std::min(sc, 1.3f));
         wchar_t ram_hdr[64]{};
         swprintf_s(ram_hdr, L"RAM (%.2f GB)", (double)cur->config.memory_mb / 1024.0);
-        DrawTextBox(ram_hdr, g_app.font_bold.Get(), D2D1::RectF(rcard.left + 10, rcard.top + 8, rcard.right - 98, rcard.top + 28), D2D1::ColorF(0x79C0FF, 1.0f));
+        DrawTextBox(ram_hdr, g_app.font_bold.Get(), D2D1::RectF(rcard.left + 10, rcard.top + 7, rcard.right - mb_box_w - 14, rcard.top + 7 + mb_box_h), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
 
         // Editable Custom MB Box (click to type custom MB value & press Enter!)
-        g_app.ram_input_rect = D2D1::RectF(rcard.right - 94, rcard.top + 6, rcard.right - 8, rcard.top + 28);
+        g_app.ram_input_rect = D2D1::RectF(rcard.right - mb_box_w - 8, rcard.top + 6, rcard.right - 8, rcard.top + 6 + mb_box_h);
         DrawPanel(g_app.ram_input_rect, 5.0f,
                   g_app.editing_ram ? D2D1::ColorF(0x162235, 1.0f) : D2D1::ColorF(0x151C28, 1.0f),
                   g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x313D52, 1.0f),
@@ -1396,13 +1611,13 @@ void RenderFrame() {
             ? (g_app.ram_input_text + (((g_app.frame_counter / 25) % 2 == 0) ? L"|" : L""))
             : (std::to_wstring(cur->config.memory_mb) + L" MB");
         DrawTextBox(box_txt, g_app.font_mono.Get(),
-                    D2D1::RectF(g_app.ram_input_rect.left + 4, g_app.ram_input_rect.top + 4, g_app.ram_input_rect.right - 4, g_app.ram_input_rect.bottom - 2),
+                    D2D1::RectF(g_app.ram_input_rect.left + 3, g_app.ram_input_rect.top + 3, g_app.ram_input_rect.right - 3, g_app.ram_input_rect.bottom - 1),
                     g_app.editing_ram ? D2D1::ColorF(0xF0F6FC, 1.0f) : D2D1::ColorF(0xE6EDF3, 1.0f),
-                    DWRITE_TEXT_ALIGNMENT_CENTER);
+                    DWRITE_TEXT_ALIGNMENT_CENTER, true);
         g_app.info_zones.push_back({ g_app.ram_input_rect, L"Custom Memory (MB)", L"Click to type any custom RAM size (128 – 2816 MB), then press Enter to apply!" });
 
         // Draggable Slider Track + Glowing Thumb
-        float sl_l = rcard.left + 12.0f, sl_r = rcard.right - 12.0f, sl_cy = rcard.top + 48.0f;
+        float sl_l = rcard.left + 12.0f, sl_r = rcard.right - 12.0f, sl_cy = rcard.top + mb_box_h + 24.0f;
         g_app.ram_slider_rect = D2D1::RectF(sl_l, sl_cy - 11.0f, sl_r, sl_cy + 11.0f);
         g_app.info_zones.push_back({ g_app.ram_slider_rect, L"Memory Slider (128 – 2816 MB)", L"Click or drag smoothly to adjust guest RAM in 64 MB steps, or click the MB box above for any exact custom value." });
 
@@ -1424,10 +1639,11 @@ void RenderFrame() {
         }
 
         // Scale ticks under slider
-        DrawTextBox(L"128M", g_app.font_small.Get(), D2D1::RectF(sl_l, rcard.top + 62, sl_l + 42, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
-        DrawTextBox(L"1G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.30f, rcard.top + 62, sl_l + (sl_r - sl_l) * 0.30f + 32, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
-        DrawTextBox(L"2G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.67f, rcard.top + 62, sl_l + (sl_r - sl_l) * 0.67f + 32, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f));
-        DrawTextBox(L"2.75G",g_app.font_small.Get(), D2D1::RectF(sl_r - 44, rcard.top + 62, sl_r, rcard.bottom - 2), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        float tick_y = sl_cy + 11.0f;
+        DrawTextBox(L"128M", g_app.font_small.Get(), D2D1::RectF(sl_l, tick_y, sl_l + 48 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"1G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.30f, tick_y, sl_l + (sl_r - sl_l) * 0.30f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"2G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.65f, tick_y, sl_l + (sl_r - sl_l) * 0.65f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"2.75G",g_app.font_small.Get(), D2D1::RectF(sl_r - 52 * sc, tick_y, sl_r, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING, true);
 
         // vCPUs + Quick Custom RAM button row
         float row2_y = rcard.bottom + 6.0f;
@@ -1441,8 +1657,8 @@ void RenderFrame() {
                            L"Custom Guest Memory", L"Type any exact custom RAM size in megabytes (128 – 2816 MB).",
                            BTN_RAM_CUSTOM, 0, g_app.editing_ram });
 
-        float sy = row2_y + 34.0f;
-        D2D1_RECT_F sbox = D2D1::RectF(insp.left + 12, sy, insp.right - 12, sy + 142.0f);
+        float sy = row2_y + 34.0f * std::min(sc, 1.25f);
+        D2D1_RECT_F sbox = D2D1::RectF(insp.left + 12, sy, insp.right - 12, sy + 144.0f * std::min(sc, 1.35f));
         DrawPanel(sbox, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
         wchar_t stats[512]{};
         swprintf_s(stats,
@@ -1464,9 +1680,9 @@ void RenderFrame() {
 
         // Sparkline
         float gy = sbox.bottom + 8.0f;
-        D2D1_RECT_F graph = D2D1::RectF(insp.left + 12, gy, insp.right - 12, gy + 78.0f);
+        D2D1_RECT_F graph = D2D1::RectF(insp.left + 12, gy, insp.right - 12, gy + std::max(78.0f, 78.0f * std::min(sc, 1.25f)));
         DrawPanel(graph, 8.0f, D2D1::ColorF(0x0A0E16, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
-        DrawTextBox(L"LIVE CPU / VM-EXIT PULSE", g_app.font_small.Get(), D2D1::RectF(graph.left + 10, graph.top + 6, graph.right - 10, graph.top + 22), D2D1::ColorF(0x58A6FF, 1.0f));
+        DrawTextBox(L"LIVE CPU / VM-EXIT PULSE", g_app.font_small.Get(), D2D1::RectF(graph.left + 10, graph.top + 6, graph.right - 10, graph.top + 6 + hdr_h), D2D1::ColorF(0x58A6FF, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
         if (cur->exit_history.size() >= 2) {
             uint64_t max_v = 20;
             for (uint64_t v : cur->exit_history) max_v = std::max(max_v, v);
@@ -1549,6 +1765,20 @@ bool PickSaveFile(const wchar_t* filter, const wchar_t* def_ext, const wchar_t* 
     return false;
 }
 
+bool PickFolder(const wchar_t* title, std::wstring& out_path) {
+    BROWSEINFOW bi{};
+    bi.hwndOwner = g_app.hwnd;
+    bi.lpszTitle = title;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return false;
+    wchar_t buf[MAX_PATH]{};
+    bool ok = (SHGetPathFromIDListW(pidl, buf) != FALSE);
+    CoTaskMemFree(pidl);
+    if (ok) out_path = buf;
+    return ok;
+}
+
 void MinimizeToTray() {
     if (!g_app.tray_added) {
         g_app.tray_nid.cbSize = sizeof(g_app.tray_nid);
@@ -1609,6 +1839,10 @@ void HandleDroppedPath(const std::wstring& path);
 
 void HandleButtonClick(int id, int tag = 0) {
     if (id != BTN_RAM_CUSTOM && g_app.editing_ram) CommitRamEdit();
+    g_app.vm_input_focused = false;
+    if (id == BTN_SCALE_DOWN)  { SetUiScale(g_app.ui.ui_scale - 0.10f); return; }
+    if (id == BTN_SCALE_RESET) { SetUiScale(1.0f); return; }
+    if (id == BTN_SCALE_UP)    { SetUiScale(g_app.ui.ui_scale + 0.10f); return; }
     if (id == BTN_GUIDE) { g_app.show_palette = false; g_app.show_guide = !g_app.show_guide; return; }
     if (id == BTN_CLOSE_GUIDE) { g_app.show_guide = false; return; }
     if (id == BTN_CMD_PALETTE) { g_app.show_guide = false; g_app.show_palette = !g_app.show_palette; return; }
@@ -1638,6 +1872,11 @@ void HandleButtonClick(int id, int tag = 0) {
             g_app.cached_shared_handle = nullptr; g_app.guest_dxgi_bmp.Reset(); g_app.guest_cpu_bmp.Reset(); g_app.last_fb_gen = 0;
             g_app.toast = L"Powered off: " + cur->name;
         } else {
+            // Automatically map & sync the driverless Shared Drive (FAT32 + WebDAV + macOS .dmg if macOS) on every Power On!
+            SyncVmSharedBridge();
+            uint32_t auto_shared_cnt = 0;
+            SyncDriverlessShareDrive(cur, &auto_shared_cnt, nullptr);
+
             { std::lock_guard<std::mutex> lk(cur->serial_mtx); cur->serial_log.clear(); }
             cur->exit_history.clear(); cur->last_exits = 0; g_app.last_fb_gen = 0;
             cur->machine = std::make_unique<noware::vmm::VmMachine>(cur->config);
@@ -1649,7 +1888,10 @@ void HandleButtonClick(int id, int tag = 0) {
             });
             std::string err;
             if (!cur->machine->Start(&err)) { g_app.toast = L"Start failed: " + Utf8ToW(err); cur->machine.reset(); }
-            else { g_app.active_tab = ViewTab::Display; g_app.toast = L"GUI Boot running: " + cur->name + L" on " + Utf8ToW(cur->machine->GetTelemetry().accel_name); }
+            else {
+                g_app.active_tab = ViewTab::Display;
+                g_app.toast = L"GUI Boot running: " + cur->name + L" • Auto-mapped Shared Drive (" + std::to_wstring(auto_shared_cnt) + L" files + :8088 WebDAV)!";
+            }
         }
     } else if (id == BTN_PAUSE && cur->machine) {
         bool p = !cur->machine->GetTelemetry().paused;
@@ -1661,10 +1903,16 @@ void HandleButtonClick(int id, int tag = 0) {
             std::wstring low = file;
             std::transform(low.begin(), low.end(), low.begin(), ::towlower);
             if (low.ends_with(L".dmg")) {
+                cur->config.firmware = noware::FirmwareMode::Uefi;
+                cur->config.enable_usb_xhci = true;
                 noware::DiskAttachment da{}; da.path = file; da.bus = "virtio-scsi"; da.lun = (int)cur->config.disks.size(); da.use_cow_overlay = true;
                 cur->config.disks.push_back(da);
                 noware::features::InspectDisk(file, g_app.inspection); g_app.has_inspection = true;
-                g_app.toast = L"Mounted Apple macOS DMG (" + Utf8ToW(g_app.inspection.disk_info.subtype) + L", Safe CoW)!";
+                std::string fst, berr;
+                if (noware::v13::ListImageFiles(file, fst, g_app.browsed_files, &berr)) {
+                    g_app.browsed_fs_type = fst; g_app.browsed_image_path = file;
+                }
+                g_app.toast = L"Mounted Apple macOS DMG (" + Utf8ToW(g_app.inspection.disk_info.subtype) + L", UEFI + CoW + Auto Share)!";
             } else {
                 std::string os = noware::features::DetectOsFromIso(file, cur->config);
                 g_app.toast = L"Smart Auto-Detect: " + Utf8ToW(os) + L" mounted!";
@@ -1979,6 +2227,64 @@ void HandleButtonClick(int id, int tag = 0) {
         Sleep(400);
         RefreshHostStatus();
         g_app.toast = L"Registered NoWare as Windows Docker Engine Replacement (DOCKER_HOST + context 'noware' + docker-compose.yml)!";
+    } else if (id == BTN_SF_ADD_FOLDER) {
+        std::wstring folder;
+        if (PickFolder(L"Select a Host Folder to Link as a Live Shared Folder", folder)) {
+            size_t sl = folder.find_last_of(L"\\/");
+            std::wstring wname = (sl != std::wstring::npos && sl + 1 < folder.size()) ? folder.substr(sl + 1) : L"SharedFolder";
+            int n = WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            std::string name8(n > 1 ? n - 1 : 0, '\0');
+            if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), -1, name8.data(), n - 1, nullptr, nullptr);
+            if (name8.empty()) name8 = "SharedFolder";
+            noware::vbox::SharedFolderEntry sf{};
+            sf.name = name8; sf.host_path = folder; sf.auto_mount = true; sf.read_only = false;
+            noware::vbox::AddSharedFolder(cur->config.id, sf);
+            SyncVmSharedBridge();
+            g_app.toast = L"Linked live Shared Folder '" + wname + L"' (R/W, WebDAV http://10.0.2.2:8088 + Sync Drv ready)!";
+        }
+    } else if (id == BTN_SF_TOGGLE_DROP_MODE) {
+        g_app.ui.drop_folder_links = !g_app.ui.drop_folder_links;
+        noware::share::SaveUiSettings(g_app.ui);
+        g_app.toast = g_app.ui.drop_folder_links
+            ? L"Folder Drag-and-Drop Mode: LINK IN-PLACE (zero duplicate disk usage!)"
+            : L"Folder Drag-and-Drop Mode: COPY INTO VM SHARE (isolated copy)";
+    } else if (id == BTN_SF_TOGGLE_RO) {
+        if (tag >= 0 && tag < (int)g_app.linked_folders.size()) {
+            auto sf = g_app.linked_folders[tag];
+            sf.read_only = !sf.read_only;
+            noware::vbox::AddSharedFolder(cur->config.id, sf);
+            SyncVmSharedBridge();
+            g_app.toast = L"Shared Folder '" + Utf8ToW(sf.name) + L"' -> " + (sf.read_only ? L"Read-Only (RO)" : L"Read-Write (R/W)");
+        }
+    } else if (id == BTN_SF_REMOVE) {
+        if (tag >= 0 && tag < (int)g_app.linked_folders.size()) {
+            std::string nm = g_app.linked_folders[tag].name;
+            noware::vbox::RemoveSharedFolder(cur->config.id, nm);
+            SyncVmSharedBridge();
+            g_app.toast = L"Unlinked Shared Folder '" + Utf8ToW(nm) + L"' (host files untouched).";
+        }
+    } else if (id == BTN_SF_SYNC_DRIVE) {
+        uint32_t fcnt = 0; std::string serr;
+        if (SyncDriverlessShareDrive(cur, &fcnt, &serr)) {
+            g_app.toast = L"Auto-mapped Shared Drive synced (" + std::to_wstring(fcnt) + L" files + Win/macOS/Linux mount scripts + Guest Agent)!";
+        } else {
+            g_app.toast = L"Share Drive sync failed: " + Utf8ToW(serr);
+        }
+    } else if (id == BTN_SF_PACK_DMG) {
+        std::wstring outDmg;
+        if (PickSaveFile(L"Apple macOS Disk Image (*.dmg)\0*.dmg\0", L"dmg", (cur->config.id + L"_share.dmg").c_str(), outDmg)) {
+            std::wstring sdir = noware::features::GetVmShareDir(cur->config.id);
+            g_app.linked_folders = noware::vbox::LoadSharedFolders(cur->config.id);
+            std::vector<noware::share::LinkedFolder> lfs;
+            for (const auto& f : g_app.linked_folders) lfs.push_back({ f.name, f.host_path, f.read_only, f.auto_mount });
+            uint32_t fcnt = 0; std::string serr;
+            if (noware::share::BuildMacOsDmgShareImage(outDmg, sdir, lfs, L"", 36, &fcnt, &serr)) {
+                noware::features::InspectDisk(outDmg, g_app.inspection); g_app.has_inspection = true;
+                g_app.toast = L"Built Apple macOS UDIF .dmg Share (" + std::to_wstring(fcnt) + L" files + macOS auto-mount script) -> " + outDmg;
+            } else {
+                g_app.toast = L"Pack macOS DMG failed: " + Utf8ToW(serr);
+            }
+        }
     } else if (id == BTN_SEND_FILE) {
         std::wstring file;
         if (PickFile(L"All Files (*.*)\0*.*\0", file)) {
@@ -2095,13 +2401,14 @@ void HandleButtonClick(int id, int tag = 0) {
         }
     } else if (id == BTN_NEW_VM) {
         struct Preset { const wchar_t* id; const wchar_t* name; const wchar_t* badge; const wchar_t* sub; uint32_t vcpus; uint64_t ram; };
-        Preset presets[4] = {
-            { L"alpine-linux", L"Alpine Linux 3.24", L"LINUX", L"512 MB • VirtIO • Fast Boot", 2, 512 },
-            { L"docker-box",   L"Docker Engine Box", L"DOCKER", L"1024 MB • SLIRP NAT • Vsock", 2, 1024 },
-            { L"freedos-retro",L"FreeDOS / x86 Retro", L"BIOS", L"256 MB • Soft-x86 / VT-x", 1, 256 },
-            { L"win-workstation", L"Windows Dev Box", L"WIN11", L"2048 MB • UEFI + vTPM 2.0", 4, 2048 },
+        Preset presets[5] = {
+            { L"macos-workstation", L"macOS (DMG / APFS)", L"macOS", L"2048 MB • UEFI + DMG + Auto Share", 2, 2048 },
+            { L"alpine-linux",      L"Alpine Linux 3.24",  L"LINUX", L"512 MB • VirtIO • Fast Boot", 2, 512 },
+            { L"docker-box",        L"Docker Engine Box",  L"DOCKER", L"1024 MB • SLIRP NAT • Vsock", 2, 1024 },
+            { L"freedos-retro",     L"FreeDOS / x86 Retro",L"BIOS",  L"256 MB • Soft-x86 / VT-x", 1, 256 },
+            { L"win-workstation",   L"Windows Dev Box",    L"WIN11", L"2048 MB • UEFI + vTPM 2.0", 4, 2048 },
         };
-        const auto& pr = presets[g_app.new_vm_preset_idx++ % 4];
+        const auto& pr = presets[g_app.new_vm_preset_idx++ % 5];
         auto vm = std::make_unique<ManagedVm>();
         vm->name = pr.name;
         vm->badge = pr.badge;
@@ -2340,11 +2647,22 @@ void HandleDroppedPath(const std::wstring& path) {
     if (low.ends_with(L".vhd") || low.ends_with(L".vhdx") || low.ends_with(L".vmdk") ||
         low.ends_with(L".qcow2") || low.ends_with(L".vdi") || low.ends_with(L".dmg") ||
         low.ends_with(L".img") || low.ends_with(L".raw") || low.ends_with(L".flp")) {
+        if (low.ends_with(L".dmg")) {
+            cur->config.firmware = noware::FirmwareMode::Uefi;
+            cur->config.enable_usb_xhci = true;
+        }
         noware::DiskAttachment da{}; da.path = path; da.bus = "virtio-scsi"; da.lun = (int)cur->config.disks.size(); da.use_cow_overlay = true;
         cur->config.disks.push_back(da);
         if (cur->machine && cur->machine->GetTelemetry().running) cur->machine->HotAttachDisk(da.lun, path, true, &err);
         noware::features::InspectDisk(path, g_app.inspection); g_app.has_inspection = true;
-        g_app.toast = (low.ends_with(L".dmg") ? L"Attached Apple macOS DMG (Safe CoW): " : L"Attached virtual disk (Safe CoW): ") + path;
+        if (low.ends_with(L".dmg")) {
+            std::string fst, berr;
+            if (noware::v13::ListImageFiles(path, fst, g_app.browsed_files, &berr)) {
+                g_app.browsed_fs_type = fst; g_app.browsed_image_path = path;
+            }
+        }
+        g_app.drop_flash_frames = 150;
+        g_app.toast = (low.ends_with(L".dmg") ? L"Mounted Apple macOS DMG (UEFI + Safe CoW + Auto Share): " : L"Attached virtual disk (Safe CoW): ") + path;
         return;
     }
     if (low.ends_with(L"docker-compose.yml") || low.ends_with(L"docker-compose.yaml") || low.ends_with(L"compose.yml") || low.ends_with(L"dockerfile")) {
@@ -2366,11 +2684,37 @@ void HandleDroppedPath(const std::wstring& path) {
         return;
     }
 
-    // Any other file or entire folder -> Transfer recursively to VM's VirtIO-FS Shared Folder!
+    // Any other file or entire folder -> Link folder in-place (if enabled) OR copy into VM share + notify Guest Agent!
+    DWORD attr = GetFileAttributesW(path.c_str());
+    bool is_dir = (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    if (is_dir && g_app.ui.drop_folder_links) {
+        size_t sl = path.find_last_of(L"\\/");
+        std::wstring wname = (sl != std::wstring::npos && sl + 1 < path.size()) ? path.substr(sl + 1) : L"SharedFolder";
+        int n = WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        std::string name8(n > 1 ? n - 1 : 0, '\0');
+        if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), -1, name8.data(), n - 1, nullptr, nullptr);
+        noware::vbox::SharedFolderEntry sf{};
+        sf.name = name8.empty() ? "SharedFolder" : name8;
+        sf.host_path = path; sf.auto_mount = true; sf.read_only = false;
+        noware::vbox::AddSharedFolder(cur->config.id, sf);
+        SyncVmSharedBridge();
+        g_app.drop_flash_frames = 150;
+        g_app.toast = L"Linked Shared Folder '" + wname + L"' (R/W, zero copy • http://10.0.2.2:8088)!";
+        return;
+    }
+
     uint64_t files = 0, bytes = 0;
     if (noware::features::TransferToVmShare(cur->config.id, path, &files, &bytes, &err)) {
         g_app.shared_items = noware::features::ListVmShareItems(cur->config.id);
-        g_app.toast = L"Drag & Drop transferred " + std::to_wstring(files) + L" file(s) (" + std::to_wstring(bytes / 1024) + L" KB) to guest VirtIO-FS share!";
+        SyncVmSharedBridge();
+        size_t sl = path.find_last_of(L"\\/");
+        std::wstring wbase = (sl != std::wstring::npos) ? path.substr(sl + 1) : path;
+        int n = WideCharToMultiByte(CP_UTF8, 0, wbase.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        std::string base8(n > 1 ? n - 1 : 0, '\0');
+        if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wbase.c_str(), -1, base8.data(), n - 1, nullptr, nullptr);
+        if (!is_dir && !base8.empty()) g_app.share_bridge.NotifyFileDropped(base8);
+        g_app.drop_flash_frames = 150;
+        g_app.toast = L"Drag & Drop shared " + std::to_wstring(files) + L" file(s) (" + std::to_wstring(bytes / 1024) + L" KB) -> Guest Share & Desktop Agent!";
     } else {
         g_app.toast = L"Drop transfer failed: " + Utf8ToW(err);
     }
@@ -2397,6 +2741,7 @@ void ForwardGuestMouse(float x, float y, uint8_t buttons, int wheel_delta = 0) {
     uint16_t abs_x = (uint16_t)std::clamp<int>((int)(((x - r.left) / rw) * 65535.0f), 0, 65535);
     uint16_t abs_y = (uint16_t)std::clamp<int>((int)(((y - r.top) / rh) * 65535.0f), 0, 65535);
     cur->machine->SendMouse(dx, dy, abs_x, abs_y, buttons, wheel_delta);
+    g_app.share_bridge.PushMouse(abs_x, abs_y, buttons, wheel_delta);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2412,9 +2757,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_SETCURSOR: {
+            if (LOWORD(lp) == HTCLIENT) {
+                bool on_split = g_app.dragging_left_split || g_app.dragging_right_split
+                    || (g_app.mouse_x >= g_app.left_split_rect.left && g_app.mouse_x <= g_app.left_split_rect.right &&
+                        g_app.mouse_y >= g_app.left_split_rect.top  && g_app.mouse_y <= g_app.left_split_rect.bottom)
+                    || (g_app.mouse_x >= g_app.right_split_rect.left && g_app.mouse_x <= g_app.right_split_rect.right &&
+                        g_app.mouse_y >= g_app.right_split_rect.top  && g_app.mouse_y <= g_app.right_split_rect.bottom);
+                if (on_split) {
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                    return TRUE;
+                }
+            }
+            break;
+        }
+
         case WM_MOUSEMOVE: {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             g_app.mouse_x = x; g_app.mouse_y = y;
+            if (g_app.dragging_left_split) {
+                g_app.ui.sidebar_width = std::clamp(x, 180.0f, (float)g_app.width * 0.34f);
+                return 0;
+            }
+            if (g_app.dragging_right_split) {
+                g_app.ui.inspector_width = std::clamp((float)g_app.width - x, 210.0f, (float)g_app.width * 0.35f);
+                return 0;
+            }
             if (g_app.dragging_ram_slider) {
                 ApplyRamFromSliderX(x);
                 return 0;
@@ -2452,8 +2820,36 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_LBUTTONDBLCLK: {
+            float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            const auto& dr = g_app.display_draw_rect;
+            if (g_app.active_tab == ViewTab::Display && !g_app.show_guide && !g_app.show_palette &&
+                x >= dr.left && x <= dr.right && y >= dr.top && y <= dr.bottom) {
+                g_app.vm_input_focused = true;
+                g_app.guest_mouse_btns |= 0x01;
+                ForwardGuestMouse(x, y, g_app.guest_mouse_btns, 0);
+                g_app.guest_mouse_btns &= ~0x01u;
+                ForwardGuestMouse(x, y, g_app.guest_mouse_btns, 0);
+                return 0;
+            }
+            break;
+        }
+
         case WM_LBUTTONDOWN: {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            // Check draggable left/right panel splitters
+            if (!g_app.show_guide && !g_app.show_palette) {
+                if (x >= g_app.left_split_rect.left && x <= g_app.left_split_rect.right &&
+                    y >= g_app.left_split_rect.top  && y <= g_app.left_split_rect.bottom) {
+                    g_app.dragging_left_split = true; g_app.vm_input_focused = false;
+                    SetCapture(hwnd); return 0;
+                }
+                if (x >= g_app.right_split_rect.left && x <= g_app.right_split_rect.right &&
+                    y >= g_app.right_split_rect.top  && y <= g_app.right_split_rect.bottom) {
+                    g_app.dragging_right_split = true; g_app.vm_input_focused = false;
+                    SetCapture(hwnd); return 0;
+                }
+            }
             // Check interactive RAM Custom MB input box & draggable RAM slider first (when no modal overlay is open)
             if (!g_app.show_guide && !g_app.show_palette) {
                 if (x >= g_app.ram_input_rect.left && x <= g_app.ram_input_rect.right &&
@@ -2479,15 +2875,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (g_app.editing_ram) CommitRamEdit();
             if (g_app.show_palette) { g_app.show_palette = false; return 0; }
-            g_app.guest_mouse_btns |= 0x01;
-            ForwardGuestMouse(x, y, g_app.guest_mouse_btns, 0);
+            {
+                const auto& dr = g_app.display_draw_rect;
+                bool in_vp = (g_app.active_tab == ViewTab::Display && !g_app.show_guide &&
+                              x >= dr.left && x <= dr.right && y >= dr.top && y <= dr.bottom);
+                g_app.vm_input_focused = in_vp;
+                if (in_vp) {
+                    g_app.guest_mouse_btns |= 0x01;
+                    ForwardGuestMouse(x, y, g_app.guest_mouse_btns, 0);
+                }
+            }
             if (!g_app.show_guide) {
                 for (int i = 0; i < (int)g_app.vm_rects.size(); ++i) {
                     const auto& r = g_app.vm_rects[i];
                     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
                         g_app.selected_vm = i;
+                        g_app.vm_input_focused = false;
                         g_app.cached_shared_handle = nullptr; g_app.guest_dxgi_bmp.Reset(); g_app.guest_cpu_bmp.Reset(); g_app.last_fb_gen = 0;
                         SetupShareWatcher();
+                        SyncVmSharedBridge();
                         RefreshHostStatus();
                         return 0;
                     }
@@ -2498,6 +2904,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_LBUTTONUP:
         case WM_CAPTURECHANGED: {
+            if (g_app.dragging_left_split || g_app.dragging_right_split) {
+                g_app.dragging_left_split = false;
+                g_app.dragging_right_split = false;
+                if (msg == WM_LBUTTONUP) ReleaseCapture();
+                noware::share::SaveUiSettings(g_app.ui);
+                return 0;
+            }
             g_app.guest_mouse_btns &= ~0x01u;
             if (msg == WM_LBUTTONUP) ForwardGuestMouse((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), g_app.guest_mouse_btns, 0);
             if (g_app.dragging_ram_slider) {
@@ -2533,6 +2946,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(hwnd, &pt);
             int dz = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && !g_app.vm_input_focused) {
+                SetUiScale(g_app.ui.ui_scale + (dz > 0 ? 0.10f : -0.10f));
+                return 0;
+            }
             ForwardGuestMouse((float)pt.x, (float)pt.y, g_app.guest_mouse_btns, dz);
             return 0;
         }
@@ -2544,18 +2961,33 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (wp == VK_BACK && !g_app.ram_input_text.empty()) { g_app.ram_input_text.pop_back(); return 0; }
                 return 0;
             }
-            if (wp == VK_F11) { HandleButtonClick(BTN_FULLSCREEN); return 0; }
-            if (wp == VK_F12) { HandleButtonClick(BTN_SCREENSHOT); return 0; }
-            if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-                g_app.show_guide = false;
-                g_app.show_palette = !g_app.show_palette;
+            bool is_ext = (lp & (1 << 24)) != 0;
+            // Right-Ctrl releases seamless VM keyboard focus cleanly without trapping host mouse
+            if (wp == VK_CONTROL && is_ext && g_app.vm_input_focused) {
+                g_app.vm_input_focused = false;
+                g_app.toast = L"Released VM keyboard focus (click inside VM viewport anytime to resume)";
                 return 0;
             }
-            if (wp == VK_ESCAPE) { g_app.show_guide = false; g_app.show_palette = false; return 0; }
+            if (!g_app.vm_input_focused) {
+                if ((GetKeyState(VK_CONTROL) & 0x8000)) {
+                    if (wp == VK_OEM_PLUS || wp == VK_ADD)      { SetUiScale(g_app.ui.ui_scale + 0.10f); return 0; }
+                    if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT){ SetUiScale(g_app.ui.ui_scale - 0.10f); return 0; }
+                    if (wp == '0' || wp == VK_NUMPAD0)          { SetUiScale(1.0f); return 0; }
+                }
+                if (wp == VK_F11) { HandleButtonClick(BTN_FULLSCREEN); return 0; }
+                if (wp == VK_F12) { HandleButtonClick(BTN_SCREENSHOT); return 0; }
+                if (wp == 'K' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                    g_app.show_guide = false;
+                    g_app.show_palette = !g_app.show_palette;
+                    return 0;
+                }
+                if (wp == VK_ESCAPE) { g_app.show_guide = false; g_app.show_palette = false; return 0; }
+            }
             if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
                 auto* cur = g_app.vms[g_app.selected_vm].get();
-                if (cur && cur->machine && cur->machine->GetTelemetry().running) {
-                    cur->machine->SendKey((uint8_t)((lp >> 16) & 0xFF));
+                if (cur && cur->machine && cur->machine->GetTelemetry().running &&
+                    (g_app.vm_input_focused || g_app.active_tab == ViewTab::SerialConsole)) {
+                    cur->machine->SendExtendedKey((uint8_t)((lp >> 16) & 0x7F), is_ext);
                 }
             }
             return 0;
@@ -2563,10 +2995,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_KEYUP: {
             if (g_app.editing_ram) return 0;
+            bool is_ext = (lp & (1 << 24)) != 0;
             if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
                 auto* cur = g_app.vms[g_app.selected_vm].get();
-                if (cur && cur->machine && cur->machine->GetTelemetry().running) {
-                    cur->machine->SendKey((uint8_t)(((lp >> 16) & 0x7F) | 0x80));
+                if (cur && cur->machine && cur->machine->GetTelemetry().running &&
+                    (g_app.vm_input_focused || g_app.active_tab == ViewTab::SerialConsole)) {
+                    cur->machine->SendExtendedKey((uint8_t)(((lp >> 16) & 0x7F) | 0x80), is_ext);
                 }
             }
             return 0;
@@ -2616,6 +3050,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_DESTROY:
+            g_app.share_bridge.Stop();
             g_app.avi_rec.Stop();
             g_app.remote_srv.Stop();
             g_app.serial_tcp.Stop();
@@ -2632,6 +3067,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    g_app.ui = noware::share::LoadUiSettings();
     InitDefaultVms();
     // Load any saved .nwvm profiles from user library or portable USB folder
     for (const auto& savedCfg : noware::features::LoadAllSavedVmProfiles()) {
@@ -2648,9 +3085,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
         g_app.shared_items = noware::features::ListVmShareItems(g_app.vms[g_app.selected_vm]->config.id);
     }
+    g_app.share_bridge.Start(8088);
+    SyncVmSharedBridge();
 
     HICON hAppIcon = LoadIconW(hinst, MAKEINTRESOURCEW(IDI_NOWARE_ICON));
     WNDCLASSEXW wc{ sizeof(wc) };
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hinst;
     wc.hIcon = hAppIcon;
@@ -2677,6 +3117,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
             for (int i = 1; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--boot") == 0) {
                     auto_boot = true;
+                } else if (_wcsicmp(argv[i], L"--scale") == 0 && i + 1 < argc) {
+                    int pct = _wtoi(argv[++i]);
+                    if (pct >= 75 && pct <= 175) g_app.ui.ui_scale = (float)pct / 100.0f;
                 } else if (_wcsicmp(argv[i], L"--isolated") == 0 && i + 1 < argc) {
                     std::wstring want = argv[++i];
                     for (int k = 0; k < (int)g_app.vms.size(); ++k) {

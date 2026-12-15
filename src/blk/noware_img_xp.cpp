@@ -109,7 +109,7 @@ static int InspectCmd(const wchar_t* path) {
     else if (iso[0]=='C'&&iso[1]=='D'&&iso[2]=='0'&&iso[3]=='0'&&iso[4]=='1') fmt = "ISO-9660";
 
     char line[256];
-    PrintA("NoWare XP Disk Utility v2.2.1 (Subsystem 5.01)\r\nFile:   ");
+    PrintA("NoWare XP Disk Utility v2.3.0 (Subsystem 5.01)\r\nFile:   ");
     PrintW(path);
     wsprintfA(line, "\r\nFormat: %s\r\nSize:   %lu MB (%lu KB)\r\n", fmt, (unsigned long)sizeMB, (unsigned long)sizeKB);
     PrintA(line);
@@ -121,7 +121,7 @@ extern "C" void WINAPI XpCliEntry() {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     int rc = 0;
     if (!argv || argc < 2) {
-        PrintA("NoWare XP SP3 Image Utility v2.2.1 (Subsystem 5.01, x86, Zero Vista+ Imports)\r\n");
+        PrintA("NoWare XP SP3 Image Utility v2.3.0 (Subsystem 5.01, x86, Zero Vista+ Imports)\r\n");
         PrintA("Usage:\r\n  noware-img-xp.exe inspect <image-path>\r\n  noware-img-xp.exe create-vhd <out.vhd> <sizeMB>\r\n");
     } else if (lstrcmpiW(argv[1], L"inspect") == 0 && argc >= 3) {
         rc = InspectCmd(argv[2]);

@@ -3,8 +3,8 @@
 101 ICON "noware.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 2,2,1,0
-PRODUCTVERSION 2,2,1,0
+FILEVERSION 2,3,0,0
+PRODUCTVERSION 2,3,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "NoWare Hypervisor Project"
             VALUE "FileDescription", "NoWare - Native C/C++ KVM-Class Hypervisor & 3D Workstation"
-            VALUE "FileVersion", "2.2.1.0"
+            VALUE "FileVersion", "2.3.0.0"
             VALUE "InternalName", "NoWare"
             VALUE "LegalCopyright", "Copyright (c) 2026 NoWare Project"
-            VALUE "OriginalFilename", "NoWare-v2.2.1.exe"
+            VALUE "OriginalFilename", "NoWare-v2.3.0.exe"
             VALUE "ProductName", "NoWare Workstation"
-            VALUE "ProductVersion", "2.2.1"
+            VALUE "ProductVersion", "2.3.0"
         END
     END
     BLOCK "VarFileInfo"

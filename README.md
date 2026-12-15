@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.2.1</h1>
+<h1 align="center">NoWare Workstation v2.3.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.2.1-x64.exe`) | 32-bit x86 (`NoWare-v2.2.1-x86.exe`) | Windows XP SP3 (`NoWare-v2.2.1-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.3.0-x64.exe`) | 32-bit x86 (`NoWare-v2.3.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.3.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,20 @@
 
 ---
 
-## What's New in `v2.2.1` — Windows Server 2025 / Win11 Ring-0 UEFI Win32k GUI Boot Support
+## What's New in `v2.3.0` — Seamless Click-Inside-VM, Auto-Mapped Shared Drives, macOS & `.dmg` Support + Resizable UI Text
+
+- **Seamless Click-Inside-VM & Full Guest Input (No Cursor Trapping)**:
+  - Clicking inside the live VM Display focuses VM input (glowing blue border + `⌨ VM Input Active • Right-Ctrl` status) without ever clipping or hiding the host cursor — supporting left/right/middle clicks, double-clicks, drag-selection, IntelliMouse scroll wheel, and full `0xE0` extended keys (arrows, Win, Home/End/PgUp/PgDn/Delete).
+  - **ACPI PS/2 Hardware (`PNP0303` IRQ 1 + `PNP0F13` IRQ 12)**: Added `ISA_.KBD_` and `ISA_.MOU_` to DSDT plus IntelliMouse wheel (`ID=0x03`, 4-byte packets) and IRQ 1/12 byte-drain re-assertion so Windows UEFI (`i8042prt.sys`) works out of the box.
+  - **Zero-Signing Guest Agent (`noware-guest-agent.exe`)**: Pure Win32 userspace agent (no kernel driver signing required!) delivering exact absolute mouse sync, bidirectional clipboard, live Desktop drag-and-drop, and **automatic `Z:` network drive mapping**.
+- **Auto-Mapped Shared Drives, Drag-and-Drop & macOS / `.dmg` Support**:
+  - **Auto-Mapped Driverless FAT32 Share Drive + Built-in WebDAV (`http://10.0.2.2:8088`)**: Automatically built & attached on VM Power On with `noware-guest-agent.exe` and auto-mount scripts for Windows (`NoWare_Mount_Share.cmd`), macOS (`noware-mount-macos.command`), and Linux (`noware-mount-linux.sh`).
+  - **macOS Workstation (DMG) & Native Apple UDIF `.dmg` Builder**: Pre-configured `macOS Workstation (DMG)` VM profile, `🍎 Pack DMG` button (`BuildMacOsDmgShareImage` generating authentic Apple UDIF `koly` + `mish` `.dmg` drives), and full UEFI + xHCI + CoW + APFS/HFS+ inspection/browsing when mounting or dropping `.dmg` files.
+  - **Shared Folders Manager**: Link host folders in-place (`📁 + Folder`, zero copy) or copy on drop (`🔗 Link` / `📋 Copy`), with per-folder `R/W` / `RO` toggle and `✕` unlink.
+- **Resizable UI Text & Draggable Panel Splitters (x64, x86 & Windows XP SP3 `5.01`)**:
+  - Live proportional text & UI scaling (`75%–175%`) via `A-` / `100%` / `A+` toolbar buttons, `Ctrl++` / `Ctrl+-` / `Ctrl+0`, and `Ctrl+MouseWheel`, plus draggable left/right splitters saved to `ui_settings.ini` — plus `A-` / `A+` & keyboard zoom on Windows XP SP3 (`5.01`, zero Vista+ imports).
+
+### Earlier Highlights (`v2.2.1` — Windows Server 2025 / Win11 Ring-0 UEFI Win32k GUI Boot Support)
 
 - **Full Windows Server 2025 / Win11 Kernel & Win32k GUI Boot on Bare-Metal Ring-0 VT-x/EPT**:
   - **IOAPIC GSI Routing & HPET Timer 0**: Wired real 24-entry IOAPIC redirection routing into `InterruptController` and implemented HPET Timer 0 comparator/periodic/one-shot IRQ delivery so Windows `ntoskrnl.exe` receives clock and device interrupts after masking the legacy 8259 PIC.
@@ -119,12 +132,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.2.1` Releases
+### 1. Run Prebuilt `v2.3.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v2.2.1-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v2.2.1-x64-Portable.zip`** / **`NoWare-v2.2.1-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v2.2.1-x86-Portable.zip`** / **`NoWare-v2.2.1-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe`.
-- **`NoWare-v2.2.1-XP-SP3-Portable.zip`** / **`NoWare-v2.2.1-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.2.1-XP-x86.exe`.
+- **`NoWare-v2.3.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v2.3.0-x64-Portable.zip`** / **`NoWare-v2.3.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v2.3.0-x86-Portable.zip`** / **`NoWare-v2.3.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe`.
+- **`NoWare-v2.3.0-XP-SP3-Portable.zip`** / **`NoWare-v2.3.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.3.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
