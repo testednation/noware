@@ -16,11 +16,13 @@ typedef signed long long   nw_s64;
 typedef unsigned long long nw_u64;
 #else
 #include <stdint.h>
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <winioctl.h>
+#endif
 typedef int8_t   nw_s8;
 typedef uint8_t  nw_u8;
 typedef int16_t  nw_s16;
@@ -38,6 +40,7 @@ typedef uint64_t nw_u64;
 
 #define FILE_DEVICE_NOWARE_HV 0x8050
 
+#if defined(_WIN32) || defined(_KERNEL_MODE)
 /* KVM-style IOCTLs */
 #define IOCTL_NW_GET_API_VERSION       CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NW_CHECK_CAPS            CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -57,6 +60,7 @@ typedef uint64_t nw_u64;
 #define IOCTL_NW_SET_MSRS              CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x80F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NW_REGISTER_IOEVENT      CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NW_SIGNAL_MSI            CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
 
 /* Capability flags returned by IOCTL_NW_CHECK_CAPS */
 #define NW_CAP_VTX                 (1ULL << 0)

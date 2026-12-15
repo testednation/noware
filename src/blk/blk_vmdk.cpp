@@ -397,8 +397,9 @@ public:
 
 private:
     static std::wstring ResolveRelative(const std::wstring& dir, const std::wstring& p) {
+        if (!p.empty() && p[0] == L'/') return p;
         if (p.size() >= 2 && (p[1] == L':' || (p[0] == L'\\' && p[1] == L'\\'))) return p;
-        return dir + L"\\" + p;
+        return dir + PathSepW() + p;
     }
 
     void ParseParentHint(const std::string& desc, const std::wstring& dir, std::string* err) {
@@ -446,7 +447,7 @@ bool CreateVmdk(const std::wstring& path, uint64_t size_bytes, bool dynamic, std
     if (!dynamic) {
         // Create monolithicFlat: <name>-flat.vmdk + descriptor <name>.vmdk
         std::wstring flat_path = path + L"-flat.vmdk";
-        if (path.size() > 5 && _wcsicmp(path.c_str() + path.size() - 5, L".vmdk") == 0) {
+        if (path.size() > 5 && EqualsIgnoreCaseW(path.c_str() + path.size() - 5, L".vmdk")) {
             flat_path = path.substr(0, path.size() - 5) + L"-flat.vmdk";
         }
         if (!CreateRaw(flat_path, size_bytes, err)) return false;

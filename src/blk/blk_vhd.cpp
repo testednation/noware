@@ -153,8 +153,8 @@ public:
             if (!parent_name.empty()) {
                 info_.backing_file = parent_name;
                 std::wstring try_path = parent_name;
-                if (GetFileAttributesW(try_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    try_path = DirName(path) + L"\\" + parent_name;
+                if (!PathExistsW(try_path)) {
+                    try_path = DirName(path) + PathSepW() + parent_name;
                 }
                 parent_ = OpenDisk(try_path, true, DiskFormat::Auto, err);
                 if (!parent_) return false;

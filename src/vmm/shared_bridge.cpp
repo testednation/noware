@@ -418,9 +418,30 @@ bool BuildFat32ShareImage(
     const std::string mac_cmd =
         "#!/bin/bash\n"
         "echo '[NoWare macOS] Auto-mounting live Shared Drive -> /Volumes/NoWareShare ...'\n"
-        "mkdir -p /Volumes/NoWareShare 2>/dev/null || true\n"
+        "mkdir -p /Volumes/NoWareShare \"$HOME/Desktop/NoWare Shared\" 2>/dev/null || true\n"
         "osascript -e 'mount volume \"http://10.0.2.2:8088\"' 2>/dev/null || mount_webdav -i http://10.0.2.2:8088 /Volumes/NoWareShare\n"
-        "open /Volumes/NoWareShare 2>/dev/null || open http://10.0.2.2:8088\n";
+        "open /Volumes/NoWareShare 2>/dev/null || open http://10.0.2.2:8088\n"
+        "echo '[NoWare macOS] Starting live clipboard & Desktop drag-and-drop sync (Ctrl+C to stop)...'\n"
+        "LAST_CLIP=''; LAST_DROP='0'; LAST_HOST_SEQ='0'\n"
+        "while true; do\n"
+        "  CUR=$(pbpaste 2>/dev/null)\n"
+        "  if [ \"$CUR\" != \"$LAST_CLIP\" ] && [ -n \"$CUR\" ]; then\n"
+        "    LAST_CLIP=\"$CUR\"; printf '%s' \"$CUR\" | curl -sS -X POST --data-binary @- http://10.0.2.2:8088/api/clipboard >/dev/null 2>&1\n"
+        "  else\n"
+        "    RESP=$(curl -sS --max-time 1 http://10.0.2.2:8088/api/clipboard 2>/dev/null)\n"
+        "    SEQ=$(printf '%s' \"$RESP\" | head -n1)\n"
+        "    if [ -n \"$SEQ\" ] && [ \"$SEQ\" != \"$LAST_HOST_SEQ\" ] && [ \"$SEQ\" != \"0\" ]; then\n"
+        "      LAST_HOST_SEQ=\"$SEQ\"; TXT=$(printf '%s' \"$RESP\" | tail -n +2)\n"
+        "      printf '%s' \"$TXT\" | pbcopy; LAST_CLIP=\"$TXT\"\n"
+        "    fi\n"
+        "  fi\n"
+        "  DR=$(curl -sS --max-time 1 http://10.0.2.2:8088/api/drop 2>/dev/null)\n"
+        "  DSEQ=$(printf '%s' \"$DR\" | head -n1); DF=$(printf '%s' \"$DR\" | tail -n +2 | tr -d '\\r\\n')\n"
+        "  if [ -n \"$DSEQ\" ] && [ \"$DSEQ\" != \"$LAST_DROP\" ] && [ -n \"$DF\" ]; then\n"
+        "    LAST_DROP=\"$DSEQ\"; curl -sS \"http://10.0.2.2:8088/files/$DF\" -o \"$HOME/Desktop/NoWare Shared/$DF\" 2>/dev/null\n"
+        "  fi\n"
+        "  sleep 1\n"
+        "done\n";
     fat.WriteFileData(2, L"noware-mount-macos.command",
                       reinterpret_cast<const uint8_t*>(mac_cmd.data()), (uint32_t)mac_cmd.size(), true, ++seq);
     count++;

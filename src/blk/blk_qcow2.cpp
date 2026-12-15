@@ -70,8 +70,8 @@ public:
             std::string bf(backing_sz, '\0');
             if (file_.ReadAt(backing_off, bf.data(), backing_sz, err)) {
                 std::wstring wbf = Utf8ToWide(bf);
-                if (GetFileAttributesW(wbf.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    wbf = DirName(path) + L"\\" + wbf;
+                if (!PathExistsW(wbf)) {
+                    wbf = DirName(path) + PathSepW() + wbf;
                 }
                 info_.backing_file = wbf;
                 info_.is_differencing = true;

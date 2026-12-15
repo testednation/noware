@@ -38,7 +38,7 @@ DiskFormat ParseFormatName(const std::string& name) {
 static bool HasExtension(const std::wstring& path, const wchar_t* ext) {
     size_t elen = std::wcslen(ext);
     if (path.size() < elen) return false;
-    return _wcsicmp(path.c_str() + path.size() - elen, ext) == 0;
+    return detail::EqualsIgnoreCaseW(path.c_str() + path.size() - elen, ext);
 }
 
 DiskFormat DetectDiskFormat(const std::wstring& path, std::string* err) {

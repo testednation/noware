@@ -1,0 +1,26 @@
+stages:
+  - build
+
+# Native macOS Universal2 (Apple Silicon arm64 + Intel x86_64) Build & .dmg Packager
+build-macos-universal:
+  stage: build
+  tags:
+    - saas-macos-medium-m1
+  image: macos-14-xcode-15
+  rules:
+    - if: '$CI_COMMIT_TAG'
+    - when: manual
+      allow_failure: true
+  script:
+    - chmod +x build_macos.sh
+    - ./build_macos.sh --universal
+    - shasum -a 256 release/v2.3.0/NoWare-v2.3.0-macOS.dmg build/macos/noware-img build/macos/noware-guest-agent-macos > release/v2.3.0/SHA256SUMS-macOS.txt
+    - cat release/v2.3.0/SHA256SUMS-macOS.txt
+  artifacts:
+    name: "NoWare-macOS-${CI_COMMIT_SHORT_SHA}"
+    expire_in: 30 days
+    paths:
+      - release/v2.3.0/NoWare-v2.3.0-macOS.dmg
+      - release/v2.3.0/SHA256SUMS-macOS.txt
+      - build/macos/noware-img
+      - build/macos/noware-guest-agent-macos

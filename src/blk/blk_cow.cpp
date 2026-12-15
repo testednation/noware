@@ -32,7 +32,7 @@ public:
 
         if (!overlay_path.empty()) {
             // Load existing overlay or create a new persistent CoW overlay file
-            if (GetFileAttributesW(overlay_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (detail::PathExistsW(overlay_path)) {
                 if (!file_.Open(overlay_path, false, false, err)) return false;
                 uint64_t fsz = file_.GetFileSize(err);
                 if (fsz >= 24) {

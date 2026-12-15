@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>NoWare Workstation</string>
+    <key>CFBundleExecutable</key>
+    <string>NoWare</string>
+    <key>CFBundleIconFile</key>
+    <string>noware</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.noware.workstation</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>NoWare Workstation</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.3.0</string>
+    <key>CFBundleVersion</key>
+    <string>2.3.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Virtual Machine Disk or Image</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>iso</string>
+                <string>dmg</string>
+                <string>vhd</string>
+                <string>vhdx</string>
+                <string>vmdk</string>
+                <string>qcow2</string>
+                <string>vdi</string>
+                <string>raw</string>
+                <string>img</string>
+                <string>flp</string>
+                <string>vmx</string>
+                <string>vbox</string>
+                <string>ova</string>
+                <string>ovf</string>
+                <string>nwvm</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

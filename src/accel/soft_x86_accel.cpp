@@ -1,8 +1,13 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <chrono>
+#endif
 #include "noware/soft_x86.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 
@@ -33,6 +38,7 @@ void SoftX86Machine::Reset() {
 }
 
 bool SoftX86Machine::LoadBootImageFile(const std::wstring& path, std::string* err) {
+#ifdef _WIN32
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -46,6 +52,21 @@ bool SoftX86Machine::LoadBootImageFile(const std::wstring& path, std::string* er
     DWORD rd = 0;
     ReadFile(h, disk_img_.data(), (DWORD)maxRead, &rd, nullptr);
     CloseHandle(h);
+#else
+    std::string p;
+    for (wchar_t c : path) p.push_back((char)(c & 0xFF));
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f) {
+        if (err) *err = "Cannot open boot image file.";
+        return false;
+    }
+    auto sz = f.tellg();
+    f.seekg(0, std::ios::beg);
+    size_t maxRead = (size_t)std::min<uint64_t>((uint64_t)(sz > 0 ? sz : 0), 4ULL * 1024 * 1024);
+    disk_img_.assign(maxRead, 0);
+    f.read((char*)disk_img_.data(), (std::streamsize)maxRead);
+    size_t rd = (size_t)f.gcount();
+#endif
     if (rd < 512) {
         if (err) *err = "Boot image is smaller than 512 bytes.";
         return false;
@@ -226,7 +247,13 @@ void SoftX86Machine::HandleBiosInt(uint8_t int_no) {
         }
     } else if (int_no == 0x1A) {
         // BIOS System Timer
-        DWORD ticks = GetTickCount() / 55;
+#ifdef _WIN32
+        uint32_t ticks = (uint32_t)(GetTickCount() / 55);
+#else
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        uint32_t ticks = (uint32_t)(ms / 55);
+#endif
         cx_ = (uint16_t)(ticks >> 16);
         dx_ = (uint16_t)(ticks & 0xFFFF);
         ax_ = 0;

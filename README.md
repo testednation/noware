@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
-  Built from scratch for Windows 11/10 (x64 & 32-bit x86) and genuine <strong>Windows XP SP3 (5.01)</strong>
+  Built from scratch for <strong>Windows 11/10 (x64 &amp; 32-bit x86)</strong>, genuine <strong>Windows XP SP3 (5.01)</strong>, and <strong>macOS (Apple Silicon arm64 &amp; Intel x86_64)</strong>
 </p>
 
 ---
@@ -157,7 +157,23 @@ build_x86_xp.cmd
 pwsh -NoProfile -ExecutionPolicy Bypass -File run_tests.ps1
 ```
 
-### 4. Boot-Test Alpine Linux Directly on Ring-0 Intel VT-x/EPT
+### 4. Build & Run Native macOS Edition (Apple Silicon `arm64` & Intel `x86_64`)
+NoWare Workstation includes a full native macOS Cocoa/AppKit workstation app (`NoWare.app`), Apple `Hypervisor.framework` accelerator (both Apple Silicon `arm64` & Intel VT-x/EPT), portable Universal Disk Engine (`noware-img`), and native macOS Guest Agent (`noware-guest-agent-macos`):
+```bash
+# Build native host-architecture NoWare.app, sign Hypervisor entitlement, self-test, and package .dmg:
+chmod +x build_macos.sh
+./build_macos.sh
+
+# Or build a Universal2 (Apple Silicon + Intel) .app and .dmg:
+./build_macos.sh --universal
+
+# Launch NoWare Workstation on macOS:
+open build/macos/NoWare.app
+```
+Or build via CMake (`cmake -B build/cmake && cmake --build build/cmake`).
+Inside any **macOS Guest VM**, double-click **`noware-mount-macos.command`** on the auto-attached `NoWare Share` drive (or run `noware-guest-agent-macos`) to automatically mount `/Volumes/NoWareShare`, sync clipboard (`pbcopy`/`pbpaste`), receive drag-and-drop files in `~/Desktop/NoWare Shared`, and enable seamless absolute mouse clicks.
+
+### 5. Boot-Test Alpine Linux Directly on Ring-0 Intel VT-x/EPT
 ```cmd
 build\noware-cli.exe run --mem 512 --seconds 5 ^
   --kernel firmware\alpine\boot\vmlinuz-virt ^

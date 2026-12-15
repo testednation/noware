@@ -11,6 +11,7 @@ enum class AccelKind {
     Auto,
     NowareRing0, // Native Ring-0 VT-x / EPT / AMD-V driver (\\.\NoWareHV)
     Whpx,        // Windows Hypervisor Platform (WinHvPlatform.dll)
+    AppleHvf,    // Apple macOS Hypervisor.framework (Intel VT-x & Apple Silicon ARM64)
 };
 
 class IVcpu {
@@ -51,5 +52,6 @@ std::unique_ptr<IVmAccel> CreateAccelerator(AccelKind preferred = AccelKind::Aut
 
 bool IsNowareDriverAvailable(nw_caps_info* out_caps = nullptr);
 bool IsWhpxAvailable();
+bool IsAppleHvfAvailable();
 
 } // namespace noware::accel

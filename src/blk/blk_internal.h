@@ -1,7 +1,14 @@
 #pragma once
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "noware/block.h"
 #include <cstdint>
 #include <cstring>
@@ -80,9 +87,15 @@ inline uint32_t Crc32c(const void* data, size_t len, uint32_t crc = 0) {
     return ~crc;
 }
 
+#ifdef _WIN32
 inline std::string Win32ErrorString(const char* prefix, DWORD err) {
     return std::string(prefix) + " (Win32 error " + std::to_string(err) + ")";
 }
+#else
+inline std::string PosixErrorString(const char* prefix, int err) {
+    return std::string(prefix) + " (errno " + std::to_string(err) + ": " + std::strerror(err) + ")";
+}
+#endif
 
 inline std::wstring DirName(const std::wstring& path) {
     size_t pos = path.find_last_of(L"\\/");
@@ -92,21 +105,99 @@ inline std::wstring DirName(const std::wstring& path) {
 
 inline std::wstring Utf8ToWide(const std::string& s) {
     if (s.empty()) return L"";
+#ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
     std::wstring out(n, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), out.data(), n);
     return out;
+#else
+    std::wstring out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        uint32_t cp = c;
+        if (c < 0x80) { ++i; }
+        else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cp = ((c & 0x1Fu) << 6) | ((unsigned char)s[i + 1] & 0x3Fu);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cp = ((c & 0x0Fu) << 12) | (((unsigned char)s[i + 1] & 0x3Fu) << 6) | ((unsigned char)s[i + 2] & 0x3Fu);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cp = ((c & 0x07u) << 18) | (((unsigned char)s[i + 1] & 0x3Fu) << 12) | (((unsigned char)s[i + 2] & 0x3Fu) << 6) | ((unsigned char)s[i + 3] & 0x3Fu);
+            i += 4;
+        } else { ++i; }
+        out.push_back((wchar_t)cp);
+    }
+    return out;
+#endif
 }
 
 inline std::string WideToUtf8(const std::wstring& s) {
     if (s.empty()) return "";
+#ifdef _WIN32
     int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
     std::string out(n, '\0');
     WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), out.data(), n, nullptr, nullptr);
     return out;
+#else
+    std::string out;
+    out.reserve(s.size());
+    for (wchar_t wc : s) {
+        uint32_t cp = (uint32_t)wc;
+        if (cp < 0x80) {
+            out.push_back((char)cp);
+        } else if (cp < 0x800) {
+            out.push_back((char)(0xC0 | (cp >> 6)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back((char)(0xE0 | (cp >> 12)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+#endif
 }
 
-// Thread-safe random-access Windows file handle using explicit OVERLAPPED offsets
+inline const wchar_t* PathSepW() {
+#ifdef _WIN32
+    return L"\\";
+#else
+    return L"/";
+#endif
+}
+
+inline bool PathExistsW(const std::wstring& path) {
+#ifdef _WIN32
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+    std::string p = WideToUtf8(path);
+    return ::access(p.c_str(), F_OK) == 0;
+#endif
+}
+
+inline bool EqualsIgnoreCaseW(const wchar_t* a, const wchar_t* b) {
+#ifdef _WIN32
+    return _wcsicmp(a, b) == 0;
+#else
+    while (*a && *b) {
+        wchar_t ca = (*a >= L'A' && *a <= L'Z') ? (*a + 32) : *a;
+        wchar_t cb = (*b >= L'A' && *b <= L'Z') ? (*b + 32) : *b;
+        if (ca != cb) return false;
+        ++a; ++b;
+    }
+    return *a == *b;
+#endif
+}
+
+// Thread-safe random-access OS file handle (Win32 OVERLAPPED on Windows, POSIX pread/pwrite on macOS/Linux)
 class WinFile {
 public:
     WinFile() = default;
@@ -115,6 +206,7 @@ public:
     WinFile(const WinFile&) = delete;
     WinFile& operator=(const WinFile&) = delete;
 
+#ifdef _WIN32
     bool Open(const std::wstring& path, bool read_only, bool create_new, std::string* err = nullptr) {
         Close();
         DWORD access = read_only ? GENERIC_READ : (GENERIC_READ | GENERIC_WRITE);
@@ -221,6 +313,99 @@ public:
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    bool Open(const std::wstring& path, bool read_only, bool create_new, std::string* err = nullptr) {
+        Close();
+        std::string p8 = WideToUtf8(path);
+        int flags = read_only ? O_RDONLY : O_RDWR;
+        if (create_new) flags |= (O_CREAT | O_TRUNC);
+        fd_ = ::open(p8.c_str(), flags, 0644);
+        if (fd_ < 0) {
+            if (err) *err = PosixErrorString("open failed", errno);
+            return false;
+        }
+        read_only_ = read_only;
+        return true;
+    }
+
+    void Close() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+    }
+
+    bool IsOpen() const { return fd_ >= 0; }
+    bool IsReadOnly() const { return read_only_; }
+
+    uint64_t GetFileSize(std::string* err = nullptr) const {
+        struct stat st{};
+        if (::fstat(fd_, &st) != 0) {
+            if (err) *err = PosixErrorString("fstat failed", errno);
+            return 0;
+        }
+        return (uint64_t)st.st_size;
+    }
+
+    bool SetFileSize(uint64_t new_size, std::string* err = nullptr) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (::ftruncate(fd_, (off_t)new_size) != 0) {
+            if (err) *err = PosixErrorString("ftruncate failed", errno);
+            return false;
+        }
+        return true;
+    }
+
+    bool ReadAt(uint64_t offset, void* buf, size_t len, std::string* err = nullptr) const {
+        auto* dst = static_cast<uint8_t*>(buf);
+        size_t done = 0;
+        while (done < len) {
+            ssize_t nr = ::pread(fd_, dst + done, len - done, (off_t)(offset + done));
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                if (err) *err = PosixErrorString("pread failed", errno);
+                return false;
+            }
+            if (nr == 0) {
+                std::memset(dst + done, 0, len - done);
+                return true;
+            }
+            done += (size_t)nr;
+        }
+        return true;
+    }
+
+    bool WriteAt(uint64_t offset, const void* buf, size_t len, std::string* err = nullptr) {
+        if (read_only_) {
+            if (err) *err = "File opened read-only";
+            return false;
+        }
+        const auto* src = static_cast<const uint8_t*>(buf);
+        size_t done = 0;
+        while (done < len) {
+            ssize_t nw = ::pwrite(fd_, src + done, len - done, (off_t)(offset + done));
+            if (nw < 0) {
+                if (errno == EINTR) continue;
+                if (err) *err = PosixErrorString("pwrite failed", errno);
+                return false;
+            }
+            done += (size_t)nw;
+        }
+        return true;
+    }
+
+    bool Flush(std::string* err = nullptr) {
+        if (read_only_) return true;
+        if (::fsync(fd_) != 0) {
+            if (err) *err = PosixErrorString("fsync failed", errno);
+            return false;
+        }
+        return true;
+    }
+
+private:
+    int fd_ = -1;
+#endif
     bool read_only_ = false;
     mutable std::mutex mtx_;
 };
