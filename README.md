@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.2.0</h1>
+<h1 align="center">NoWare Workstation v2.2.1</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.2.0-x64.exe`) | 32-bit x86 (`NoWare-v2.2.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.2.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.2.1-x64.exe`) | 32-bit x86 (`NoWare-v2.2.1-x86.exe`) | Windows XP SP3 (`NoWare-v2.2.1-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -27,7 +27,16 @@
 
 ---
 
-## What's New in `v2.2.0` — Full `[MS-VHDX]` / ReFS 3.x + VMPal AI Agent MCP + Scale Computing HyperCore
+## What's New in `v2.2.1` — Windows Server 2025 / Win11 Ring-0 UEFI Win32k GUI Boot Support
+
+- **Full Windows Server 2025 / Win11 Kernel & Win32k GUI Boot on Bare-Metal Ring-0 VT-x/EPT**:
+  - **IOAPIC GSI Routing & HPET Timer 0**: Wired real 24-entry IOAPIC redirection routing into `InterruptController` and implemented HPET Timer 0 comparator/periodic/one-shot IRQ delivery so Windows `ntoskrnl.exe` receives clock and device interrupts after masking the legacy 8259 PIC.
+  - **Local APIC `IRR`/`ISR`/`PPR`/`EOI` + Logical Destination Mode (`LDR`/`DFR`)**: Full `0x100..0x270` ISR/IRR bitmaps, `PPR (0x0A0)` calculation, `EOI (0x0B0)`, `IF`-gated injection, and Flat Logical Destination Mode Fixed IPI routing.
+  - **x86-64 `CR8` / `TPR` / `ISR` APIC Priority Masking**: Strict Intel SDM Vol. 3A §10.8.3.1 interrupt prioritization (`(vec >> 4) > max(CR8, TPR>>4, HighestISR>>4)`) with highest-vector-first delivery, preventing single-vCPU spinlock self-deadlocks inside `ntoskrnl.exe`.
+  - **ACPI `SCI_EN=1` & `DSDT` `PCI0._BBN` / `_CRS`**: PIIX4 ACPI PM initializes in hardware-ACPI mode (`SCI_EN=1`) with 32-bit `PM1a_EVT_BLK` access, and `DSDT` exposes full `PCI0` Bus/IO/MMIO resource templates so Windows `acpi.sys` boots cleanly without `ACPI_BIOS_ERROR (0xA5)`.
+  - **CLI Boot Diagnostics (`noware-cli.exe run --trace`)**: Optional periodic live telemetry (`RIP`, `RFLAGS`, `CR8`, `LAPIC`, `HPET`, framebuffer pixel counts) for OS kernel bring-up.
+
+### Earlier Highlights (`v2.2.0` — Full `[MS-VHDX]` / ReFS 3.x + VMPal AI Agent MCP + Scale Computing HyperCore)
 
 - **True `[MS-VHDX]` v1 Support (Hyper-V / Windows Server / ReFS 3.14 / WinRE)**:
   - Fixed `[MS-VHDX]` Section 2.2.2 header layout (`LogVersion=0` at `+64`, `Version=1` at `+66`) so real Windows / Hyper-V / Server 29706 Dynamic & Fixed `.vhdx` images (e.g. `QuibbleKibble-Server29706-WinRE-ReFS.vhdx`) open, inspect, browse, and expand seamlessly!
@@ -110,12 +119,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.2.0` Releases
+### 1. Run Prebuilt `v2.2.1` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v2.2.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v2.2.0-x64-Portable.zip`** / **`NoWare-v2.2.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v2.2.0-x86-Portable.zip`** / **`NoWare-v2.2.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe`.
-- **`NoWare-v2.2.0-XP-SP3-Portable.zip`** / **`NoWare-v2.2.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.2.0-XP-x86.exe`.
+- **`NoWare-v2.2.1-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v2.2.1-x64-Portable.zip`** / **`NoWare-v2.2.1-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v2.2.1-x86-Portable.zip`** / **`NoWare-v2.2.1-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe`.
+- **`NoWare-v2.2.1-XP-SP3-Portable.zip`** / **`NoWare-v2.2.1-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.2.1-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
