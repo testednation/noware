@@ -88,43 +88,101 @@ void InterruptController::Write(uint64_t offset, uint32_t, uint64_t value) {
     }
 }
 
-void InterruptController::SetIrqLine(uint32_t gsi, bool level) {
+void InterruptController::SetIoApicRedir(uint32_t gsi, uint32_t lo) {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (gsi < 32) {
-        if (level) irq_bitmap_ |= (1u << gsi);
-        else irq_bitmap_ &= ~(1u << gsi);
+    if (gsi < 24) ioapic_redir_lo_[gsi] = lo;
+}
+
+void InterruptController::SetIrqLine(uint32_t gsi, bool level) {
+    std::function<void(uint32_t)> qcb;
+    uint32_t qvec = 0;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (gsi < 24 && level) {
+            uint32_t redir = ioapic_redir_lo_[gsi];
+            uint32_t vec = redir & 0xFFu;
+            if ((redir & (1u << 16)) == 0 && vec >= 0x20) {
+                if (msi_queue_.size() < 64) {
+                    bool dup = false;
+                    for (uint32_t v : msi_queue_) if (v == vec) { dup = true; break; }
+                    if (!dup) msi_queue_.push_back(vec);
+                }
+                qcb = on_queued_;
+                qvec = vec;
+            }
+        }
+        if (qvec == 0 && gsi < 32) {
+            if (level) irq_bitmap_ |= (1u << gsi);
+            else irq_bitmap_ &= ~(1u << gsi);
+        }
     }
+    if (qcb && qvec) qcb(qvec);
 }
 
 void InterruptController::TriggerMsi(uint64_t, uint32_t data) {
-    std::lock_guard<std::mutex> lk(mtx_);
+    std::function<void(uint32_t)> qcb;
     uint32_t vec = data & 0xFFu;
-    if (msi_queue_.size() < 4) {
-        for (uint32_t v : msi_queue_) if (v == vec) return;
-        msi_queue_.push_back(vec);
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (msi_queue_.size() < 64) {
+            bool dup = false;
+            for (uint32_t v : msi_queue_) if (v == vec) { dup = true; break; }
+            if (!dup) msi_queue_.push_back(vec);
+        }
+        qcb = on_queued_;
     }
+    if (qcb && vec >= 0x10) qcb(vec);
 }
 
-bool InterruptController::PopPendingVector(uint32_t& out_vector) {
+bool InterruptController::HasPending() {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (!msi_queue_.empty()) {
-        out_vector = msi_queue_.front();
-        msi_queue_.erase(msi_queue_.begin());
-        return true;
-    }
-    if (irq_bitmap_ != 0) {
-        for (uint32_t i = 0; i < 16; ++i) {
-            if (irq_bitmap_ & (1u << i)) {
-                bool masked = (i < 8) ? ((pic_master_mask_ & (1u << i)) != 0)
-                                      : ((pic_slave_mask_ & (1u << (i - 8))) != 0);
-                if (masked) continue;
-                irq_bitmap_ &= ~(1u << i);
-                out_vector = (i < 8) ? (pic_master_offset_ + i) : (pic_slave_offset_ + (i - 8));
-                return true;
+    if (!msi_queue_.empty()) return true;
+    uint32_t unmasked = ((uint32_t)(uint8_t)(~pic_master_mask_)) | (((uint32_t)(uint8_t)(~pic_slave_mask_)) << 8);
+    return (irq_bitmap_ & unmasked) != 0;
+}
+
+bool InterruptController::PopPendingVector(uint32_t& out_vector, uint32_t min_priority_class) {
+    std::function<void(uint32_t)> dcb;
+    bool got = false;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (!msi_queue_.empty()) {
+            // Intel APIC priority order: pick the HIGHEST-priority vector whose class (vec >> 4) > PPR class
+            int best_idx = -1;
+            uint32_t best_vec = 0;
+            for (int i = 0; i < (int)msi_queue_.size(); ++i) {
+                uint32_t v = msi_queue_[i];
+                if ((v >> 4) > min_priority_class && (best_idx < 0 || v > best_vec)) {
+                    best_idx = i;
+                    best_vec = v;
+                }
+            }
+            if (best_idx >= 0) {
+                out_vector = best_vec;
+                msi_queue_.erase(msi_queue_.begin() + best_idx);
+                dcb = on_delivered_;
+                got = true;
+            }
+        }
+        if (!got && irq_bitmap_ != 0) {
+            for (uint32_t i = 0; i < 16; ++i) {
+                if (irq_bitmap_ & (1u << i)) {
+                    bool masked = (i < 8) ? ((pic_master_mask_ & (1u << i)) != 0)
+                                          : ((pic_slave_mask_ & (1u << (i - 8))) != 0);
+                    if (masked) continue;
+                    uint32_t vec = (i < 8) ? (pic_master_offset_ + i) : (pic_slave_offset_ + (i - 8));
+                    if ((vec >> 4) <= min_priority_class) continue;
+                    irq_bitmap_ &= ~(1u << i);
+                    out_vector = vec;
+                    dcb = on_delivered_;
+                    got = true;
+                    break;
+                }
             }
         }
     }
-    return false;
+    if (got && dcb) dcb(out_vector);
+    return got;
 }
 
 PitCmosPs2::PitCmosPs2(IIrqSink* irq, uint64_t ram_bytes) : irq_(irq), ram_bytes_(ram_bytes) {}

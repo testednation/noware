@@ -64,6 +64,7 @@ int wmain(int argc, wchar_t** argv) {
         int run_sec = 3;
         std::wstring screenshot_path;
         bool press_key = false;
+        bool trace = false;
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i];
             if (a == L"--mem" && i + 1 < argc) cfg.memory_mb = _wtoi(argv[++i]);
@@ -73,6 +74,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (a == L"--iso" && i + 1 < argc) cfg.iso_path = argv[++i];
             else if (a == L"--screenshot" && i + 1 < argc) screenshot_path = argv[++i];
             else if (a == L"--press-key") press_key = true;
+            else if (a == L"--trace") trace = true;
             else if (a == L"--disk" && i + 1 < argc) {
                 noware::DiskAttachment da{};
                 da.path = argv[++i];
@@ -92,11 +94,34 @@ int wmain(int argc, wchar_t** argv) {
             std::fprintf(stderr, "VM Start failed: %s\n", err.c_str());
             return 1;
         }
-        for (int s = 0; s < run_sec; ++s) {
+        for (int s = 1; s <= run_sec; ++s) {
             Sleep(1000);
-            if (press_key && (s == 2 || s == 3 || s == 4)) {
+            if (press_key && (s == 3 || s == 4 || s == 5)) {
                 vm.SendKey(0x1C); vm.SendKey(0x9C); // Enter make+break
                 vm.SendSerialInput("\r\n");
+            }
+            if (trace && (s % 20 == 0) && s < run_sec) {
+                auto t = vm.GetTelemetry();
+                uint64_t nb = 0;
+                uint32_t w = 0, h = 0;
+                noware::gpu::DisplaySurface sf{};
+                if (vm.Display().Snapshot(sf, 0) && !sf.bgra_pixels.empty()) {
+                    w = sf.width; h = sf.height;
+                    for (uint32_t px : sf.bgra_pixels) if ((px & 0x00FFFFFFu) != 0) nb++;
+                    if (!screenshot_path.empty()) {
+                        std::wstring mid = screenshot_path + L"." + std::to_wstring(s) + L"s.bmp";
+                        std::string serr;
+                        noware::v13::SaveFramebufferScreenshotBmp(mid, sf.bgra_pixels.data(), w, h, false, &serr);
+                    }
+                }
+                std::printf("\n[t=%3ds] %ux%u nb=%llu | Exits=%llu IO=%llu(0x%X) MMIO=%llu(0x%llX) HLT=%llu rip=0x%llX\n  DBG: %s\n",
+                    s, w, h, (unsigned long long)nb,
+                    (unsigned long long)t.vm_exits_total,
+                    (unsigned long long)t.io_exits, (unsigned)t.last_io_port,
+                    (unsigned long long)t.mmio_exits, (unsigned long long)t.last_mmio_gpa,
+                    (unsigned long long)t.hlt_exits, (unsigned long long)t.last_rip,
+                    vm.DebugSnapshot().c_str());
+                std::fflush(stdout);
             }
         }
         if (!screenshot_path.empty()) {
@@ -114,11 +139,12 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
         auto t = vm.GetTelemetry();
-        std::printf("\n[Telemetry] Accel=%s | GPU=%s | Exits=%llu (IO=%llu, MMIO=%llu)\n",
+        std::printf("\n[Telemetry] Accel=%s | GPU=%s | Exits=%llu (IO=%llu port=0x%X, MMIO=%llu gpa=0x%llX, HLT=%llu, rip=0x%llX)\n",
             t.accel_name.c_str(), t.gpu_name.c_str(),
             (unsigned long long)t.vm_exits_total,
-            (unsigned long long)t.io_exits,
-            (unsigned long long)t.mmio_exits);
+            (unsigned long long)t.io_exits, (unsigned)t.last_io_port,
+            (unsigned long long)t.mmio_exits, (unsigned long long)t.last_mmio_gpa,
+            (unsigned long long)t.hlt_exits, (unsigned long long)t.last_rip);
         vm.Stop();
         return 0;
     }

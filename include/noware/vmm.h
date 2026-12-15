@@ -19,6 +19,11 @@ struct VmTelemetry {
     uint64_t vm_exits_total = 0;
     uint64_t io_exits = 0;
     uint64_t mmio_exits = 0;
+    uint64_t hlt_exits = 0;
+    uint64_t last_mmio_gpa = 0;
+    uint64_t last_mmio_rip = 0;
+    uint16_t last_io_port = 0;
+    uint64_t last_rip = 0;
     uint64_t disk_reads = 0;
     uint64_t disk_writes = 0;
     uint64_t vsock_rx_bytes = 0;
@@ -63,7 +68,13 @@ public:
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
     void SetIrqLine(uint32_t gsi, bool level) override;
     void TriggerMsi(uint64_t addr, uint32_t data) override;
-    bool PopPendingVector(uint32_t& out_vector);
+    bool HasPending();
+    bool PopPendingVector(uint32_t& out_vector, uint32_t min_priority_class = 0);
+    void SetIoApicRedir(uint32_t gsi, uint32_t lo);
+    void SetVectorCallbacks(std::function<void(uint32_t)> on_queued, std::function<void(uint32_t)> on_delivered) {
+        on_queued_ = std::move(on_queued);
+        on_delivered_ = std::move(on_delivered);
+    }
 
 private:
     std::mutex mtx_;
@@ -73,7 +84,14 @@ private:
     uint8_t pic_master_mask_ = 0;
     uint8_t pic_slave_mask_ = 0;
     uint8_t pic_icw_step_[2] = { 0, 0 };
+    uint32_t ioapic_redir_lo_[24] = {
+        0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,
+        0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,
+        0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000,0x10000
+    };
     std::vector<uint32_t> msi_queue_;
+    std::function<void(uint32_t)> on_queued_;
+    std::function<void(uint32_t)> on_delivered_;
 };
 
 class PitCmosPs2 : public IIoDevice {
@@ -287,9 +305,10 @@ std::shared_ptr<IPciDevice> CreatePiix4PmDevice(std::function<void()> on_shutdow
 std::unique_ptr<IIoDevice>  CreateQemuDebugConsole(std::function<void(char)> cb);
 std::unique_ptr<IIoDevice>  CreateFwCfgDevice(GuestMemory& mem, uint64_t ram_size, uint16_t nb_cpus);
 std::unique_ptr<IIoDevice>  CreateLocalApicMmio(IIrqSink* irq = nullptr, std::function<void()>* out_tick = nullptr,
-                                                std::function<void(uint32_t, uint8_t)> on_sipi = {});
-std::unique_ptr<IIoDevice>  CreateIoApicMmio();
-std::unique_ptr<IIoDevice>  CreateHpetMmio();
+                                                std::function<void(uint32_t, uint8_t)> on_sipi = {},
+                                                InterruptController* ic = nullptr);
+std::unique_ptr<IIoDevice>  CreateIoApicMmio(InterruptController* ic = nullptr);
+std::unique_ptr<IIoDevice>  CreateHpetMmio(IIrqSink* irq = nullptr, std::function<void()>* out_tick = nullptr);
 std::shared_ptr<IPciDevice> CreateBochsVgaDevice(uint8_t* vram, uint32_t vram_size, gpu::FramebufferHub& fb,
                                                  IIoDevice** out_io, std::function<void()>* out_flush,
                                                  std::function<void(uint64_t)> on_bar0_mapped = {});
@@ -374,6 +393,7 @@ public:
 
     gpu::FramebufferHub& Display() { return fb_; }
     VmTelemetry GetTelemetry() const;
+    std::string DebugSnapshot() const;
     const VmConfig& Config() const { return cfg_; }
 
 private:
@@ -401,6 +421,7 @@ private:
     std::vector<std::unique_ptr<IIoDevice>> port_aliases_;
     std::function<void()> bochs_vga_flush_;
     std::function<void()> lapic_tick_;
+    std::function<void()> hpet_tick_;
     std::function<void()> acpi_pwr_btn_;
     std::function<void(uint32_t, uint32_t)> vbox_set_mouse_;
     std::function<void(uint32_t, uint32_t)> vbox_set_display_;
@@ -438,6 +459,11 @@ private:
     std::atomic<uint64_t> exits_{0};
     std::atomic<uint64_t> io_exits_{0};
     std::atomic<uint64_t> mmio_exits_{0};
+    std::atomic<uint64_t> hlt_exits_{0};
+    std::atomic<uint64_t> last_mmio_gpa_{0};
+    std::atomic<uint64_t> last_mmio_rip_{0};
+    std::atomic<uint16_t> last_io_port_{0};
+    std::atomic<uint64_t> last_rip_{0};
 };
 
 } // namespace noware::vmm

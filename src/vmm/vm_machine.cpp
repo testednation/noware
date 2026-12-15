@@ -98,9 +98,9 @@ bool VmMachine::Start(std::string* err) {
     fw_cfg_ = CreateFwCfgDevice(mem_, ram_bytes, 1); // Keep OVMF PEI single-BSP fast; SMP APs wake dynamically via SIPI!
     lapic_  = CreateLocalApicMmio(irq_.get(), &lapic_tick_, [this](uint32_t ap_id, uint8_t vec) {
         StartApVcpu(ap_id, vec);
-    });
-    ioapic_ = CreateIoApicMmio();
-    hpet_   = CreateHpetMmio();
+    }, irq_.get());
+    ioapic_ = CreateIoApicMmio(irq_.get());
+    hpet_   = CreateHpetMmio(irq_.get(), &hpet_tick_);
     (void)ncpus_cfg;
 
     // Register legacy PC + UEFI platform I/O ports (preserving absolute port numbers for multi-range devices!)
@@ -568,16 +568,29 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
             last_fb_flush = now;
         }
 
-        // Tick Local APIC timer so Windows ntoskrnl.exe receives periodic clock interrupts!
+        // Tick Local APIC & HPET timers so Windows ntoskrnl.exe receives periodic clock interrupts!
         if (lapic_tick_) lapic_tick_();
+        if (hpet_tick_)  hpet_tick_();
 
-        // Inject pending interrupt if any
-        uint32_t vec = 0;
-        if (irq_->PopPendingVector(vec)) {
-            nw_irq_inject inj{};
-            inj.vector = vec;
-            inj.type = 0;
-            vc->InjectIrq(inj);
+        // Inject pending interrupt only when guest RFLAGS.IF == 1 AND (vec >> 4) > PPR_class
+        // where PPR_class = max(CR8[3:0], LAPIC.TPR[7:4], HighestISR[7:4]) per Intel SDM Vol. 3A §10.8.3.1!
+        if (irq_->HasPending()) {
+            nw_regs r{};
+            nw_sregs sr{};
+            if (vc->GetRegs(r) && ((r.rflags & 0x200ULL) != 0) && vc->GetSregs(sr)) {
+                uint32_t ppr_cls = (uint32_t)(sr.cr8 & 0xFu);
+                if (lapic_) {
+                    uint32_t lapic_ppr_cls = ((uint32_t)lapic_->Read(0x0A0, 4) >> 4) & 0xFu;
+                    if (lapic_ppr_cls > ppr_cls) ppr_cls = lapic_ppr_cls;
+                }
+                uint32_t vec = 0;
+                if (irq_->PopPendingVector(vec, ppr_cls)) {
+                    nw_irq_inject inj{};
+                    inj.vector = vec;
+                    inj.type = 0;
+                    vc->InjectIrq(inj);
+                }
+            }
         }
 
         nw_run_vcpu run{};
@@ -586,10 +599,12 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
             continue;
         }
         exits_++;
+        last_rip_.store(run.rip);
 
         switch (run.exit_reason) {
             case NW_EXIT_IO: {
                 io_exits_++;
+                last_io_port_.store(run.u.io.port);
                 if (run.u.io.is_string) {
                     // Full REP INS / REP OUTS string I/O handler (vital for OVMF fw_cfg & IDE!)
                     nw_regs regs{};
@@ -644,16 +659,19 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
 
             case NW_EXIT_MMIO:
                 mmio_exits_++;
+                last_mmio_gpa_.store(run.u.mmio.phys_addr);
+                last_mmio_rip_.store(run.rip);
                 EmulateMmioInstruction(*vc, run, mmio_);
                 break;
 
             case NW_EXIT_HLT: {
+                hlt_exits_++;
                 if (bochs_vga_flush_) bochs_vga_flush_();
                 if (cfg_.firmware != FirmwareMode::Uefi && svga3d_ && svga3d_->Is3dActive()) {
                     float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
                     svga3d_->RenderDemo3DFrame(elapsed);
                 }
-                Sleep(16);
+                Sleep(1);
                 break;
             }
 
@@ -692,6 +710,11 @@ VmTelemetry VmMachine::GetTelemetry() const {
     t.vm_exits_total = exits_.load();
     t.io_exits = io_exits_.load();
     t.mmio_exits = mmio_exits_.load();
+    t.hlt_exits = hlt_exits_.load();
+    t.last_mmio_gpa = last_mmio_gpa_.load();
+    t.last_mmio_rip = last_mmio_rip_.load();
+    t.last_io_port = last_io_port_.load();
+    t.last_rip = last_rip_.load();
     for (const auto& b : blk_devs_) {
         t.disk_reads += b->ReadOps();
         t.disk_writes += b->WriteOps();
@@ -707,6 +730,51 @@ VmTelemetry VmMachine::GetTelemetry() const {
         ? "UEFI GOP + SVGA3D (Direct3D 11)"
         : (svga3d_ ? (svga3d_->Is3dActive() ? "SVGA3D (Direct3D 11 Hardware)" : "SVGA-II (2D)") : "virtio-gpu");
     return t;
+}
+
+std::string VmMachine::DebugSnapshot() const {
+    if (vcpus_.empty() || !vcpus_[0]) return "no-vcpu";
+    nw_regs r{};
+    nw_sregs sr{};
+    vcpus_[0]->GetRegs(r);
+    vcpus_[0]->GetSregs(sr);
+    uint64_t gpa = 0;
+    uint8_t code[16]{};
+    bool ok_code = TranslateGva(mem_, sr, r.rip, gpa) && mem_.Read(gpa, code, 16);
+    char buf[512]{};
+    int n = std::snprintf(buf, sizeof(buf),
+        "RIP=0x%llX RFLAGS=0x%llX(IF=%d) CR8=%llu RAX=0x%llX RBX=0x%llX RDI=0x%llX RSI=0x%llX RSP=0x%llX CR3=0x%llX pend=%d ",
+        (unsigned long long)r.rip, (unsigned long long)r.rflags, (int)((r.rflags & 0x200) != 0),
+        (unsigned long long)sr.cr8,
+        (unsigned long long)r.rax, (unsigned long long)r.rbx, (unsigned long long)r.rdi,
+        (unsigned long long)r.rsi, (unsigned long long)r.rsp, (unsigned long long)sr.cr3,
+        (int)(irq_ && irq_->HasPending()));
+    if (ok_code) {
+        n += std::snprintf(buf + n, sizeof(buf) - n, "CODE=");
+        for (int i = 0; i < 16 && n + 4 < (int)sizeof(buf); ++i)
+            n += std::snprintf(buf + n, sizeof(buf) - n, "%02X", code[i]);
+    }
+    if (lapic_) {
+        uint32_t lvt = (uint32_t)lapic_->Read(0x320, 4);
+        uint32_t init = (uint32_t)lapic_->Read(0x380, 4);
+        uint32_t cur = (uint32_t)lapic_->Read(0x390, 4);
+        uint32_t tpr = (uint32_t)lapic_->Read(0x080, 4);
+        uint32_t isr_any = 0, irr_any = 0;
+        for (uint32_t i = 0; i < 8; ++i) {
+            if (lapic_->Read(0x100 + i * 16, 4)) isr_any |= (1u << i);
+            if (lapic_->Read(0x200 + i * 16, 4)) irr_any |= (1u << i);
+        }
+        n += std::snprintf(buf + n, sizeof(buf) - n, " LAPIC(lvt=0x%X init=%u cur=%u tpr=0x%X isrM=0x%X irrM=0x%X)",
+            lvt, init, cur, tpr, isr_any, irr_any);
+    }
+    if (hpet_) {
+        uint64_t hcfg = hpet_->Read(0x10, 8);
+        uint64_t ht0 = hpet_->Read(0x100, 8);
+        uint64_t hcmp = hpet_->Read(0x108, 8);
+        n += std::snprintf(buf + n, sizeof(buf) - n, " HPET(cfg=0x%llX t0=0x%llX cmp=0x%llX)",
+            (unsigned long long)hcfg, (unsigned long long)ht0, (unsigned long long)hcmp);
+    }
+    return buf;
 }
 
 } // namespace noware::vmm
