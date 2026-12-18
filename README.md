@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.4.0</h1>
+<h1 align="center">NoWare Workstation v2.4.1</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.4.0-x64.exe`) | 32-bit x86 (`NoWare-v2.4.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.4.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.4.1-x64.exe`) | 32-bit x86 (`NoWare-v2.4.1-x86.exe`) | Windows XP SP3 (source build only — not in the v2.4.1 package) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -28,7 +28,14 @@
 
 ---
 
-## What's New in `v2.4.0` — Live Hardware Boot Test (boot it like a real PC, catch the errors)
+## What's New in `v2.4.1` — Inno Installers + Release Consistency Fix
+
+- **📦 Inno Setup installers**: `NoWare-v2.4.1-Setup-x64.exe` and `NoWare-v2.4.1-Setup-x86.exe` install the full portable suite (GUI, `nowared`, `noware-cli`, `noware-vmrun`, `noware-vboxmanage`, `noware-mcp`, `noware-guest-agent`, `noware-img`, icon, docs) to Program Files, with optional Desktop shortcut, "Boot with NoWare" context menu (15 formats) and Docker Engine registration tasks. The old installer script expected MSVC/WDK build outputs that the shipped package never contained; it now packages the real payload.
+- **🧾 README/release truth-fix**: the Quick Start previously promised a unified Setup and an XP SP3 portable that were not in the v2.4.0 package. It now lists exactly what ships (see below), and the register scripts locate the installed exe next to themselves instead of a stale hardcoded path.
+- **🗺 Roadmap**: [docs/roadmap.md](docs/roadmap.md) — prioritized brainstorm (release consistency, A/B profile matrix, overlay-only fault injection, golden-screenshot diff, boot-time regression, log/minidump extraction, headless CI, GUI disk picker, AHCI/NVMe/e1000, Secure Boot enforcement, legacy BIOS). None of it is implemented yet; effort/impact are marked honestly.
+- **Honest limits of this package** (unchanged from v2.4.0): cross-built with mingw-w64, so **WHPX is disabled** (the MSVC `build.cmd` build has real WHPX), the **ring-0 driver (`noware_hv.sys`) and the Windows XP SP3 edition are not included**, and the binaries are compile/link- and unit-test-verified only — **not yet run on real Windows or a physical disk**.
+
+### Earlier: What's New in `v2.4.0` — Live Hardware Boot Test (boot it like a real PC, catch the errors)
 
 - **🧪 Live Hardware Boot Test**: boots a target disk or image **exactly as bare-metal hardware would** and catches/reports boot errors — before you swap the drive into a real PC.
   - **Safety model**: the real target is opened **read-only** and *always* wrapped in a copy-on-write overlay (ephemeral RAM by default, `--keep-overlay <file>` to inspect guest writes afterwards). There is deliberately **no option to write the real disk**. Testing the running system disk is allowed but warned about (host writes make the snapshot inconsistent; prefer USB/offline).
@@ -143,12 +150,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.4.0` Releases
-Download from the **GitLab Releases** page:
-- **`NoWare-v2.4.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v2.4.0-x64-Portable.zip`** / **`NoWare-v2.4.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v2.4.0-x86-Portable.zip`** / **`NoWare-v2.4.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe`.
-- **`NoWare-v2.4.0-XP-SP3-Portable.zip`** / **`NoWare-v2.4.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.4.0-XP-x86.exe`.
+### 1. Run Prebuilt `v2.4.1` Releases
+Download from the **GitLab Releases** page. These are all the assets that ship — if a file isn't listed here, it isn't in the release:
+- **`NoWare-v2.4.1-Setup-x64.exe`** / **`NoWare-v2.4.1-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, 15-format "Boot with NoWare" context menu, and Docker Engine registration). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + icon + docs.
+- **`NoWare-v2.4.1-x64-Portable.zip`** / **`NoWare-v2.4.1-x64.exe`** — 64-bit Windows 10/11 portable suite (same tools as the x64 installer, no install).
+- **`NoWare-v2.4.1-x86-Portable.zip`** / **`NoWare-v2.4.1-x86.exe`** — Native 32-bit x86 portable suite (same tools, no install).
+- **`NoWare-v2.4.1-source.zip`** + **`SHA256SUMS.txt`** — full source at the v2.4.1 tag and hashes of every asset.
+
+**Not in this package:** the Windows XP SP3 edition and the ring-0 driver (`noware_hv.sys`) need an MSVC/WDK build (`build.cmd` / `build_x86_xp.cmd` from source) and are not shipped in v2.4.1. The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware — see the v2.4.1 notes above.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
