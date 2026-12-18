@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.4.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.4.1 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.4.0 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.4.1 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -93,4 +93,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_input_share_ui.cpp 
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_live_hardware.cpp %COMMON_LIBS% /Fe:build\test_live_hardware.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.4.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.4.1 X64 TARGETS BUILT SUCCESSFULLY ===
