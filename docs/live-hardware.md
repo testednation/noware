@@ -1,4 +1,6 @@
-# Live Hardware Boot Test (NoWare v2.4.0)
+# Live Hardware Boot Test (introduced in NoWare v2.4.0, current in v2.4.1)
+
+> Next slices (A/B matrix, fault injection, golden-screenshot diff, CI mode, device models) are prioritized in [roadmap.md](roadmap.md); none are implemented yet.
 
 Boot a disk or image **exactly as bare-metal hardware would**, safely, and
 catch boot errors in a report — before you swap the drive into a real PC,
