@@ -1,5 +1,10 @@
 @echo off
 setlocal
+set "NOWARE_EXE=%~dp0NoWare-v2.4.1-x64.exe"
+if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v2.4.1-x86.exe"
+if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0build\NoWare.exe"
+set "NOWARED_EXE=%~dp0nowared.exe"
+if not exist "%NOWARED_EXE%" set "NOWARED_EXE=%~dp0build\nowared.exe"
 echo ========================================================================
 echo  Registering NoWare as Native Windows Docker Engine Replacement
 echo ========================================================================
@@ -16,15 +21,15 @@ pwsh -NoProfile -Command "$d = Join-Path $env:USERPROFILE '.docker'; $metaDir = 
 :: 3. Register NoWare Docker Engine URI and App Path in HKCU so Docker projects/tools find it
 reg add "HKCU\Software\NoWare\Docker" /v "EnginePipe" /t REG_SZ /d "\\.\pipe\docker_engine" /f >nul
 reg add "HKCU\Software\NoWare\Docker" /v "EngineTcp" /t REG_SZ /d "tcp://127.0.0.1:2375" /f >nul
-reg add "HKCU\Software\NoWare\Docker" /v "DaemonPath" /t REG_SZ /d "C:\Users\Administrator\Documents\NoWare\build\nowared.exe" /f >nul
+reg add "HKCU\Software\NoWare\Docker" /v "DaemonPath" /t REG_SZ /d "%NOWARED_EXE%" /f >nul
 
 :: 4. Register context menu for docker-compose.yml/.yaml, Folders, and VM disk/ISO files
 reg add "HKCU\Software\Classes\SystemFileAssociations\.yml\shell\RunWithNoWareDocker" /ve /t REG_SZ /d "Launch Docker Project with NoWare" /f >nul
-reg add "HKCU\Software\Classes\SystemFileAssociations\.yml\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"C:\Users\Administrator\Documents\NoWare\build\NoWare.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\SystemFileAssociations\.yml\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"%NOWARE_EXE%\" \"%%1\"" /f >nul
 reg add "HKCU\Software\Classes\SystemFileAssociations\.yaml\shell\RunWithNoWareDocker" /ve /t REG_SZ /d "Launch Docker Project with NoWare" /f >nul
-reg add "HKCU\Software\Classes\SystemFileAssociations\.yaml\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"C:\Users\Administrator\Documents\NoWare\build\NoWare.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\SystemFileAssociations\.yaml\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"%NOWARE_EXE%\" \"%%1\"" /f >nul
 reg add "HKCU\Software\Classes\Directory\shell\RunWithNoWareDocker" /ve /t REG_SZ /d "Open Folder / Docker Project in NoWare" /f >nul
-reg add "HKCU\Software\Classes\Directory\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"C:\Users\Administrator\Documents\NoWare\build\NoWare.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\Directory\shell\RunWithNoWareDocker\command" /ve /t REG_SZ /d "\"%NOWARE_EXE%\" \"%%1\"" /f >nul
 
 echo.
 echo [OK] NoWare is now registered as your Windows Docker Engine Replacement!
