@@ -23,6 +23,9 @@
 #include "noware/virtualbox_parity.h"
 #include "noware/hypercore_vmpal.h"
 #include "noware/shared_bridge.h"
+#include "noware/live_hardware.h"
+#include <atomic>
+#include <thread>
 
 #include <algorithm>
 #include <chrono>
@@ -187,6 +190,9 @@ enum BtnId {
     BTN_SF_REMOVE,
     BTN_SF_SYNC_DRIVE,
     BTN_SF_PACK_DMG,
+    // v2.4.0 Live Hardware Boot Test
+    BTN_LIVE_TEST_RUN = 150,
+    BTN_LIVE_TEST_PROFILE,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -296,6 +302,11 @@ struct AppState {
     bool ring0_ok = false;
     bool whpx_ok = false;
     uint64_t frame_counter = 0;
+    // v2.4.0 Live Hardware Boot Test state
+    int live_profile_idx = 1; // StrictBareMetal in AllProfiles() order
+    std::atomic<bool> live_test_running{false};
+    std::mutex live_test_mtx;
+    std::wstring live_test_toast;
 };
 
 AppState g_app;
@@ -1191,7 +1202,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
     }
 
     // v2.2.0 VMPal AI Agent MCP & Scale Computing HyperCore Bar (HEAT / HA / DR / Isolated Process)
-    float hcy = vp.bottom - 124.0f;
+    float hcy = vp.bottom - 168.0f;
     float hc_avail = vp.right - vp.left - 40.0f;
     float hcbw = (hc_avail - 24.0f) / 5.0f;
     float hcx = vp.left + 20.0f;
@@ -1218,6 +1229,27 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
     AddAndDrawButton({ D2D1::RectF(hcx, hcy, hcx + hcbw, hcy + 32), L"🪟 Isolate VM",
                        L"VMPal Process Isolation", L"Launches this VM in its own dedicated standalone OS process so crashes never impact other VMs!",
                        BTN_ISOLATE_VM });
+
+    // v2.4.0 Live Hardware Boot Test bar
+    {
+        float ly = vp.bottom - 126.0f;
+        float lw = vp.right - vp.left - 40.0f;
+        auto profiles = noware::livehw::AllProfiles();
+        auto prof = profiles[g_app.live_profile_idx % (int)profiles.size()];
+        std::wstring run_lbl = g_app.live_test_running
+            ? L"\U0001F9EA Live Hardware Boot Test RUNNING\u2026 (watchdog)"
+            : L"\U0001F9EA Live Hardware Boot Test";
+        AddAndDrawButton({ D2D1::RectF(vp.left + 20, ly, vp.left + 20 + lw * 0.52f, ly + 32),
+            run_lbl,
+            L"Live Hardware Boot Test",
+            L"Boots this VM's disk like a real PC would \u2014 standard hardware only, no virtual-machine shortcuts \u2014 so missing drivers and boot errors show up here first. The real disk is NEVER written: it is opened read-only and every guest write goes to a throwaway overlay. Errors are caught in a report (Documents\\NoWare\\live-test). For a physical disk use: noware-cli list-disks, then noware-cli live-test --disk \\.\\PhysicalDriveN",
+            BTN_LIVE_TEST_RUN, 0, !g_app.live_test_running, false, true });
+        AddAndDrawButton({ D2D1::RectF(vp.left + 26 + lw * 0.52f, ly, vp.right - 20, ly + 32),
+            L"Profile: " + Utf8ToW(noware::livehw::ProfileDisplayName(prof)) + L" (click to change)",
+            L"Hardware Profile",
+            Utf8ToW(noware::livehw::SpecFor(prof).plain_language),
+            BTN_LIVE_TEST_PROFILE, 0, false, false, true });
+    }
 
     // Performance Advisor Bar
     D2D1_RECT_F adv = D2D1::RectF(vp.left + 20, vp.bottom - 82, vp.right - 20, vp.bottom - 16);
@@ -1383,6 +1415,13 @@ void DrawCommandPaletteOverlay(float W, float H) {
 
 void RenderFrame() {
     if (!g_app.d2d_ctx) return;
+    {
+        std::lock_guard<std::mutex> lk(g_app.live_test_mtx);
+        if (!g_app.live_test_toast.empty()) {
+            g_app.toast = g_app.live_test_toast;
+            g_app.live_test_toast.clear();
+        }
+    }
     g_app.frame_counter++;
     if ((g_app.frame_counter % 120) == 0) RefreshHostStatus();
 
@@ -1837,6 +1876,129 @@ void CommitRamEdit() {
 
 void HandleDroppedPath(const std::wstring& path);
 
+
+// ---- Live Hardware Boot Test (v2.4.0) ------------------------------------
+// Boots the selected VM's disk as bare-metal hardware would (strict profile
+// by default), read-only + CoW overlay, watchdog + verdict toast + report.
+// Full physical-disk picker lives in noware-cli (list-disks / live-test);
+// the GUI targets the currently selected VM disk/ISO.
+void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
+                              noware::livehw::HardwareProfile profile) {
+    using namespace noware::livehw;
+    g_app.live_test_running = true;
+    std::thread([cfg, target, profile]() mutable {
+        auto finish = [](const std::wstring& msg) {
+            std::lock_guard<std::mutex> lk(g_app.live_test_mtx);
+            g_app.live_test_toast = msg;
+            g_app.live_test_running = false;
+        };
+        LiveTestReport report;
+        report.profile = profile;
+        report.target_kind = IsPhysicalDrivePath(target) ? "physical-disk" : "image";
+        {
+            int n = target.size();
+            std::string t;
+            for (int i = 0; i < n; ++i) t += (char)target[i];
+            report.target = t;
+        }
+        cfg.disks.clear();
+        noware::DiskAttachment da{};
+        da.path = target;
+        da.read_only = true;
+        da.use_cow_overlay = true; // always; real disk is never written
+        cfg.disks.push_back(da);
+        AppliedProfile applied = ApplyProfile(cfg, profile, true);
+        report.actual_devices = applied.actual_devices;
+        report.profile_gaps = applied.gaps;
+        report.memory_mb = cfg.memory_mb;
+        report.vcpus = cfg.vcpus;
+        report.overlay_mode = "ephemeral-ram";
+        uint64_t writes_before = noware::blk::CowOverlayWriteCount();
+        uint64_t bytes_before = noware::blk::CowOverlayWriteBytes();
+
+        noware::vmm::VmMachine vm(cfg);
+        std::mutex serial_mtx;
+        std::string serial_pending;
+        vm.SetSerialOutputCallback([&](char ch) {
+            std::lock_guard<std::mutex> lk(serial_mtx);
+            serial_pending.push_back(ch);
+        });
+        std::string err;
+        if (!vm.Start(&err)) {
+            finish(L"Live Hardware Boot Test could not start: " + Utf8ToW(err) +
+                   L" (target opened read-only; nothing was written)");
+            return;
+        }
+        BootClassifier classifier(20.0);
+        auto t0 = std::chrono::steady_clock::now();
+        bool timed_out = false;
+        double elapsed = 0.0;
+        const int kSeconds = 120;
+        while (true) {
+            Sleep(500);
+            elapsed = std::chrono::duration<double>(
+                          std::chrono::steady_clock::now() - t0).count();
+            Observation obs;
+            obs.t_seconds = elapsed;
+            {
+                std::lock_guard<std::mutex> lk(serial_mtx);
+                obs.serial_chunk = serial_pending;
+                serial_pending.clear();
+            }
+            noware::gpu::DisplaySurface surf{};
+            if (vm.Display().Snapshot(surf, 0) && !surf.bgra_pixels.empty()) {
+                obs.has_frame = true;
+                obs.frame = AnalyzeFramebuffer(surf.bgra_pixels.data(),
+                                               surf.width, surf.height);
+            }
+            auto tel = vm.GetTelemetry();
+            obs.disk_reads = tel.disk_reads;
+            obs.disk_writes = tel.disk_writes;
+            obs.vm_exits = tel.vm_exits_total;
+            classifier.Observe(obs);
+            if (classifier.DefinitiveErrorSeen()) break;
+            if (classifier.Stalled(elapsed) && elapsed > 25.0) break;
+            if (elapsed >= kSeconds) { timed_out = true; break; }
+        }
+        std::wstring report_dir =
+            L"C:\\Users\\Administrator\\Documents\\NoWare\\live-test";
+        CreateDirectoryW(L"C:\\Users\\Administrator\\Documents\\NoWare", nullptr);
+        CreateDirectoryW(report_dir.c_str(), nullptr);
+        {
+            noware::gpu::DisplaySurface surf{};
+            if (vm.Display().Snapshot(surf, 0) && !surf.bgra_pixels.empty()) {
+                std::wstring shot = report_dir + L"\\live-test-verdict.bmp";
+                std::string serr;
+                if (noware::v13::SaveFramebufferScreenshotBmp(
+                        shot, surf.bgra_pixels.data(), surf.width, surf.height,
+                        false, &serr))
+                    report.screenshots.push_back(
+                        "C:\\Users\\Administrator\\Documents\\NoWare\\live-test\\live-test-verdict.bmp");
+            }
+        }
+        vm.Stop();
+        report.duration_seconds = elapsed;
+        report.timeline = classifier.Timeline();
+        report.errors = classifier.Errors();
+        report.furthest_stage = classifier.FurthestStage();
+        report.serial_tail = classifier.SerialTail();
+        report.verdict = classifier.Finalize(timed_out, elapsed);
+        report.overlay_writes = noware::blk::CowOverlayWriteCount() - writes_before;
+        report.overlay_write_bytes = noware::blk::CowOverlayWriteBytes() - bytes_before;
+        report.recommendations = RecommendationsFor(report.verdict, report.errors);
+        WriteReportFiles(
+            "C:\\Users\\Administrator\\Documents\\NoWare\\live-test", report, nullptr);
+        std::wstring msg = L"Live Hardware Boot Test: " +
+            Utf8ToW(VerdictDisplay(report.verdict)) + L" (stage: " +
+            Utf8ToW(StageName(report.furthest_stage)) + L"). Real disk was NOT written. "
+            L"Report + screenshot: Documents\\NoWare\\live-test\\";
+        if (!report.errors.empty())
+            msg += L" First error: " + Utf8ToW(report.errors[0].code + " " +
+                                               report.errors[0].name);
+        finish(msg);
+    }).detach();
+}
+
 void HandleButtonClick(int id, int tag = 0) {
     if (id != BTN_RAM_CUSTOM && g_app.editing_ram) CommitRamEdit();
     g_app.vm_input_focused = false;
@@ -2269,6 +2431,32 @@ void HandleButtonClick(int id, int tag = 0) {
             g_app.toast = L"Auto-mapped Shared Drive synced (" + std::to_wstring(fcnt) + L" files + Win/macOS/Linux mount scripts + Guest Agent)!";
         } else {
             g_app.toast = L"Share Drive sync failed: " + Utf8ToW(serr);
+        }
+    } else if (id == BTN_LIVE_TEST_PROFILE) {
+        auto profiles = noware::livehw::AllProfiles();
+        g_app.live_profile_idx = (g_app.live_profile_idx + 1) % (int)profiles.size();
+        auto prof = profiles[g_app.live_profile_idx];
+        g_app.toast = L"Live-test profile: " + Utf8ToW(noware::livehw::ProfileDisplayName(prof)) +
+                      L" \u2014 " + Utf8ToW(noware::livehw::SpecFor(prof).plain_language);
+    } else if (id == BTN_LIVE_TEST_RUN) {
+        if (g_app.live_test_running) {
+            g_app.toast = L"Live Hardware Boot Test is already running (watchdog up to 120 s)\u2026";
+        } else if (cur->machine && cur->machine->GetTelemetry().running) {
+            g_app.toast = L"Power off this VM first, then run the Live Hardware Boot Test on its disk.";
+        } else {
+            std::wstring target;
+            if (!cur->config.disks.empty()) target = cur->config.disks[0].path;
+            else if (!cur->config.iso_path.empty()) target = cur->config.iso_path;
+            if (target.empty()) {
+                g_app.toast = L"Attach a disk or mount an ISO first \u2014 the Live Hardware Boot Test boots that target like a real PC (read-only, real disk never written). For a physical disk: noware-cli list-disks + live-test --disk.";
+            } else {
+                auto profiles = noware::livehw::AllProfiles();
+                auto prof = profiles[g_app.live_profile_idx % (int)profiles.size()];
+                g_app.toast = L"Live Hardware Boot Test started (" +
+                    Utf8ToW(noware::livehw::ProfileDisplayName(prof)) +
+                    L"): booting like a real PC, real disk read-only + throwaway overlay, watchdog catching errors\u2026";
+                RunLiveHardwareTestAsync(cur->config, target, prof);
+            }
         }
     } else if (id == BTN_SF_PACK_DMG) {
         std::wstring outDmg;

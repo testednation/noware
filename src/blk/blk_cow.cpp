@@ -2,8 +2,16 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
+#include <atomic>
 
 namespace noware::blk {
+namespace {
+std::atomic<uint64_t> g_cow_write_count{0};
+std::atomic<uint64_t> g_cow_write_bytes{0};
+} // namespace
+uint64_t CowOverlayWriteCount() { return g_cow_write_count.load(); }
+uint64_t CowOverlayWriteBytes() { return g_cow_write_bytes.load(); }
+
 
 namespace {
 
@@ -103,6 +111,8 @@ public:
     }
 
     bool Write(uint64_t offset, const void* buffer, size_t length, std::string* err) override {
+        g_cow_write_count.fetch_add(1);
+        g_cow_write_bytes.fetch_add(length);
         if (offset + length > info_.virtual_size) {
             if (err) *err = "Write past end of CoW disk";
             return false;

@@ -66,6 +66,17 @@ std::unique_ptr<IBlockDevice> OpenDisk(
     DiskFormat hint = DiskFormat::Auto,
     std::string* err = nullptr);
 
+// Physical disk target (Windows \\.\PhysicalDriveN), opened strictly
+// READ-ONLY. Write() on the returned device always fails; wrap it in
+// OpenCowOverlay before giving it to a guest (live-test always does).
+bool IsPhysicalDrivePath(const std::wstring& path);
+std::unique_ptr<IBlockDevice> OpenPhysicalDiskReadOnly(
+    const std::wstring& path, std::string* err = nullptr);
+
+// Cumulative CoW overlay write counters (process-wide; live-test runs one VM).
+uint64_t CowOverlayWriteCount();
+uint64_t CowOverlayWriteBytes();
+
 // Wrap any base disk (even read-only) in a persistent or in-memory Copy-on-Write snapshot overlay
 std::unique_ptr<IBlockDevice> OpenCowOverlay(
     std::unique_ptr<IBlockDevice> base,

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <cstdint>
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "user32.lib")
@@ -152,7 +153,7 @@ int main(int argc, char** argv) {
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    std::printf("NoWare Guest Agent v2.3.0 active -> http://%s:%u (Seamless Mouse + Clipboard + Auto-Mapped Share)\n",
+    std::printf("NoWare Guest Agent v2.4.0 active -> http://%s:%u (Seamless Mouse + Clipboard + Auto-Mapped Share)\n",
                 g_host.c_str(), (unsigned)g_port);
     if (auto_map) AutoMapSharedNetworkDrive();
 

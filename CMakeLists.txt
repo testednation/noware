@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.3.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,16 @@ add_library(noware_blk STATIC
     src/blk/blk_factory.cpp
 )
 target_include_directories(noware_blk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# Live Hardware Boot Test core (portable classifier/profiles/report; v2.4.0)
+add_library(noware_livehw STATIC src/vmm/live_hardware.cpp)
+target_include_directories(noware_livehw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(noware_livehw PUBLIC noware_blk)
+
+enable_testing()
+add_executable(test_live_hardware tests/test_live_hardware.cpp)
+target_link_libraries(test_live_hardware PRIVATE noware_livehw)
+add_test(NAME live_hardware COMMAND test_live_hardware)
 
 if(APPLE)
     enable_language(OBJCXX)

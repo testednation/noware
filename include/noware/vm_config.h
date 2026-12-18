@@ -42,6 +42,14 @@ struct VmConfig {
     bool enable_usb_xhci = true;
     bool enable_balloon = true;
     bool enable_vsock = true;
+    // Live Hardware Boot Test device toggles (v2.4.0). Defaults preserve the
+    // pre-2.4.0 always-on behaviour; strict bare-metal profiles turn the
+    // hypervisor-only devices off so missing inbox drivers surface.
+    bool enable_secure_boot = false;   // requested; firmware enforcement is a reported gap
+    bool enable_virtio_fs = true;      // VirtIO-FS shared folder device
+    bool enable_vbox_guest = true;     // VirtualBox VMMDev 80EE:CAFE device
+    bool enable_vmware_backdoor = true;// VMware 0x5658 "VMXh" backdoor
+    std::string net_device = "virtio-net"; // wanted NIC class ("e1000" = gap, see live_hardware)
     uint32_t vsock_cid = 3;
     std::wstring shared_folder_path = L"C:\\Users\\Administrator\\Documents\\NoWareShare";
 

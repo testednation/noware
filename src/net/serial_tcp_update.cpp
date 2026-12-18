@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>

@@ -240,7 +240,7 @@ bool VmMachine::Start(std::string* err) {
     }
 
     // Attach VirtIO-FS Shared Folder, VirtIO-Balloon, VirtIO-SND Audio, USB 3.0 xHCI
-    {
+    if (cfg_.enable_virtio_fs) {
         std::wstring share_dir = cfg_.shared_folder_path;
         if (share_dir.empty()) {
             share_dir = L"C:\\Users\\Administrator\\Documents\\NoWareShare";
@@ -271,7 +271,7 @@ bool VmMachine::Start(std::string* err) {
         next_pci_dev++;
     }
     // VirtualBox Guest Additions PCI Device (0x80EE:0xCAFE + VMMDev Channel on I/O 0xD000)
-    {
+    if (cfg_.enable_vbox_guest) {
         IIoDevice* vbox_io = nullptr;
         auto vbox_dev = vbox::CreateVBoxGuestPciDevice(mem_, *irq_, 11, &vbox_io, &vbox_set_mouse_, &vbox_set_display_);
         pci_->AttachDevice(next_pci_dev, vbox_dev);
@@ -649,7 +649,7 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
                 } else { // IN
                     nw_regs regs{};
                     vc->GetRegs(regs);
-                    if ((run.u.io.port == 0x5658 || run.u.io.port == 0x5659) && HandleVmwareBackdoor(regs)) {
+                    if (cfg_.enable_vmware_backdoor && (run.u.io.port == 0x5658 || run.u.io.port == 0x5659) && HandleVmwareBackdoor(regs)) {
                         vc->SetRegs(regs);
                     } else {
                         uint64_t val = 0;

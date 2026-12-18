@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 
 namespace noware::features {
@@ -52,7 +53,7 @@ std::string ExtractXmlAttr(const std::string& line, const std::string& attr) {
 } // namespace
 
 bool ImportVmxFile(const std::wstring& vmx_path, VmConfig& out_cfg, std::string* err) {
-    std::ifstream f(vmx_path);
+    std::ifstream f{std::filesystem::path(vmx_path)};
     if (!f) {
         if (err) *err = "Cannot open VMware .vmx file";
         return false;
@@ -110,7 +111,7 @@ bool ImportVmxFile(const std::wstring& vmx_path, VmConfig& out_cfg, std::string*
 }
 
 bool ImportVboxFile(const std::wstring& vbox_path, VmConfig& out_cfg, std::string* err) {
-    std::ifstream f(vbox_path);
+    std::ifstream f{std::filesystem::path(vbox_path)};
     if (!f) {
         if (err) *err = "Cannot open VirtualBox .vbox file";
         return false;

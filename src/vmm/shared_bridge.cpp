@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 
 namespace noware::share {
@@ -64,7 +65,7 @@ static std::string XmlEscape(const std::string& s) {
 UiSettings LoadUiSettings() {
     UiSettings s{};
     std::wstring path = noware::features::GetNoWareDataRoot() + L"\\ui_settings.ini";
-    std::ifstream f(path);
+    std::ifstream f{std::filesystem::path(path)};
     if (!f) return s;
     std::string line;
     while (std::getline(f, line)) {
@@ -84,7 +85,7 @@ bool SaveUiSettings(const UiSettings& s) {
     std::wstring root = noware::features::GetNoWareDataRoot();
     CreateDirectoryW(root.c_str(), nullptr);
     std::wstring path = root + L"\\ui_settings.ini";
-    std::ofstream f(path, std::ios::trunc);
+    std::ofstream f{std::filesystem::path(path), std::ios::trunc};
     if (!f) return false;
     f << "ui_scale=" << std::clamp(s.ui_scale, 0.75f, 1.75f) << "\n";
     f << "sidebar_width=" << std::clamp(s.sidebar_width, 180.0f, 460.0f) << "\n";
@@ -356,7 +357,7 @@ struct Fat32Writer {
             } else {
                 uint64_t fsz = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
                 if (fsz <= 16ULL * 1024 * 1024) { // Cap single auto-packed file at 16 MB (larger files use WebDAV)
-                    std::ifstream in(full, std::ios::binary);
+                    std::ifstream in{std::filesystem::path(full), std::ios::binary};
                     if (in) {
                         std::vector<uint8_t> buf((size_t)fsz);
                         if (fsz > 0) in.read(reinterpret_cast<char*>(buf.data()), (std::streamsize)fsz);
@@ -458,7 +459,7 @@ bool BuildFat32ShareImage(
 
     // 2. Bundle noware-guest-agent.exe if present on host
     if (!guest_agent_exe_path.empty()) {
-        std::ifstream ag(guest_agent_exe_path, std::ios::binary | std::ios::ate);
+        std::ifstream ag{std::filesystem::path(guest_agent_exe_path), std::ios::binary | std::ios::ate};
         if (ag) {
             auto sz = ag.tellg();
             if (sz > 0 && sz < 8 * 1024 * 1024) {
@@ -495,7 +496,7 @@ bool BuildFat32ShareImage(
     std::memcpy(fsi + 492, &fat.next_free_cluster, 4);
 
     // Write image file to disk
-    std::ofstream out(out_img_path, std::ios::binary | std::ios::trunc);
+    std::ofstream out{std::filesystem::path(out_img_path), std::ios::binary | std::ios::trunc};
     if (!out) {
         if (err) *err = "Cannot create FAT32 share image file";
         return false;
@@ -545,7 +546,7 @@ bool BuildMacOsDmgShareImage(
     if (!BuildFat32ShareImage(tmp_fat, vm_share_dir, linked_folders, guest_agent_exe_path, size_mb, out_file_count, err)) {
         return false;
     }
-    std::ifstream in(tmp_fat, std::ios::binary | std::ios::ate);
+    std::ifstream in{std::filesystem::path(tmp_fat), std::ios::binary | std::ios::ate};
     if (!in) { DeleteFileW(tmp_fat.c_str()); if (err) *err = "Cannot read temp FAT32 image"; return false; }
     uint64_t data_len = (uint64_t)in.tellg();
     uint64_t total_sectors = data_len / 512ULL;
@@ -594,7 +595,7 @@ bool BuildMacOsDmgShareImage(
     PutBE64(koly + 224, xml.size());     // xml_length
     PutBE64(koly + 492, total_sectors);  // sector_count
 
-    std::ofstream out(out_dmg_path, std::ios::binary | std::ios::trunc);
+    std::ofstream out{std::filesystem::path(out_dmg_path), std::ios::binary | std::ios::trunc};
     if (!out) { if (err) *err = "Cannot create macOS UDIF .dmg file"; return false; }
     out.write(reinterpret_cast<const char*>(raw.data()), (std::streamsize)raw.size());
     out.write(xml.data(), (std::streamsize)xml.size());
@@ -865,7 +866,7 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
 
         if (method == "PUT") {
             if (ro) { send_resp(403, "Forbidden", "text/plain", "Shared folder is Read-Only"); return; }
-            std::ofstream out(fpath, std::ios::binary | std::ios::trunc);
+            std::ofstream out{std::filesystem::path(fpath), std::ios::binary | std::ios::trunc};
             if (!out) { send_resp(500, "Error", "text/plain", "Cannot write file"); return; }
             if (!body.empty()) out.write(body.data(), (std::streamsize)body.size());
             send_resp(201, "Created", "text/plain", "Saved");
@@ -884,7 +885,7 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
             return;
         }
         // GET / HEAD file
-        std::ifstream in(fpath, std::ios::binary | std::ios::ate);
+        std::ifstream in{std::filesystem::path(fpath), std::ios::binary | std::ios::ate};
         if (!in) { send_resp(404, "Not Found", "text/plain", "Not Found"); return; }
         auto sz = in.tellg();
         in.seekg(0);

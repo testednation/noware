@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "NoWare Hypervisor Project"
             VALUE "FileDescription", "NoWare - Native C/C++ KVM-Class Hypervisor & 3D Workstation"
-            VALUE "FileVersion", "2.3.0.0"
+            VALUE "FileVersion", "2.4.0.0"
             VALUE "InternalName", "NoWare"
             VALUE "LegalCopyright", "Copyright (c) 2026 NoWare Project"
-            VALUE "OriginalFilename", "NoWare-v2.3.0.exe"
+            VALUE "OriginalFilename", "NoWare-v2.4.0.exe"
             VALUE "ProductName", "NoWare Workstation"
-            VALUE "ProductVersion", "2.3.0"
+            VALUE "ProductVersion", "2.4.0"
         END
     END
     BLOCK "VarFileInfo"

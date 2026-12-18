@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.3.0</h1>
+<h1 align="center">NoWare Workstation v2.4.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.3.0-x64.exe`) | 32-bit x86 (`NoWare-v2.3.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.3.0-XP-x86.exe`) |
+| Feature | Modern x64 (`NoWare-v2.4.0-x64.exe`) | 32-bit x86 (`NoWare-v2.4.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.4.0-XP-x86.exe`) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -23,11 +23,22 @@
 | **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) on all 13 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
 | **Docker Replacement** | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Service Cards | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Cards | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
 | **File/Folder Drag & Drop** | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync + Export | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync | `WM_DROPFILES` + Recursive Share + Live Auto-Sync + Export |
+| **Live Hardware Boot Test** | **🧪 Boot any disk/image as bare-metal hardware** (strict: UEFI+Secure Boot req.+vTPM2, IDE inbox storage, xHCI+PS/2, NO virtio/backdoors/agent/shared folders), read-only + CoW overlay, watchdog verdict + JSON/txt report + exit codes; `noware-cli list-disks` / `live-test --disk \\.\PhysicalDriveN` | Same CLI + GUI profile picker | — |
 | **Snapshots & Portability** | Live sparse `.nwsnap` RAM/vCPU + `.nwvm` Library + Tray + USB Mode | Live sparse `.nwsnap` + `.nwvm` + Tray + USB Mode | `.nwsnap` RAM/CPU Save/Restore + Tray + Portable USB (`portable.flag`) |
 
 ---
 
-## What's New in `v2.3.0` — Seamless Click-Inside-VM, Auto-Mapped Shared Drives, macOS & `.dmg` Support + Resizable UI Text
+## What's New in `v2.4.0` — Live Hardware Boot Test (boot it like a real PC, catch the errors)
+
+- **🧪 Live Hardware Boot Test**: boots a target disk or image **exactly as bare-metal hardware would** and catches/reports boot errors — before you swap the drive into a real PC.
+  - **Safety model**: the real target is opened **read-only** and *always* wrapped in a copy-on-write overlay (ephemeral RAM by default, `--keep-overlay <file>` to inspect guest writes afterwards). There is deliberately **no option to write the real disk**. Testing the running system disk is allowed but warned about (host writes make the snapshot inconsistent; prefer USB/offline).
+  - **Hardware profiles**: `strict` (UEFI + Secure Boot + vTPM 2.0, AHCI/NVMe-class storage intent, e1000-class NIC intent, xHCI + PS/2, **no virtio, no VMware/VBox backdoors, no guest agent, no shared folders** — missing inbox drivers surface), `mirror` (Mirror This PC), `uefi`, `bios`, `win11`, `winpe`, `linux`. Where NoWare doesn't implement a requested device yet (AHCI/NVMe controller, e1000 NIC, enforced Secure Boot, legacy BIOS machine), the report records it as a **profile-vs-actual gap** instead of faking it — strict mode runs with networking off rather than a virtio NIC.
+  - **Watchdog + verdict classifier**: framebuffer-change + serial/debugcon capture, stall detection, auto-screenshot at verdict, boot-stage timeline (firmware → bootloader → kernel → logon/desktop) and verdicts `pass-progressed`, `bsod`, `windows-recovery`, `bootloader-missing`, `no-bootable-device`, `kernel-panic`, `hung-black`, `timeout-still-loading`, `bitlocker-recovery` (proves winload was reached), `start-failed` — each with a distinct CI exit code. Known signatures include `0xc0430001`, `ACPI_BIOS_ERROR 0xA5`, `INACCESSIBLE_BOOT_DEVICE 0x7B`, BOOTMGR/BCD errors and kernel panic; blue-dominant framebuffer = BSOD/WinRE, black + no change = hung.
+  - **CLI**: `noware-cli list-disks` (model/serial/bus/size/system-disk flag) and `noware-cli live-test (--disk \\.\PhysicalDriveN | --image PATH) [--profile …] [--seconds N] [--mem MB] [--vcpus N] [--report DIR] [--screenshot PATH] [--keep-overlay PATH] [--fail-on bsod,recovery,hang,…]`. Report = `live-test-report.json` + `.txt` (target, profile vs actual devices, timeline, verdict, error codes, screenshots, overlay writes, recommendations).
+  - **GUI**: **🧪 Live Hardware Boot Test** button + profile picker in the Hardware tab, plain-language explanation, verdict toast, report in `Documents\NoWare\live-test\`. (Physical-disk picker is CLI-only for now; GUI targets the selected VM disk/ISO.)
+  - Full guide + brainstormed roadmap (fault injection on the overlay copy, A/B profile matrix, golden-screenshot diff, boot-time regression, dump/log extraction, headless CI): [docs/live-hardware.md](docs/live-hardware.md).
+
+### Earlier Highlights (`v2.3.0` — Seamless Click-Inside-VM, Auto-Mapped Shared Drives, macOS & `.dmg` Support + Resizable UI Text)
 
 - **Seamless Click-Inside-VM & Full Guest Input (No Cursor Trapping)**:
   - Clicking inside the live VM Display focuses VM input (glowing blue border + `⌨ VM Input Active • Right-Ctrl` status) without ever clipping or hiding the host cursor — supporting left/right/middle clicks, double-clicks, drag-selection, IntelliMouse scroll wheel, and full `0xE0` extended keys (arrows, Win, Home/End/PgUp/PgDn/Delete).
@@ -132,12 +143,12 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.3.0` Releases
+### 1. Run Prebuilt `v2.4.0` Releases
 Download from the **GitLab Releases** page:
-- **`NoWare-v2.3.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
-- **`NoWare-v2.3.0-x64-Portable.zip`** / **`NoWare-v2.3.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
-- **`NoWare-v2.3.0-x86-Portable.zip`** / **`NoWare-v2.3.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe`.
-- **`NoWare-v2.3.0-XP-SP3-Portable.zip`** / **`NoWare-v2.3.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.3.0-XP-x86.exe`.
+- **`NoWare-v2.4.0-Setup.exe`** — Unified Windows Installer (x64 + 32-bit x86 + Windows XP SP3 + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + Desktop shortcut + 15-format context menu + optional Docker registration).
+- **`NoWare-v2.4.0-x64-Portable.zip`** / **`NoWare-v2.4.0-x64.exe`** — 64-bit Windows 10/11 Workstation + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + Ring-0 `noware_hv.sys`.
+- **`NoWare-v2.4.0-x86-Portable.zip`** / **`NoWare-v2.4.0-x86.exe`** — Native 32-bit x86 Workstation + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe`.
+- **`NoWare-v2.4.0-XP-SP3-Portable.zip`** / **`NoWare-v2.4.0-XP-x86.exe`** — True Windows XP SP3 (`5.01`, zero Vista+ imports) pure Win32 GDI Workstation + `noware-img-v2.4.0-XP-x86.exe`.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd

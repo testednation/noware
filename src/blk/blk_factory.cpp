@@ -42,6 +42,7 @@ static bool HasExtension(const std::wstring& path, const wchar_t* ext) {
 }
 
 DiskFormat DetectDiskFormat(const std::wstring& path, std::string* err) {
+    if (IsPhysicalDrivePath(path)) return DiskFormat::Raw;
     detail::WinFile f;
     if (!f.Open(path, true, false, err)) return DiskFormat::Raw;
     uint64_t fsz = f.GetFileSize(err);
@@ -85,6 +86,9 @@ std::unique_ptr<IBlockDevice> OpenDisk(
     DiskFormat hint,
     std::string* err)
 {
+    // Physical disks are ALWAYS read-only through NoWare (live-test safety
+    // invariant); guest writes belong in a CoW overlay on top.
+    if (IsPhysicalDrivePath(path)) return OpenPhysicalDiskReadOnly(path, err);
     DiskFormat fmt = (hint == DiskFormat::Auto) ? DetectDiskFormat(path, err) : hint;
     switch (fmt) {
         case DiskFormat::Raw:   return detail::OpenRaw(path, read_only, false, err);
