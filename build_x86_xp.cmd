@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v2.4.1 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
+echo  NoWare v2.5.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
 echo ============================================================================
 
 set "MSVC_ROOT=C:\BuildTools\VC\Tools\MSVC\14.52.37025"
@@ -26,7 +26,7 @@ if not exist build\x86\obj\ui mkdir build\x86\obj\ui
 if not exist build\xp\obj mkdir build\xp\obj
 
 echo.
-echo === [0/4] Compiling NoWare v2.4.1 Icon and Version Resource (x86/XP) ===
+echo === [0/4] Compiling NoWare v2.5.0 Icon and Version Resource (x86/XP) ===
 rc /nologo /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
 
 echo.
@@ -55,7 +55,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\x86\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
@@ -99,4 +99,4 @@ link /nologo /MACHINE:X86 /NODEFAULTLIB /ENTRY:XpCliEntry /SUBSYSTEM:CONSOLE,5.0
    /OUT:build\xp\noware-img-xp.exe || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.4.1 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
+echo === ALL NOWARE v2.5.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
