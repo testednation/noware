@@ -5,8 +5,10 @@
 # MSVC build (build.cmd / build_x86_xp.cmd on Windows):
 #   - WHPX is DISABLED: mingw has no WinHvPlatform.h, so src/accel/whpx_stub.cpp
 #     is linked instead of whpx_accel.cpp and reports WHPX unavailable.
-#   - No ring-0 driver (noware_hv.sys, needs WDK) and no Windows XP SP3
-#     edition (needs MSVC subsystem 5.01) in this package.
+#   - The ring-0 driver (noware_hv.sys) is cross-compiled separately by
+#     driver/build_driver_mingw.sh (llvm-mingw) and copied into each
+#     portable package under driver/ if present; unsigned, not
+#     load-tested. The XP SP3 edition is build_xp_mingw.sh.
 #
 # Usage: ./build_mingw.sh [x64|x86|all]   (default: all)
 # Output: build-mingw/pkg-x64/ and build-mingw/pkg-x86/ portable suites.
@@ -80,6 +82,17 @@ build_arch() {
      "$out/test_live_hardware.exe" "$out/test_devices.exe" "$pkg/"
   cp README.md latest.txt "$pkg/"
   cp docs/live-hardware.md docs/roadmap.md docs/devices.md "$pkg/"
+  if [ -f "build-mingw/driver-$arch/noware_hv.sys" ]; then
+    mkdir -p "$pkg/driver"
+    cp "build-mingw/driver-$arch/noware_hv.sys" \
+       "build-mingw/driver-$arch/noware_hv.inf" \
+       "build-mingw/driver-$arch/install_driver.cmd" \
+       "build-mingw/driver-$arch/uninstall_driver.cmd" \
+       "build-mingw/driver-$arch/driver_ctl.cmd" "$pkg/driver/"
+    echo "   driver -> $pkg/driver/noware_hv.sys (unsigned)"
+  else
+    echo "   WARNING: no driver-$arch build; run driver/build_driver_mingw.sh first"
+  fi
   echo "   packaged -> $pkg"
 }
 
@@ -89,4 +102,4 @@ case "${1:-all}" in
   all) build_arch x64 x86_64-w64-mingw32; build_arch x86 i686-w64-mingw32 ;;
   *) echo "usage: $0 [x64|x86|all]" >&2; exit 2 ;;
 esac
-echo "== done: NoWare v$VERSION (WHPX disabled, no driver, no XP edition) =="
+echo "== done: NoWare v$VERSION (WHPX disabled; driver unsigned if present) =="

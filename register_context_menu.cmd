@@ -4,8 +4,8 @@ echo ===========================================================================
 echo  Registering "Boot with NoWare" Explorer Context Menu for ALL 15 Formats
 echo ============================================================================
 
-set "NOWARE_EXE=%~dp0NoWare-v2.6.0-x64.exe"
-if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v2.6.0-x86.exe"
+set "NOWARE_EXE=%~dp0NoWare-v2.6.1-x64.exe"
+if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v2.6.1-x86.exe"
 if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0build\NoWare.exe"
 
 set "NOWARE_ICO=%~dp0assets\noware.ico"
