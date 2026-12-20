@@ -25,6 +25,7 @@
 #include "noware/shared_bridge.h"
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
+#include "noware/firmware_boot.h"
 #include <atomic>
 #include <thread>
 
@@ -1284,8 +1285,9 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
             L"One click: boot the target the way a real PC would - standard hardware only (strict "
             L"profile), no virtual-machine shortcuts - and get a plain-language verdict: 'Booted like "
             L"bare metal' or 'Would fail on bare metal: <reason> + next fix'. Read-only + overlay; "
-            L"the real disk is never written. Bare-metal-LIKE, not identical: IDE not AHCI/NVMe, no "
-            L"e1000 NIC, Secure Boot requested-not-enforced, fresh vTPM (BitLocker may ask for its key).",
+            L"the real disk is never written. Standard PC hardware: AHCI storage, e1000 NIC, "
+            L"Secure Boot enforced at the pre-boot gate (hash db/dbx + Windows-trusted signatures), "
+            L"fresh vTPM (BitLocker may ask for its key). Legacy BIOS via CLI --profile bios.",
             BTN_BARE_METAL_BOOT, 0, !g_app.live_test_running, false, true });
         AddAndDrawButton({ D2D1::RectF(vp.left + 26 + lw * 0.34f, ly2, vp.left + 20 + lw * 0.80f, ly2 + 32),
             disk_lbl, L"Physical Disk Picker", disk_tip,
@@ -1972,6 +1974,57 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
         report.memory_mb = cfg.memory_mb;
         report.vcpus = cfg.vcpus;
         report.overlay_mode = "ephemeral-ram";
+        // v2.6.0 Secure Boot gate: strict/mirror/win11 enforce before the
+        // VM starts (hash db/dbx empty store + WinVerifyTrust host trust).
+        // A refused primary boot image never executes.
+        if (cfg.enable_secure_boot && profile != HardwareProfile::LegacyBios) {
+            report.secure_boot_mode = cfg.secure_boot_mode.empty()
+                ? "enforce" : cfg.secure_boot_mode;
+            std::string gerr;
+            auto base = noware::blk::OpenDisk(target, true,
+                                              noware::blk::DiskFormat::Auto, &gerr);
+            std::unique_ptr<noware::blk::IBlockDevice> view;
+            if (base)
+                view = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &gerr);
+            if (view) {
+                noware::fwboot::SecureBootStore store;
+                noware::fwboot::ParseSecureBootMode(report.secure_boot_mode,
+                                                    &store.mode);
+                auto gate = EvaluateEspSecureBoot(
+                    *view, store,
+                    [](const std::string& name,
+                       const std::vector<uint8_t>& img) {
+                        return noware::fwboot::HostTrustVerifyImageBytes(name, img);
+                    });
+                for (auto& d : gate.decisions)
+                    report.secure_boot_decisions.push_back(
+                        std::string(d.allowed ? "ALLOW " : "REFUSE ") + d.reason);
+                if (!gate.evaluated)
+                    report.secure_boot_decisions.push_back(gate.detail);
+                if (gate.refused) {
+                    report.verdict = Verdict::SecureBootViolation;
+                    report.furthest_stage = BootStage::Firmware;
+                    report.recommendations =
+                        RecommendationsFor(report.verdict, report.errors);
+                    wchar_t docs[MAX_PATH] = {};
+                    std::wstring report_dir;
+                    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL,
+                                                   nullptr, 0, docs)))
+                        report_dir = std::wstring(docs) + L"\\NoWare\\live-test";
+                    else
+                        report_dir = L"C:\\Users\\Administrator\\Documents\\NoWare\\live-test";
+                    CreateDirectoryW(report_dir.substr(
+                        0, report_dir.rfind(L'\\')).c_str(), nullptr);
+                    CreateDirectoryW(report_dir.c_str(), nullptr);
+                    std::string rd;
+                    for (wchar_t ch : report_dir) rd += (ch < 128) ? (char)ch : '?';
+                    WriteReportFiles(rd, report, nullptr);
+                    finish(Utf8ToW(BareMetalVerdictText(report)) +
+                           L" Report: Documents\\NoWare\\live-test\\");
+                    return;
+                }
+            }
+        }
         uint64_t writes_before = noware::blk::CowOverlayWriteCount();
         uint64_t bytes_before = noware::blk::CowOverlayWriteBytes();
 
