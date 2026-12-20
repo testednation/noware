@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "SYS=C:\Users\Administrator\Documents\NoWare\build\driver\noware_hv.sys"
+set "SYS=%~dp0noware_hv.sys"
 if /I "%~1"=="install" (
     sc create NoWareHV type= kernel start= demand binPath= "%SYS%"
     sc start NoWareHV

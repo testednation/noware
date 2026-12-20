@@ -22,7 +22,7 @@ static void NwDestroyVmInternal(NW_VM* vm) {
     vm->owner_file = NULL;
 }
 
-static NTSTATUS NwDispatchCreate(PDEVICE_OBJECT dev, PIRP irp) {
+static NTSTATUS NW_DRIVER_API NwDispatchCreate(PDEVICE_OBJECT dev, PIRP irp) {
     UNREFERENCED_PARAMETER(dev);
     irp->IoStatus.Status = STATUS_SUCCESS;
     irp->IoStatus.Information = 0;
@@ -30,7 +30,7 @@ static NTSTATUS NwDispatchCreate(PDEVICE_OBJECT dev, PIRP irp) {
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NwDispatchClose(PDEVICE_OBJECT dev, PIRP irp) {
+static NTSTATUS NW_DRIVER_API NwDispatchClose(PDEVICE_OBJECT dev, PIRP irp) {
     UNREFERENCED_PARAMETER(dev);
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
     PFILE_OBJECT fo = sp->FileObject;
@@ -50,7 +50,7 @@ static NTSTATUS NwDispatchClose(PDEVICE_OBJECT dev, PIRP irp) {
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
+static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
     UNREFERENCED_PARAMETER(dev);
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
     ULONG code = sp->Parameters.DeviceIoControl.IoControlCode;
@@ -83,6 +83,7 @@ static NTSTATUS NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         }
 
         case IOCTL_NW_CREATE_VM: {
+            if (!g_nw.vmx_supported) { status = STATUS_NOT_SUPPORTED; break; }
             if (out_len < sizeof(struct nw_create_vm_out)) { status = STATUS_BUFFER_TOO_SMALL; break; }
             ExAcquireFastMutex(&g_nw.vm_table_lock);
             NW_VM* found = NULL;
@@ -231,7 +232,7 @@ static NTSTATUS NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
     return status;
 }
 
-static void NwDriverUnload(PDRIVER_OBJECT drv) {
+static void NW_DRIVER_API NwDriverUnload(PDRIVER_OBJECT drv) {
     ExAcquireFastMutex(&g_nw.vm_table_lock);
     for (ULONG32 i = 0; i < NW_MAX_VMS; ++i) {
         if (g_nw.vms[i].active) NwDestroyVmInternal(&g_nw.vms[i]);
@@ -246,7 +247,7 @@ static void NwDriverUnload(PDRIVER_OBJECT drv) {
     if (drv->DeviceObject) IoDeleteDevice(drv->DeviceObject);
 }
 
-NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg_path) {
+NTSTATUS NW_DRIVER_API DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg_path) {
     UNREFERENCED_PARAMETER(reg_path);
     RtlZeroMemory(&g_nw, sizeof(g_nw));
     ExInitializeFastMutex(&g_nw.vm_table_lock);

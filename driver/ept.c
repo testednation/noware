@@ -16,7 +16,7 @@ static PVOID NwAllocEptPage(NW_VM* vm, ULONG64* out_pa) {
     if (!va) return NULL;
     RtlZeroMemory(va, PAGE_SIZE);
 
-    NW_EPT_PAGE* rec = (NW_EPT_PAGE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(NW_EPT_PAGE), NW_POOL_TAG);
+    NW_EPT_PAGE* rec = (NW_EPT_PAGE*)NwAllocZeroedNonPaged(sizeof(NW_EPT_PAGE), NW_POOL_TAG);
     if (!rec) {
         MmFreeContiguousMemory(va);
         return NULL;
@@ -124,6 +124,14 @@ void NwEptDestroyVm(NW_VM* vm) {
 }
 
 NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
+#if defined(__i386__)
+    /* 32-bit clang cross-build: VM creation is runtime-gated off on
+     * 32-bit hosts (see NwVmxGlobalInit), so this is unreachable; the
+     * SEH-guarded MmProbeAndLockPages path below is x64/MSVC only
+     * (clang i686 SEH table emission is broken in this toolchain). */
+    (void)vm; (void)req;
+    return STATUS_NOT_SUPPORTED;
+#else
     if (req->slot >= NW_MAX_MEM_SLOTS) return STATUS_INVALID_PARAMETER;
     if ((req->guest_phys_addr & 0xFFFULL) != 0 || (req->memory_size & 0xFFFULL) != 0) {
         return STATUS_INVALID_PARAMETER;
@@ -193,6 +201,7 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
 
     ExReleaseFastMutex(&vm->lock);
     return STATUS_SUCCESS;
+#endif
 }
 
 BOOLEAN NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len) {

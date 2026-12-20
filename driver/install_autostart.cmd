@@ -1,6 +1,7 @@
 @echo off
 setlocal
-set "SYS=C:\Users\Administrator\Documents\NoWare\build\driver\noware_hv.sys"
+set "SYS=%~dp0noware_hv.sys"
+echo WARNING: unsigned driver, not load-tested. Auto-start only on a test PC.
 echo Configuring NoWareHV Ring-0 Intel VT-x/EPT Driver for Automatic Boot Start...
 sc stop NoWareHV >nul 2>&1
 sc delete NoWareHV >nul 2>&1
