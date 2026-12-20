@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.5.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.6.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.5.0 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.6.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -51,11 +51,11 @@ echo.
 echo === [3/5] Building VMM Core, UEFI, vTPM2, Docker Compose, Profiles, SLIRP and 3D GPU ===
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\memory_bus.cpp src\vmm\x86_decode.cpp src\vmm\legacy_pc.cpp ^
-   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\tpm2.cpp ^
+   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\devices_ahci.cpp src\vmm\devices_nvme.cpp src\vmm\devices_e1000.cpp src\vmm\tpm2.cpp ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\firmware_boot.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
@@ -67,7 +67,7 @@ lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj bu
 
 echo.
 echo === [4/5] Building nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
-set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib"
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vmrun.exe /Fo:build\obj\daemon\ || exit /b 1
@@ -91,6 +91,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_virtualbox_parity.c
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vhdx_vmpal_hypercore.cpp %COMMON_LIBS% /Fe:build\test_vhdx_vmpal_hypercore.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_input_share_ui.cpp %COMMON_LIBS% /Fe:build\test_input_share_ui.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_live_hardware.cpp %COMMON_LIBS% /Fe:build\test_live_hardware.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_devices.cpp %COMMON_LIBS% /Fe:build\test_devices.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.5.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.6.0 X64 TARGETS BUILT SUCCESSFULLY ===
