@@ -1974,7 +1974,7 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
         report.memory_mb = cfg.memory_mb;
         report.vcpus = cfg.vcpus;
         report.overlay_mode = "ephemeral-ram";
-        // v2.6.0 Secure Boot gate: strict/mirror/win11 enforce before the
+        // v2.6.1 Secure Boot gate: strict/mirror/win11 enforce before the
         // VM starts (hash db/dbx empty store + WinVerifyTrust host trust).
         // A refused primary boot image never executes.
         if (cfg.enable_secure_boot && profile != HardwareProfile::LegacyBios) {
