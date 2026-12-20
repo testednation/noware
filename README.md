@@ -221,3 +221,21 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+<!-- latest-release:start -->
+## Latest release: NoWare v2.6.0 — AHCI/NVMe/e1000 + Secure Boot + Legacy BIOS
+
+Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.6.0)
+
+Downloads:
+- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/cd952d53d349aacaf4ce235d74319fa1/SHA256SUMS.txt)
+- [RELEASE-NOTES-v2.6.0.md](https://gitlab.com/-/project/90210031/uploads/f7fe231539f37f3eff67c34542fe6938/RELEASE-NOTES-v2.6.0.md)
+- [NoWare-v2.6.0-source.zip](https://gitlab.com/-/project/90210031/uploads/ed2920ea7750514a6b69b64aa42159f1/NoWare-v2.6.0-source.zip)
+- [NoWare-v2.6.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/f525b4657fb439722fd78135333f07ae/NoWare-v2.6.0-x86.exe)
+- [NoWare-v2.6.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/042cc7087d99aca2cc7d6c0537320358/NoWare-v2.6.0-x86-Portable.zip)
+- [NoWare-v2.6.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/a95f388192b570b6f1ac0e5ee4fb247f/NoWare-v2.6.0-x64.exe)
+- [NoWare-v2.6.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/6c939493db860bc113341f9b2143091c/NoWare-v2.6.0-x64-Portable.zip)
+- [NoWare-v2.6.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/19c618ee4fede0eb11220b8f86553388/NoWare-v2.6.0-Setup-x86.exe)
+- [NoWare-v2.6.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/070edd9e02ca01b182ee0068e2102a34/NoWare-v2.6.0-Setup-x64.exe)
+
+<!-- latest-release:end -->
