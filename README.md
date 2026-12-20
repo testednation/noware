@@ -213,3 +213,21 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+<!-- latest-release:start -->
+## Latest release: NoWare v2.4.1 — Inno Installers + Release Consistency Fix
+
+Released 2026-12-18. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.4.1)
+
+Downloads:
+- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/e4de304bfc9b16ab3310cbb90a945b1a/SHA256SUMS.txt)
+- [RELEASE-NOTES-v2.4.1.md](https://gitlab.com/-/project/90210031/uploads/4b41739a5d1b4ccec40ec423ae7e6a2a/RELEASE-NOTES-v2.4.1.md)
+- [NoWare-v2.4.1-source.zip](https://gitlab.com/-/project/90210031/uploads/98751a8f92d870d2acb72aaa35770d2a/NoWare-v2.4.1-source.zip)
+- [NoWare-v2.4.1-x86.exe](https://gitlab.com/-/project/90210031/uploads/134096961a2fc91aa6c356fd2c319804/NoWare-v2.4.1-x86.exe)
+- [NoWare-v2.4.1-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/518c9f49b02722323f0bd12c6cc2567f/NoWare-v2.4.1-x86-Portable.zip)
+- [NoWare-v2.4.1-x64.exe](https://gitlab.com/-/project/90210031/uploads/b9ad01cf409bcd476a4e44878c73f2c9/NoWare-v2.4.1-x64.exe)
+- [NoWare-v2.4.1-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/a05b450afd46da019becfc87b87b94da/NoWare-v2.4.1-x64-Portable.zip)
+- [NoWare-v2.4.1-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/e38ed69a41ba1355b600e9127387170a/NoWare-v2.4.1-Setup-x86.exe)
+- [NoWare-v2.4.1-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/5704d7535802d3d85b937b2529b299fd/NoWare-v2.4.1-Setup-x64.exe)
+
+<!-- latest-release:end -->
