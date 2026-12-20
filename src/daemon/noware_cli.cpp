@@ -23,7 +23,7 @@ static void PrintUsage() {
         "  noware-cli list-disks               List physical disks (\\\\.\\PhysicalDriveN, read-only probe)\n"
         "  noware-cli secure-boot show|enroll|revoke|clear|mode --store FILE\n"
         "                       [--efi PATH | --hash SHA256] [--mode enforce|off|setup]\n"
-        "                       Manage the Secure Boot hash db/dbx store (v2.6.0).\n"
+        "                       Manage the Secure Boot hash db/dbx store (v2.6.1).\n"
         "  noware-cli bare-metal (--image PATH | --disk \\\\.\\PhysicalDriveN)\n"
         "                       One-click: boot like a real PC (strict profile), plain verdict.\n"
         "  noware-cli live-test (--disk \\\\.\\PhysicalDriveN | --image PATH)\n"
@@ -333,7 +333,7 @@ static bool RunOneLiveTest(const LiveTestOptions& o,
         : "kept-file:" + WideToUtf8Cli(keep_overlay);
 
 
-    // ---- v2.6.0 firmware paths: Secure Boot gate / legacy BIOS ----
+    // ---- v2.6.1 firmware paths: Secure Boot gate / legacy BIOS ----
     {
         using namespace noware::fwboot;
         bool is_bios = profile == HardwareProfile::LegacyBios;
@@ -834,7 +834,7 @@ static int CmdLiveTest(int argc, wchar_t** argv, bool bare_metal = false) {
 }
 
 
-// ---- Secure Boot store management (v2.6.0) ------------------------------
+// ---- Secure Boot store management (v2.6.1) ------------------------------
 // Beginner commands over the hash db/dbx store file used by the live-test
 // Secure Boot gate. Enrolling a hash is trust-on-first-use: only enroll
 // boot images you trust.
