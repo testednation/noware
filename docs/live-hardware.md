@@ -1,6 +1,6 @@
-# Live Hardware Boot Test + Bare Metal Boot (v2.4.0; P1 slices + Bare Metal Boot in v2.5.0)
+# Live Hardware Boot Test + Bare Metal Boot (v2.4.0; P1 + Bare Metal v2.5.0; devices/Secure Boot/BIOS v2.6.0)
 
-> The P1 slices (A/B matrix, fault injection, golden diff, regression, extraction, CI, GUI picker, multi-disk) shipped in v2.5.0. Device models (AHCI/NVMe/e1000, Secure Boot enforcement, legacy BIOS) remain P2 in [roadmap.md](roadmap.md).
+> The P1 slices (A/B matrix, fault injection, golden diff, regression, extraction, CI, GUI picker, multi-disk) shipped in v2.5.0. The P2 device/firmware slices — real AHCI/NVMe/e1000 models ([devices.md](devices.md)), Secure Boot enforcement, legacy BIOS — shipped in v2.6.0 with the honest limits below.
 
 Boot a disk or image **exactly as bare-metal hardware would**, safely, and
 catch boot errors in a report — before you swap the drive into a real PC,
@@ -43,11 +43,13 @@ disk), and the **💽 physical-disk picker** (click to enumerate/cycle;
 ⚠ SYSTEM DISK shown inline). Explorer: right-click a disk/ISO →
 **"Boot as Bare Metal with NoWare"**.
 
-**Bare-metal-like ≠ identical.** The virtual PC still differs from your
-real one: storage is IDE, not AHCI/NVMe; there is no e1000 NIC (strict runs
-networking off); Secure Boot is requested, not enforced; the vTPM is fresh
-(BitLocker may ask for its recovery key); the `bios` profile falls back to
-UEFI. Every difference is listed as a profile gap in the report. Use
+**Bare-metal-like ≠ identical.** Since v2.6.0 strict presents real AHCI
+storage + e1000 NIC (mirror/win11: NVMe + e1000), Secure Boot is enforced
+at the pre-boot gate, and `bios` is a real legacy-BIOS boot path — but the
+devices are INTx-only and register-tested (no guest-boot proof yet), Secure
+Boot is hash db/dbx + Windows-host trust (no bundled Microsoft CA preset),
+and the vTPM is fresh (BitLocker may ask for its recovery key). Every
+remaining difference is listed as a profile gap in the report. Use
 **strict / Bare Metal Boot** to catch missing inbox drivers and boot-file
 problems before swapping a drive; use **mirror** to approximate *this* PC's
 class, and **win11** to check Windows 11 hardware requirements (TPM 2.0,
@@ -111,19 +113,23 @@ only so far — not yet run on real Windows.)
 
 ### Profile-vs-actual gaps (honest limits)
 
-NoWare does not yet implement an AHCI or NVMe controller, an e1000 NIC,
-enforced Secure Boot (db/dbx/shim), or a legacy-BIOS machine mode. The
-report lists each such item under `profile_gaps` instead of faking it:
+AHCI, NVMe and e1000 are real device models (see `docs/devices.md`):
+strict/uefi/winpe/linux present the disk on AHCI and the NIC as an
+82540EM; mirror/win11 present NVMe + e1000; multi-disk targets use the
+same controller class for disk 2. Secure Boot is enforced (below) and
+`bios` boots via legacy BIOS (below). Remaining limits are listed under
+`profile_gaps` instead of being faked:
 
-- Storage is presented on **IDE (PIIX)** — inbox-driver class, no virtio.
-  An install with *only* an NVMe/AHCI boot driver and no IDE fallback can
-  fail here differently than on real hardware.
-- Strict profiles run with **networking off** rather than a virtio NIC.
-- Secure Boot is *requested, not enforced*: unsigned bootloaders are not
-  rejected in this test yet.
+- Storage/NIC are INTx-only (no MSI/MSI-X yet), NVMe BAR0 is 32-bit, and
+  the models are register/unit-tested only — no guest-boot proof yet.
+- Secure Boot: hash-based db/dbx + Windows-host `WinVerifyTrust`; no
+  X.509 chain verification in the portable core, no bundled Microsoft
+  UEFI CA preset, OVMF NVRAM db/dbx not wired (chain-loaded second
+  images are not stopped).
 - The vTPM is a fresh NoWare TPM, so BitLocker volumes sealed to the real
   PC's TPM will ask for the recovery key — which still proves winload ran.
-- `bios` currently falls back to OVMF UEFI and says so in the report.
+- Legacy BIOS: limited 16-bit instruction set, VGA text only, no
+  PnP/ACPI BIOS services, El Torito hard-disk emulation reported only.
 
 ## Verdicts and exit codes
 
@@ -145,6 +151,7 @@ takes an auto-screenshot at the verdict.
 | `timeout-still-loading` | 16 | Out of time but still changing/loading |
 | `bitlocker-recovery` | 17 | BitLocker key prompt — winload **was** reached |
 | `start-failed` | 18 | Target/firmware/accelerator could not start |
+| `secure-boot-violation` | 20 | Secure Boot gate refused the boot image (unsigned/unenrolled/revoked) |
 | *(golden/regression)* | 19 | Verdict passed `--fail-on`, but golden diff exceeded threshold or boot-time regression vs baseline |
 | *(usage)* | 2 | Bad flags / unknown profile or fault / unusable golden or baseline input |
 
@@ -156,7 +163,7 @@ Framebuffer heuristics: blue-dominant = BSOD/WinRE blue,
 black + no change = hung, graphical change = progressed.
 
 `--fail-on` takes comma-separated verdicts/aliases
-(`bsod,recovery,hang,panic,bootloader,no-boot,bitlocker,timeout`);
+(`bsod,recovery,hang,panic,bootloader,no-boot,bitlocker,timeout,secure-boot`);
 without it, any non-PASS verdict exits non-zero.
 
 ## Report
@@ -198,7 +205,9 @@ throwaway overlay and fail before boot if they cannot be applied honestly.
 never faked): `storage-driver-removal` and `cipolicy-active` need NTFS
 registry-hive/volume writes NoWare does not have; `bitlocker-pcr` needs
 TPM-sealed PCR state (a fresh vTPM already triggers recovery on sealed
-volumes); `secure-boot-revoked-shim` needs Secure Boot enforcement (P2).
+volumes). `secure-boot-revoked-shim` is **supported since v2.6.0**: the
+primary boot image's hash is added to dbx at the Secure Boot gate and
+must be refused (`secure-boot-violation`, exit 20).
 
 ### Golden-screenshot diff — `--golden <bmp> [--golden-threshold <%>]`
 Compares the verdict frame with a known-good BMP (24/32 bpp), reports
@@ -228,12 +237,66 @@ verdict, golden, or regression).
 Hardware-tab physical-disk picker with inline ⚠ SYSTEM DISK warning,
 **🔌 Test this USB**, and CLI `--disk2`/`--image2` for ESP-on-one-disk /
 Windows-on-another targets (both read-only + CoW; second target + its
-system-disk flag in the report). IDE slot assignment was fixed so a second
-disk no longer falls through to virtio-blk under strict profiles.
+system-disk flag in the report). Second-disk placement was fixed so disk 2 never falls through to
+virtio-blk under strict profiles; since v2.6.0 both disks land on the
+profile controller class (AHCI ports / NVMe controllers / IDE slots).
 
-## Still brainstormed (P2+)
+## P2 slices (shipped in v2.6.0)
 
-- Real **AHCI + NVMe + e1000** device models and **Secure Boot
-  enforcement** to close the profile gaps above; legacy BIOS machine mode.
+### Real AHCI + NVMe + e1000 devices
+ICH9 AHCI (6 ports ATA/ATAPI, NCQ), NVMe (admin + 4 IO queues, PRP),
+82540EM e1000 (SLIRP NAT) — see [devices.md](devices.md). Profiles
+present them per the table above; INTx-only, register-tested, no
+guest-boot proof yet.
+
+### 🔐 Secure Boot enforcement — pre-boot gate
+Strict/mirror/win11 enforce by default. Before the VM starts, every
+`*.efi` under `EFI/` on the ESP is SHA-256 hashed and checked against
+the enrolled db/dbx store; a refused primary image
+(`EFI/Boot/bootx64.efi`, `bootmgfw.efi`, shim/grub/systemd-boot paths)
+never executes — verdict `secure-boot-violation`, exit **20**, decisions
+listed in the report (`secure_boot_decisions`).
+
+```cmd
+:: Enroll a trusted boot image once (trust-on-first-use), inspect, revoke
+noware-cli secure-boot enroll --store C:\sb-store.txt --efi D:\EFI\Boot\bootx64.efi
+noware-cli secure-boot show   --store C:\sb-store.txt
+noware-cli secure-boot revoke --store C:\sb-store.txt --hash <sha256>
+noware-cli secure-boot mode   --store C:\sb-store.txt --mode setup
+
+:: Per-run control
+noware-cli live-test --image clone.vhdx --profile strict ^
+    --secure-boot enforce --sb-store C:\sb-store.txt
+noware-cli live-test --image clone.vhdx --sb-enroll-target   :: TOFU enroll
+noware-cli live-test --image clone.vhdx --secure-boot setup :: observe only
+noware-cli live-test --image clone.vhdx --secure-boot off
+```
+
+On a Windows host, images whose Authenticode chain `WinVerifyTrust`
+trusts are allowed without a db hash (so signed Windows bootmgfw passes
+on a real Windows host). Honest limits: the portable core verifies
+**hashes only** — no X.509 chain verification, no bundled Microsoft UEFI
+CA preset (not derivable in-tree), and OVMF NVRAM db/dbx is not wired, so
+a passed bootloader chain-loading a second unsigned image is not stopped
+by this gate. Setup Mode observes and reports without refusing.
+
+### 🖥 Legacy BIOS boot — `--profile bios`
+CSM-style real-mode boot on the soft-x86 engine: MBR/boot-sector
+chainload at `0000:7C00` (`DL`=boot drive, active-partition note),
+INT 10h VGA text (teletype/mode/cursor/write-string), INT 13h CHS +
+EDD LBA reads/writes (**writes to the CoW overlay only**), INT 16h
+keyboard, INT 1Ah timer, INT 12h memory, INT 19h reboot (bounded), and
+El Torito ISO boot (no-emulation + floppy emulation). Captured VGA text
+and COM1 output land in the report (`bios_detail`, `bios_vga_text`).
+Limits: limited 16-bit instruction set (protected-mode/32-bit boot code
+halts with an unsupported-opcode note), VGA text only, no PnP/ACPI BIOS
+services, El Torito hard-disk emulation and multi-entry catalogs are
+reported, not booted. A GPT/UEFI disk under `bios` honestly reports the
+missing `55 AA` boot signature instead of pretending.
+
+## Still brainstormed (P3+)
+
+- MSI/MSI-X for AHCI/NVMe/e1000, guest-boot verification of the device
+  models on real Windows, OVMF NVRAM Secure Boot (in-firmware db/dbx).
 - NTFS read support for extraction (Windows-volume logs/dumps) and, much
   later, registry-hive fault injection.

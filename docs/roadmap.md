@@ -1,4 +1,4 @@
-# NoWare Roadmap — brainstormed features & fixes (updated for v2.5.0)
+# NoWare Roadmap — brainstormed features & fixes (updated for v2.6.0)
 
 Status key: items marked **Done** shipped in the named release; everything
 else is not implemented yet. Effort/impact are honest rough guesses (S/M/L), meant
@@ -28,15 +28,15 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
 | Headless CI mode | S–M | Med | **Done v2.5.0**: `--json-stdout`, quiet serial, deterministic timeouts, JUnit XML emitter so pipelines can gate on live-test verdicts. |
 | GUI physical-disk picker + multi-disk targets | M | Med | **Done v2.5.0** (compile-verified only; not run on real Windows yet): Hardware-tab picker with inline system-disk warning, "Test this USB", CLI `--disk2`/`--image2`. Was: disk picker CLI-only. Add it to the Hardware tab with the system-disk warning inline, ESP-on-one-disk/Windows-on-another targets, and a one-click "test this USB stick" from the Disks tab. |
 
-## P2 — Close the profile-vs-actual gaps (device models)
+## P2 — Close the profile-vs-actual gaps (device models) — **shipped in v2.6.0**
 
 | Item | Effort | Impact | Notes |
 |---|:---:|:---:|---|
-| Real AHCI controller model | L | High | Storage is IDE (PIIX) today; an install with only an AHCI/NVMe boot driver and no IDE fallback can fail here differently than on real hardware. |
-| Real NVMe controller model | L | High | Same reasoning; `mirror`/`win11` profiles already ask for NVMe-class storage. |
-| e1000-class NIC model | M–L | Med | Strict profiles run networking-off today rather than presenting virtio. An inbox-driver NIC makes strict mode test the network stack too. |
-| Enforced Secure Boot (db/dbx/shim) | L | High | Requested-not-enforced today: unsigned bootloaders are not rejected. Enforcement + cert-rotation/revoked-shim fault injection is the full story. |
-| Legacy BIOS machine mode | L | Med | `bios` profile falls back to OVMF UEFI and says so. A real CSM/MBR machine mode tests old install media honestly. |
+| Real AHCI controller model | L | High | **Done v2.6.0** — ICH9 model merged, `docs/devices.md`; INTx-only, guest-boot verification pending. |
+| Real NVMe controller model | L | High | **Done v2.6.0** — admin+4 IO queues, PRP, DSM; BAR0 32-bit, guest-boot verification pending. |
+| e1000-class NIC model | M–L | Med | **Done v2.6.0** — 82540EM + SLIRP backend; strict mode now tests the network stack too. |
+| Enforced Secure Boot (db/dbx/shim) | L | High | **Done v2.6.0, hash-gate scope** — pre-boot db/dbx SHA-256 gate + Windows-host WinVerifyTrust, `secure-boot` store commands, revoked-shim fault supported, exit 20. Remaining: X.509 chain verification in portable core, Microsoft CA preset, OVMF NVRAM db/dbx (in-firmware, stops chain-loaded images). |
+| Legacy BIOS machine mode | L | Med | **Done v2.6.0, CSM scope** — MBR/boot-sector + El Torito (no-emul/floppy) real-mode boot, INT 10/13/16/1A/19, overlay-only writes. Remaining: wider 16-bit ISA, VGA graphics modes, PnP/ACPI BIOS, El Torito HDD emulation. |
 
 ## P3 — Beginner-friendliness & everyday polish
 
@@ -53,5 +53,6 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
   target is read-only and every guest write lands in the CoW overlay. Any
   future "apply overlay back" feature would need its own safety design and
   explicit opt-in, and is not on this roadmap.
-- Faking device models in reports: profile gaps are reported, not hidden,
-  until the real models land (P2).
+- Faking device models in reports: profile gaps and remaining limits
+  (INTx-only devices, hash-only Secure Boot core, BIOS ISA limits) are
+  reported, not hidden.
