@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.6.0</h1>
+<h1 align="center">NoWare Workstation v2.6.1</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,9 +13,9 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.6.0-x64.exe`) | 32-bit x86 (`NoWare-v2.6.0-x86.exe`) | Windows XP SP3 (source build only — not in the v2.6.0 package) |
+| Feature | Modern x64 (`NoWare-v2.6.1-x64.exe`) | 32-bit x86 (`NoWare-v2.6.1-x86.exe`) | Windows XP SP3 (`NoWare-v2.6.1-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
-| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **unsigned**) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
 | **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
@@ -28,7 +28,15 @@
 
 ---
 
-## What's New in `v2.6.0` — Real AHCI/NVMe/e1000 Devices + Secure Boot Enforcement + Legacy BIOS
+## What's New in `v2.6.1` — Ring-0 Driver Compiled + 32-bit/XP Editions
+
+- **🧩 Ring-0 driver now compiled and shipped**: `noware_hv.sys` (Intel VT-x/EPT, `\\.\NoWareHV`, KVM-style IOCTLs) is cross-compiled with llvm-mingw (`driver/build_driver_mingw.sh`; WDK route `driver/build_driver.cmd` kept) and included under `driver/` in both portable ZIPs and both installers, with `noware_hv.inf` + `install_driver.cmd` / `uninstall_driver.cmd` / `driver_ctl.cmd`. Installer driver task is **unchecked by default** and the installer **never** enables test-signing or changes code-signing settings.
+- **⚠️ Unsigned + not load-tested — read before installing the driver**: the `.sys` has no signature and has never been load-tested on real Windows. On **64-bit Windows with Secure Boot / HVCI**, Windows will refuse to start it (error 577) unless *you* enable test-signing mode yourself (`bcdedit /set testsigning on`, reboot — lowers boot security machine-wide, test PC only) or the driver gets attestation-signed. **32-bit Windows** (XP/Vista/7) does not enforce kernel signing the same way, so the x86 driver can load unsigned there. If the CPU has no VT-x/EPT, the driver still loads and reports capabilities = 0; VM creation is refused cleanly (`STATUS_NOT_SUPPORTED`), no bugcheck-by-design.
+- **32-bit driver is runtime-gated**: the guest GPR frame / VM-entry path is 64-bit, so the x86 `.sys` never executes VMXON on a 32-bit host — it loads, creates the device, answers version/caps IOCTLs, and refuses VM creation. Real VT-x acceleration needs the x64 driver on 64-bit Windows 7+.
+- **🪟 Windows XP SP3 edition now ships**: `NoWare-v2.6.1-XP-Portable.zip` + `NoWare-v2.6.1-XP.exe` — pure-Win32 GDI GUI (`NoWare-XP.exe`) + `noware-img-xp.exe`, subsystem **5.01**, `_WIN32_WINNT=0x0501`, no CRT, import-audited **zero Vista+ APIs**, plus the x86 driver (XP-targeted imports) under `driver/`. XP is **portable-only**: there is no XP Setup installer (Inno 7 needs MinVersion 6.1; XP would need Inno 5.6.1).
+- **Honest limits**: mingw cross-build — **WHPX disabled** (MSVC `build.cmd` has it), installers unsigned/not install-tested, driver unsigned/not load-tested, GUI compile-verified only, devices register-tested only, **not yet run on real Windows or a physical disk**.
+
+### Earlier: What's New in `v2.6.0` — Real AHCI/NVMe/e1000 Devices + Secure Boot Enforcement + Legacy BIOS
 
 - **💽 Real PC-class device models** (merged device slice, [docs/devices.md](docs/devices.md)): **AHCI** ICH9 `8086:2922` (6 ports ATA/ATAPI, PRDT DMA, NCQ), **NVMe** `1B36:0010` (admin + 4 IO queues, PRP, DSM, write-zeroes), **e1000** 82540EM `8086:100E` (legacy rings, EEPROM/PHY, SLIRP NAT). Profiles now present them for real: `strict`/`uefi`/`winpe`/`linux` = **AHCI + e1000**, `mirror`/`win11` = **NVMe + e1000**, `bios` = IDE + e1000 — multi-disk (`--disk2`) lands on the same controller class, never a virtio fallback. A missing AHCI/NVMe boot driver now fails here exactly as on bare metal. Limits: **INTx only** (no MSI/MSI-X yet), NVMe BAR0 32-bit, register/unit-tested only — **no guest-boot proof yet**.
 - **🔐 Secure Boot enforcement**: strict/mirror/win11 now **enforce** at NoWare's pre-boot gate — ESP boot images are SHA-256 hashed and checked against an enrolled **db/dbx** store *before* the VM starts; a refused primary image never executes and the run ends `secure-boot-violation` (**exit 20**). Manage the store beginner-style: `noware-cli secure-boot show|enroll|revoke|clear|mode --store FILE [--efi PATH|--hash SHA256]`; per-run: `--secure-boot enforce|off|setup --sb-store FILE [--sb-enroll-efi PATH] [--sb-enroll-target]` (trust-on-first-use). On a Windows host, Authenticode signatures trusted by the host (`WinVerifyTrust`) are also allowed. Honest limits: portable core is **hash-based db/dbx only** (no X.509 chain verification, no bundled Microsoft UEFI CA preset), OVMF NVRAM db/dbx is not wired, so a passed bootloader chain-loading a second unsigned image is not stopped. The `secure-boot-revoked-shim` fault is now **supported** (boot image hash added to dbx at the gate; base/overlay untouched).
@@ -171,14 +179,15 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.6.0` Releases
+### 1. Run Prebuilt `v2.6.1` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.6.0-Setup-x64.exe`** / **`NoWare-v2.6.0-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, 15-format "Boot with NoWare" + "Boot as Bare Metal with NoWare" context menus, and Docker Engine registration). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + icon + docs.
-- **`NoWare-v2.6.0-x64-Portable.zip`** / **`NoWare-v2.6.0-x64.exe`** — 64-bit Windows 10/11 portable suite (same tools as the x64 installer, no install).
-- **`NoWare-v2.6.0-x86-Portable.zip`** / **`NoWare-v2.6.0-x86.exe`** — Native 32-bit x86 portable suite (same tools, no install).
-- **`NoWare-v2.6.0-source.zip`** + **`RELEASE-NOTES-v2.6.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.6.0 tag, release notes, and hashes of every asset. (9 assets total.)
+- **`NoWare-v2.6.1-Setup-x64.exe`** / **`NoWare-v2.6.1-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
+- **`NoWare-v2.6.1-x64-Portable.zip`** / **`NoWare-v2.6.1-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
+- **`NoWare-v2.6.1-x86-Portable.zip`** / **`NoWare-v2.6.1-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
+- **`NoWare-v2.6.1-XP-Portable.zip`** / **`NoWare-v2.6.1-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.6.1-source.zip`** + **`RELEASE-NOTES-v2.6.1.md`** + **`SHA256SUMS.txt`** — full source at the v2.6.1 tag, release notes, and hashes of every asset. (11 assets total.)
 
-**Not in this package:** the Windows XP SP3 edition and the ring-0 driver (`noware_hv.sys`) need an MSVC/WDK build (`build.cmd` / `build_x86_xp.cmd` from source) and are not shipped in v2.6.0. The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware — see the v2.6.0 notes above.
+**Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
@@ -221,21 +230,3 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
-
-<!-- latest-release:start -->
-## Latest release: NoWare v2.6.0 — AHCI/NVMe/e1000 + Secure Boot + Legacy BIOS
-
-Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.6.0)
-
-Downloads:
-- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/cd952d53d349aacaf4ce235d74319fa1/SHA256SUMS.txt)
-- [RELEASE-NOTES-v2.6.0.md](https://gitlab.com/-/project/90210031/uploads/f7fe231539f37f3eff67c34542fe6938/RELEASE-NOTES-v2.6.0.md)
-- [NoWare-v2.6.0-source.zip](https://gitlab.com/-/project/90210031/uploads/ed2920ea7750514a6b69b64aa42159f1/NoWare-v2.6.0-source.zip)
-- [NoWare-v2.6.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/f525b4657fb439722fd78135333f07ae/NoWare-v2.6.0-x86.exe)
-- [NoWare-v2.6.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/042cc7087d99aca2cc7d6c0537320358/NoWare-v2.6.0-x86-Portable.zip)
-- [NoWare-v2.6.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/a95f388192b570b6f1ac0e5ee4fb247f/NoWare-v2.6.0-x64.exe)
-- [NoWare-v2.6.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/6c939493db860bc113341f9b2143091c/NoWare-v2.6.0-x64-Portable.zip)
-- [NoWare-v2.6.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/19c618ee4fede0eb11220b8f86553388/NoWare-v2.6.0-Setup-x86.exe)
-- [NoWare-v2.6.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/070edd9e02ca01b182ee0068e2102a34/NoWare-v2.6.0-Setup-x64.exe)
-
-<!-- latest-release:end -->
