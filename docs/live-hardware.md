@@ -1,6 +1,6 @@
-# Live Hardware Boot Test (introduced in NoWare v2.4.0, current in v2.4.1)
+# Live Hardware Boot Test + Bare Metal Boot (v2.4.0; P1 slices + Bare Metal Boot in v2.5.0)
 
-> Next slices (A/B matrix, fault injection, golden-screenshot diff, CI mode, device models) are prioritized in [roadmap.md](roadmap.md); none are implemented yet.
+> The P1 slices (A/B matrix, fault injection, golden diff, regression, extraction, CI, GUI picker, multi-disk) shipped in v2.5.0. Device models (AHCI/NVMe/e1000, Secure Boot enforcement, legacy BIOS) remain P2 in [roadmap.md](roadmap.md).
 
 Boot a disk or image **exactly as bare-metal hardware would**, safely, and
 catch boot errors in a report — before you swap the drive into a real PC,
@@ -21,6 +21,41 @@ ship a cloned image, or blame Windows for what is really a missing driver.
 
 ## Usage
 
+## 🖥 Bare Metal Boot (one click, v2.5.0)
+
+*"Boot this image/ISO/disk as if it was booting on bare metal, but from
+the VM."* Bare Metal Boot is the beginner front-end over the strict
+live-test profile: strict preselected, same read-only + CoW-overlay safety
+model, same report and exit codes, but a plain-language verdict —
+**"Booted like bare metal ✓"** or **"Would fail on bare metal: \<reason> +
+next fix"**.
+
+```cmd
+noware-cli bare-metal --image D:\clones\win11.vhdx
+noware-cli bare-metal --disk \\.\PhysicalDrive1 --seconds 120 --report C:\bm-report
+:: --profile/--profiles/--fault/--keep-overlay etc. all pass through;
+:: --profile bare-metal is an alias for strict in live-test too.
+```
+
+GUI: Hardware tab → **🖥 Bare Metal Boot** (uses the picked physical disk,
+or the selected VM's disk/ISO), **🔌 Test this USB** (first removable/USB
+disk), and the **💽 physical-disk picker** (click to enumerate/cycle;
+⚠ SYSTEM DISK shown inline). Explorer: right-click a disk/ISO →
+**"Boot as Bare Metal with NoWare"**.
+
+**Bare-metal-like ≠ identical.** The virtual PC still differs from your
+real one: storage is IDE, not AHCI/NVMe; there is no e1000 NIC (strict runs
+networking off); Secure Boot is requested, not enforced; the vTPM is fresh
+(BitLocker may ask for its recovery key); the `bios` profile falls back to
+UEFI. Every difference is listed as a profile gap in the report. Use
+**strict / Bare Metal Boot** to catch missing inbox drivers and boot-file
+problems before swapping a drive; use **mirror** to approximate *this* PC's
+class, and **win11** to check Windows 11 hardware requirements (TPM 2.0,
+Secure Boot, RAM/vCPU floors). If it boots mirror/win11 but BSODs strict,
+that is the classic missing-storage-driver signal.
+
+## Usage (full live-test)
+
 ```cmd
 :: See physical disks (model / serial / bus / size / system-disk flag)
 noware-cli list-disks
@@ -35,11 +70,32 @@ noware-cli live-test --image D:\clones\win11.vhdx --profile win11 ^
 
 :: CI: fail only on the verdicts you care about
 noware-cli live-test --image golden.vhdx --profile strict --fail-on bsod,recovery,hang
+
+:: A/B profile matrix (combined JSON+txt, summary signal)
+noware-cli live-test --disk \\.\PhysicalDrive1 --profiles strict,mirror,uefi,win11
+
+:: Overlay-only fault injection (expected vs actual verdict in report)
+noware-cli live-test --image clone.vhdx --fault delete-boot-stl
+noware-cli live-test --help   :: lists every scenario + unsupported ones
+
+:: Golden screenshot + boot-time regression (exit 19 if either trips)
+noware-cli live-test --image golden.vhdx --golden verdict.bmp --golden-threshold 1 ^
+    --baseline last-good\live-test-report.json --max-slowdown 20%
+
+:: Extract boot logs/minidumps from the overlay-applied copy (FAT volumes)
+noware-cli live-test --image clone.vhdx --extract-logs C:\extracted
+
+:: Headless CI: JSON only on stdout, JUnit XML for the pipeline
+noware-cli live-test --image golden.vhdx --json-stdout --quiet-serial --junit results.xml
+
+:: Multi-disk: ESP on one disk, Windows on another (both read-only + CoW)
+noware-cli live-test --disk \\.\PhysicalDrive1 --disk2 \\.\PhysicalDrive2
 ```
 
-GUI: **Hardware tab → 🧪 Live Hardware Boot Test** (+ profile picker).
-The GUI targets the selected VM's disk/ISO and writes its report to
-`Documents\NoWare\live-test\`; the physical-disk picker is CLI-only for now.
+GUI: **Hardware tab → 🧪 Live Hardware Boot Test** (+ profile picker),
+**🖥 Bare Metal Boot**, **💽 disk picker**, **🔌 Test this USB**. Reports go
+to `Documents\NoWare\live-test\`. (GUI picker/buttons are compile-verified
+only so far — not yet run on real Windows.)
 
 ## Hardware profiles
 
@@ -89,6 +145,8 @@ takes an auto-screenshot at the verdict.
 | `timeout-still-loading` | 16 | Out of time but still changing/loading |
 | `bitlocker-recovery` | 17 | BitLocker key prompt — winload **was** reached |
 | `start-failed` | 18 | Target/firmware/accelerator could not start |
+| *(golden/regression)* | 19 | Verdict passed `--fail-on`, but golden diff exceeded threshold or boot-time regression vs baseline |
+| *(usage)* | 2 | Bad flags / unknown profile or fault / unusable golden or baseline input |
 
 Known text signatures include `0xc0430001` (CiPolicy/boot.stl),
 `ACPI_BIOS_ERROR 0xA5`, `INACCESSIBLE_BOOT_DEVICE 0x7B`,
@@ -109,36 +167,73 @@ stage timeline with timestamps, verdict + exit code, error codes with
 evidence snippets, screenshots, overlay write count/bytes, warnings,
 recommendations/next fix, and the serial tail.
 
-## Brainstormed roadmap
+## P1 slices (shipped in v2.5.0)
 
-Fault injection **on the overlay copy only** (the original is never
-touched), each as a one-click/CLI scenario with an expected verdict:
+### A/B profile matrix — `--profiles strict,mirror,uefi,win11`
+Runs each profile back-to-back on the same target (per-profile report
+subdirectories), then writes one combined matrix JSON+txt with per-profile
+verdict/stage/exit and a summary signal. Single `--profile` is unchanged.
 
-- Delete/corrupt `boot.stl` or a `CiPolicies\Active` policy → expect
-  `0xc0430001`; fill the ESP to 100% → update/boot failure behaviour.
-- Corrupt/truncate the BCD, point it at a missing device GUID → BCD verdicts.
-- BitLocker volume without its TPM / with PCR changes → recovery prompt.
-- Remove the storage boot driver (or flip AHCI↔RAID class) → `0x7B`.
-- Secure Boot cert rotation / revoked shim (once enforcement lands).
-- Low RAM (512 MB Win11), single vCPU, clock skew (RTC years off),
-  missing ESP, wrong `bootx64.efi`, duplicate disk signatures after cloning.
+### Overlay-only fault injection — `--fault <scenario>`
+Applied **only** through the CoW overlay (or to the VM config); the
+base/physical disk is never written — unit tests prove the base hash is
+unchanged after every scenario. Each scenario declares expected verdicts;
+the report compares actual vs expected. Block faults are prechecked on a
+throwaway overlay and fail before boot if they cannot be applied honestly.
 
-Bigger features:
+| Scenario | What it does | Expected |
+|---|---|---|
+| `low-ram` | 512 MB, overriding profile floors | BSOD / recovery / timeout / hang |
+| `single-vcpu` | 1 vCPU | pass or timeout |
+| `rtc-skew` | CMOS RTC −10 years | usually pass |
+| `duplicate-signature` | fixed MBR signature / GPT disk GUID in overlay | pass alone |
+| `missing-esp` | ESP partition type cleared (GPT/MBR, CRCs fixed) | no-bootable / bootloader-missing |
+| `corrupt-esp` | ESP FAT boot sector zeroed/marked | no-bootable / bootloader-missing |
+| `delete-boot-stl` / `corrupt-boot-stl` | `EFI\Microsoft\Boot\boot.stl` on FAT ESP | BSOD (`0xc0430001` class) |
+| `delete-bcd` / `corrupt-bcd` | `EFI\Microsoft\Boot\BCD` | bootloader-missing / recovery |
+| `missing-bootx64` / `corrupt-bootx64` | `EFI\Boot\bootx64.efi` | no-bootable / bootloader-missing, or pass via `bootmgfw.efi` fallback |
+| `fill-esp` | allocate every free ESP cluster to a filler file | boot usually passes; ESP servicing may fail |
 
-- **A/B profile matrix**: run strict/mirror/uefi/win11 back-to-back on the
-  same target, one combined report — "boots on generic UEFI, BSODs strict"
-  is exactly the missing-driver signal.
-- **Golden-screenshot diff**: store a known-good verdict frame; flag
-  pixel-diff regressions (new recovery screen, changed logon, OEM logo).
-- **Boot-time regression**: stage timestamps vs a baseline report, with a
-  % threshold for CI (`--baseline report.json --max-slowdown 20%`).
-- **Post-boot log/dump extraction from the kept overlay**: pull
-  `SrtTrail.txt`, `setupact.log`, minidumps, `ntbtlog.txt`, journald —
-  without ever mounting the real disk read-write.
-- **Headless CI mode**: `--json-stdout`, quiet serial, deterministic
-  timeouts, JUnit XML emitter for pipelines.
+**Unsupported, on purpose** (listed in `live-test --help` and the report,
+never faked): `storage-driver-removal` and `cipolicy-active` need NTFS
+registry-hive/volume writes NoWare does not have; `bitlocker-pcr` needs
+TPM-sealed PCR state (a fresh vTPM already triggers recovery on sealed
+volumes); `secure-boot-revoked-shim` needs Secure Boot enforcement (P2).
+
+### Golden-screenshot diff — `--golden <bmp> [--golden-threshold <%>]`
+Compares the verdict frame with a known-good BMP (24/32 bpp), reports
+pixel-diff % (per-channel tolerance 16), writes a diff BMP (red = changed).
+Exceeding the threshold exits 19 (when the verdict itself passes).
+
+### Boot-time regression — `--baseline <report.json> --max-slowdown 20%`
+Parses the baseline report's stage timestamps + duration. A stage/duration
+regresses when it is more than the threshold slower **and** at least 1.0 s
+slower (noise floor); a baseline stage no longer reached also regresses.
+Exit 19 on regression (when the verdict itself passes).
+
+### Log/minidump extraction — `--extract-logs <dir>`
+Walks FAT12/16/32 volumes on the overlay-applied copy (auto-keeps the
+overlay if `--keep-overlay` was not given) and copies `SrtTrail.txt`,
+`setupact.log`, `setuperr.log`, `ntbtlog.txt`, `Minidump/*.dmp`, journal
+and Panther logs, preserving guest paths. Found / not-found / unsupported
+filesystem (NTFS, exFAT, ext, APFS — no reader yet) are all reported
+honestly. The real disk is never mounted read-write.
+
+### Headless CI — `--json-stdout`, `--junit <file>`, `--quiet-serial`
+`--json-stdout` keeps stdout machine-JSON-only (human text goes to stderr);
+`--junit` writes JUnit XML (one testcase per run; failure on `--fail-on`
+verdict, golden, or regression).
+
+### GUI picker + multi-disk
+Hardware-tab physical-disk picker with inline ⚠ SYSTEM DISK warning,
+**🔌 Test this USB**, and CLI `--disk2`/`--image2` for ESP-on-one-disk /
+Windows-on-another targets (both read-only + CoW; second target + its
+system-disk flag in the report). IDE slot assignment was fixed so a second
+disk no longer falls through to virtio-blk under strict profiles.
+
+## Still brainstormed (P2+)
+
 - Real **AHCI + NVMe + e1000** device models and **Secure Boot
   enforcement** to close the profile gaps above; legacy BIOS machine mode.
-- Physical-disk picker in the GUI (with system-disk warning inline),
-  multi-disk targets (ESP on one disk, Windows on another), and
-  "test this USB stick" one-click from the Disks tab.
+- NTFS read support for extraction (Windows-volume logs/dumps) and, much
+  later, registry-hive fault injection.
