@@ -1,4 +1,4 @@
-# Live Hardware Boot Test + Bare Metal Boot (v2.4.0; P1 + Bare Metal v2.5.0; devices/Secure Boot/BIOS v2.6.0)
+# Live Hardware Boot Test + Bare Metal Boot (v2.4.0; P1 + Bare Metal v2.5.0; devices/Secure Boot/BIOS v2.6.0; NTFS logs/faults v2.7.0)
 
 > The P1 slices (A/B matrix, fault injection, golden diff, regression, extraction, CI, GUI picker, multi-disk) shipped in v2.5.0. The P2 device/firmware slices — real AHCI/NVMe/e1000 models ([devices.md](devices.md)), Secure Boot enforcement, legacy BIOS — shipped in v2.6.0 with the honest limits below.
 
@@ -200,12 +200,16 @@ throwaway overlay and fail before boot if they cannot be applied honestly.
 | `delete-bcd` / `corrupt-bcd` | `EFI\Microsoft\Boot\BCD` | bootloader-missing / recovery |
 | `missing-bootx64` / `corrupt-bootx64` | `EFI\Boot\bootx64.efi` | no-bootable / bootloader-missing, or pass via `bootmgfw.efi` fallback |
 | `fill-esp` | allocate every free ESP cluster to a filler file | boot usually passes; ESP servicing may fail |
+| `storage-driver-removal` | rename storage boot driver `.sys` (`storahci`/`stornvme`/`iaStor*`/…) on overlay NTFS volume (v2.7.0) | BSOD (`0x7B`) if it is the boot driver |
+| `cipolicy-active` | rename a `CiPolicies\Active` `.cip` policy on overlay NTFS volume (v2.7.0) | BSOD (`0xc0430001`) if enforced; pass if audit-only |
 
-**Unsupported, on purpose** (listed in `live-test --help` and the report,
-never faked): `storage-driver-removal` and `cipolicy-active` need NTFS
-registry-hive/volume writes NoWare does not have; `bitlocker-pcr` needs
-TPM-sealed PCR state (a fresh vTPM already triggers recovery on sealed
-volumes). `secure-boot-revoked-shim` is **supported since v2.6.0**: the
+NTFS faults are same-length renames (last name character → `_`) in both
+the directory index and `$FILE_NAME`, **only in the overlay**; no
+registry-hive editing is done. **Unsupported, on purpose** (listed in
+`live-test --help` and the report, never faked): only `bitlocker-pcr`
+remains — it needs TPM-sealed PCR state (a fresh vTPM already triggers
+recovery on sealed volumes). `secure-boot-revoked-shim` is **supported
+since v2.6.0**: the
 primary boot image's hash is added to dbx at the Secure Boot gate and
 must be refused (`secure-boot-violation`, exit 20).
 
@@ -221,11 +225,15 @@ slower (noise floor); a baseline stage no longer reached also regresses.
 Exit 19 on regression (when the verdict itself passes).
 
 ### Log/minidump extraction — `--extract-logs <dir>`
-Walks FAT12/16/32 volumes on the overlay-applied copy (auto-keeps the
-overlay if `--keep-overlay` was not given) and copies `SrtTrail.txt`,
-`setupact.log`, `setuperr.log`, `ntbtlog.txt`, `Minidump/*.dmp`, journal
-and Panther logs, preserving guest paths. Found / not-found / unsupported
-filesystem (NTFS, exFAT, ext, APFS — no reader yet) are all reported
+Walks FAT12/16/32 **and NTFS** volumes on the overlay-applied copy
+(auto-keeps the overlay if `--keep-overlay` was not given) and copies
+`SrtTrail.txt`, `setupact.log`, `setuperr.log`, `ntbtlog.txt`,
+`Minidump/*.dmp`, journal and Panther logs, preserving guest paths.
+NTFS uses a read-only MFT parser (v2.7.0: fragmented $MFT, resident +
+non-resident data runs, sparse holes, attribute lists, directory
+indexes incl. INDX blocks; NTFS-compressed/encrypted/reparse files are
+reported per file, not decoded). Found / not-found / unsupported
+filesystem (exFAT, ext, APFS — no reader yet) are all reported
 honestly. The real disk is never mounted read-write.
 
 ### Headless CI — `--json-stdout`, `--junit <file>`, `--quiet-serial`
@@ -298,5 +306,5 @@ missing `55 AA` boot signature instead of pretending.
 
 - MSI/MSI-X for AHCI/NVMe/e1000, guest-boot verification of the device
   models on real Windows, OVMF NVRAM Secure Boot (in-firmware db/dbx).
-- NTFS read support for extraction (Windows-volume logs/dumps) and, much
-  later, registry-hive fault injection.
+- Registry-hive fault injection (SYSTEM hive edits) — NTFS extraction
+  and rename faults shipped in v2.7.0; hive parsing is not done.
