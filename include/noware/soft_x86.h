@@ -24,6 +24,28 @@ public:
     void LoadBuiltInDemoBootSector();
     void PushKey(uint8_t ascii, uint8_t scancode = 0);
 
+    // ---- Legacy BIOS boot path (v2.6.0) ----
+    // Disk backend for INT 13h: 512-byte sectors by LBA. Reads come from
+    // the live-test base+CoW overlay view; writes (AH=03h/43h) go ONLY
+    // through the write callback (the overlay) — never the real disk.
+    // No write callback = write-protected (CF=1, AH=03h).
+    using SectorReadFn = std::function<bool(uint64_t lba, uint32_t count, uint8_t* dst)>;
+    using SectorWriteFn = std::function<bool(uint64_t lba, uint32_t count, const uint8_t* src)>;
+    void AttachDisk(SectorReadFn read_fn, SectorWriteFn write_fn,
+                    uint64_t size_bytes, uint8_t boot_drive = 0x80);
+    // Load a 512-byte boot sector at 0000:7C00, DL=boot drive, DS=ES=SS=0,
+    // SP=7C00. Returns false if the 55 AA signature is missing.
+    bool LoadBootSector(const uint8_t* sector512, uint8_t boot_drive = 0x80);
+    // Load an El Torito boot image at segment:0000 (no-emulation/floppy).
+    bool LoadBootImageAt(const uint8_t* image, size_t len, uint16_t segment,
+                         uint8_t boot_drive);
+    std::string GetVgaText() const; // all non-empty 80x25 rows, \n-joined
+    bool RebootRequested() const { return reboot_requested_; } // INT 19h
+    uint8_t UnsupportedOpcode() const { return unsupported_opcode_; }
+    uint32_t UnsupportedOpcodeIp() const { return unsupported_ip_; }
+    uint64_t DiskReads() const { return disk_reads_; }
+    uint64_t DiskWrites() const { return disk_writes_; }
+
     // Execute up to max_steps instructions; returns false if HLT reached
     bool Step(uint32_t max_steps);
 
@@ -57,7 +79,17 @@ private:
     uint16_t flags_ = 0x0202; // IF=1
     int cur_row_ = 0, cur_col_ = 0;
     bool halted_ = false;
+    bool reboot_requested_ = false;
+    uint8_t unsupported_opcode_ = 0;
+    uint32_t unsupported_ip_ = 0;
     uint64_t instr_count_ = 0;
+    SectorReadFn disk_read_fn_;
+    SectorWriteFn disk_write_fn_;
+    uint64_t disk_size_bytes_ = 0;
+    uint8_t boot_drive_ = 0x80;
+    uint64_t disk_reads_ = 0, disk_writes_ = 0;
+    bool DiskReadSectors(uint64_t lba, uint32_t count, uint8_t* dst);
+    bool DiskWriteSectors(uint64_t lba, uint32_t count, const uint8_t* src);
     std::string serial_out_;
     std::vector<uint16_t> key_fifo_;
     std::function<void(char)> serial_cb_;

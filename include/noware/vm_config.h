@@ -12,7 +12,7 @@ namespace noware {
 struct DiskAttachment {
     std::wstring path;
     blk::DiskFormat format = blk::DiskFormat::Auto;
-    std::string bus = "virtio-blk"; // "virtio-blk", "virtio-scsi", "ide", "sata"
+    std::string bus = "virtio-blk"; // "virtio-blk", "virtio-scsi", "ide", "ahci" (alias "sata"), "nvme"
     int lun = 0;
     bool read_only = false;
     bool use_cow_overlay = false;
@@ -23,6 +23,7 @@ enum class FirmwareMode {
     Uefi,           // Full EDK2 OVMF x64 UEFI firmware (OVMF_CODE.fd + OVMF_VARS.fd)
     DirectLinux,    // Fast direct Linux bzImage + initramfs boot
     BuiltInMonitor, // Lightweight built-in VT-x boot monitor + SVGA3D test scene
+    LegacyBios,     // CSM-style real-mode BIOS boot (v2.6.0, soft-x86 engine)
 };
 
 struct VmConfig {
@@ -45,11 +46,16 @@ struct VmConfig {
     // Live Hardware Boot Test device toggles (v2.4.0). Defaults preserve the
     // pre-2.4.0 always-on behaviour; strict bare-metal profiles turn the
     // hypervisor-only devices off so missing inbox drivers surface.
-    bool enable_secure_boot = false;   // requested; firmware enforcement is a reported gap
+    bool enable_secure_boot = false;   // profile asks for Secure Boot (v2.6.0 gate enforces)
+    std::string secure_boot_mode;      // ""=profile default | "enforce" | "off" | "setup"
+    std::wstring secure_boot_store_path; // hash db/dbx store file (empty = empty store)
+    uint8_t bios_boot_drive = 0x80;    // DL at BIOS boot-sector entry
     bool enable_virtio_fs = true;      // VirtIO-FS shared folder device
     bool enable_vbox_guest = true;     // VirtualBox VMMDev 80EE:CAFE device
     bool enable_vmware_backdoor = true;// VMware 0x5658 "VMXh" backdoor
-    std::string net_device = "virtio-net"; // wanted NIC class ("e1000" = gap, see live_hardware)
+    bool enable_virtio_scsi = true;    // VirtIO-SCSI controller (strict profiles turn it off)
+    std::string net_device = "virtio-net"; // "virtio-net" | "e1000" (82540EM) | "none"
+    std::string mac_address;           // optional "52:54:00:12:34:56"; empty = default per NIC
     uint32_t vsock_cid = 3;
     std::wstring shared_folder_path = L"C:\\Users\\Administrator\\Documents\\NoWareShare";
 
