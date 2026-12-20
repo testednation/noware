@@ -1,4 +1,4 @@
-// NoWare firmware boot policy (v2.6.0) — see firmware_boot.h for the
+// NoWare firmware boot policy (v2.6.1) — see firmware_boot.h for the
 // Secure Boot honesty contract. Portable except HostTrustVerifyImageBytes.
 #include "noware/firmware_boot.h"
 

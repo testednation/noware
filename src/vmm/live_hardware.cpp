@@ -185,7 +185,7 @@ AppliedProfile ApplyProfile(VmConfig& cfg, HardwareProfile p, bool force_cow) {
     auto& gaps = applied.gaps;
     auto& actual = applied.actual_devices;
 
-    // Firmware (v2.6.0): OVMF UEFI, or CSM-style legacy BIOS real-mode
+    // Firmware (v2.6.1): OVMF UEFI, or CSM-style legacy BIOS real-mode
     // boot (soft-x86 engine, INT 10/13/16/1A/19) — the bios profile no
     // longer silently falls back to UEFI.
     if (spec.legacy_bios) {

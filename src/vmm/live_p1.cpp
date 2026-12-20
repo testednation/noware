@@ -1121,7 +1121,7 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
 }
 
 
-// ------------------------------------------- Secure Boot gate (v2.6.0)
+// ------------------------------------------- Secure Boot gate (v2.6.1)
 std::vector<EspBootImage> ScanEspBootImages(blk::IBlockDevice& dev) {
     std::vector<EspBootImage> out;
     FatVol v; std::vector<FatFile> files;
@@ -1177,7 +1177,7 @@ SecureBootGateResult EvaluateEspSecureBoot(
     return r;
 }
 
-// ------------------------------------------- legacy BIOS boot (v2.6.0)
+// ------------------------------------------- legacy BIOS boot (v2.6.1)
 BiosBootResult RunLegacyBiosBoot(blk::IBlockDevice& dev, bool is_iso,
                                  uint64_t max_instructions) {
     BiosBootResult r;
