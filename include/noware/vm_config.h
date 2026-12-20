@@ -72,6 +72,13 @@ struct VmConfig {
     // Serial & Display
     std::wstring serial_log_path;
     bool headless = false;
+
+    // Live-test P1 (v2.5.0): CMOS RTC year offset for the rtc-skew fault
+    // (0 = host time), and an overlay-only fault scenario name applied by
+    // vm_machine to the first disk's CoW overlay after wrapping (never to
+    // the read-only base). Empty = no fault.
+    int rtc_offset_years = 0;
+    std::string live_fault;
 };
 
 } // namespace noware

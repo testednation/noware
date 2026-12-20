@@ -220,6 +220,24 @@ struct LiveTestReport {
     std::vector<std::string> warnings;
     std::vector<std::string> recommendations;
     std::string serial_tail;
+    // ---- v2.5.0 P1 fields (empty/zero when the feature was not used) ----
+    std::string second_target;        // --disk2/--image2 (multi-disk target)
+    std::string second_target_detail;
+    bool second_target_is_system_disk = false;
+    std::string fault_scenario;       // --fault name, "" = none
+    std::string fault_detail;         // what was changed in the overlay/config
+    std::string fault_expected;       // expected verdict text for the scenario
+    bool fault_unsupported = false;
+    bool fault_matches_expected = false;
+    std::string golden_path;          // --golden BMP compared against
+    double golden_diff_percent = -1;  // -1 = not compared
+    double golden_threshold_percent = 1.0;
+    bool golden_exceeded = false;
+    std::string golden_diff_bmp;
+    std::string baseline_path;        // --baseline report.json
+    bool baseline_regression = false;
+    std::vector<std::string> baseline_lines;
+    std::vector<std::string> extracted_logs; // "guest -> host (bytes)" / notes
 };
 
 std::vector<std::string> RecommendationsFor(Verdict v,

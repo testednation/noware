@@ -1,0 +1,173 @@
+#pragma once
+// NoWare Live Hardware Boot Test P1 slices (v2.5.0): A/B profile matrix,
+// overlay-only fault injection, golden-screenshot diff, boot-time regression
+// vs baseline, log/minidump extraction, headless CI emitters.
+//
+// Safety invariant (unchanged from v2.4.0): the live-test target is opened
+// READ-ONLY and every write — guest writes AND fault injection — lands only
+// in the CoW overlay device handed to these functions. Nothing here ever
+// opens a target read-write. Scenarios that cannot be done honestly through
+// the overlay/config (registry-hive edits, TPM-sealed BitLocker PCR state,
+// Secure Boot revocation without enforcement) are listed as unsupported with
+// the reason, never faked.
+#include "live_hardware.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace noware::livehw {
+
+// ------------------------------------------------------------ A/B matrix
+// Parse "strict,mirror,uefi,win11" (dedupe, order preserved).
+bool ParseProfilesCsv(const std::string& csv, std::vector<HardwareProfile>* out,
+                      std::string* bad_token = nullptr);
+// One-line human signal, e.g. "boots on uefi, BSOD on strict — classic
+// missing-inbox-driver signal".
+std::string MatrixSummary(const std::vector<LiveTestReport>& reports);
+std::string MatrixReportToJson(const std::vector<LiveTestReport>& reports);
+std::string MatrixReportToText(const std::vector<LiveTestReport>& reports);
+bool WriteMatrixReportFiles(const std::string& dir_utf8,
+                            const std::vector<LiveTestReport>& reports,
+                            std::string* err = nullptr);
+
+// ------------------------------------------------------- fault injection
+enum class FaultScenario {
+    None = 0,
+    // Config faults (applied to VmConfig after profile floors).
+    LowRam,          // 512 MB regardless of profile floor
+    SingleVcpu,      // 1 vCPU regardless of profile floor
+    RtcSkew,         // CMOS RTC offset by -10 years
+    // Block-level faults (written through the CoW overlay only).
+    DuplicateSignature, // fixed MBR disk signature / GPT disk GUID
+    MissingEsp,         // ESP partition type cleared in overlay GPT/MBR
+    CorruptEsp,         // ESP FAT boot-sector jump/OEM/BPB signature zeroed
+    DeleteBootStl,      // EFI/Microsoft/Boot/boot.stl deleted on ESP (FAT)
+    CorruptBootStl,
+    DeleteBcd,          // EFI/Microsoft/Boot/BCD deleted on ESP (FAT)
+    CorruptBcd,
+    MissingBootx64,     // EFI/Boot/bootx64.efi deleted on ESP (FAT)
+    CorruptBootx64,
+    FillEsp,            // allocate every free ESP cluster to a filler file
+    // Unsupported on purpose (reported, never faked).
+    StorageDriverRemoval, // needs NTFS registry-hive edit
+    BitLockerPcr,         // needs TPM-sealed PCR state
+    SecureBootRevokedShim,// needs Secure Boot enforcement (P2)
+    CiPolicyActive,       // CiPolicies\Active lives on NTFS Windows volume
+};
+
+struct FaultInfo {
+    FaultScenario scenario = FaultScenario::None;
+    const char* cli_name = "none";
+    const char* description = "";
+    bool supported = true;
+    const char* unsupported_reason = ""; // when supported == false
+    // Verdicts that count as "behaved as expected" for this scenario.
+    std::vector<Verdict> expected;
+    std::string expected_text; // human form, goes in the report
+};
+
+const std::vector<FaultInfo>& AllFaultScenarios();
+const FaultInfo* FindFault(FaultScenario s);
+bool ParseFault(const std::string& name, FaultScenario* out);
+std::string FaultHelpText(); // for CLI --help, incl. unsupported + reasons
+
+struct FaultResult {
+    bool applied = false;
+    bool unsupported = false;
+    std::string detail; // what was actually changed (overlay only) / why not
+};
+
+// Config faults: mutate cfg (RAM/vCPU/RTC offset). Returns detail text.
+// No-op (applied=false, detail="") for block-level scenarios.
+FaultResult ApplyFaultToConfig(VmConfig& cfg, FaultScenario s);
+// Block faults: write ONLY through `overlay` (a CoW overlay device wrapping
+// a read-only base). The base is never written by construction — the caller
+// must pass the overlay, and live-test/vm_machine do. Config scenarios are
+// a no-op here. Unsupported scenarios return unsupported=true.
+FaultResult ApplyFaultToOverlay(blk::IBlockDevice& overlay, FaultScenario s);
+// Actual-vs-expected comparison line for the report.
+bool FaultVerdictMatches(FaultScenario s, Verdict actual);
+
+// ---------------------------------------------------- golden screenshot
+struct BmpImage {
+    uint32_t width = 0, height = 0;
+    std::vector<uint32_t> bgra; // top-down BGRA8888
+};
+bool LoadBmp(const std::string& path_utf8, BmpImage* out, std::string* err = nullptr);
+bool SaveBmp24(const std::string& path_utf8, const uint32_t* bgra,
+               uint32_t w, uint32_t h, std::string* err = nullptr);
+
+struct GoldenResult {
+    bool compared = false;
+    double diff_percent = 0.0;      // pixels differing beyond channel tolerance
+    uint64_t diff_pixels = 0;
+    uint64_t total_pixels = 0;
+    bool size_mismatch = false;
+    std::string detail;
+};
+// Compare a verdict frame (BGRA) against a golden BMP. If diff_bmp_path is
+// non-empty, writes a diff image (red = changed, black = same).
+GoldenResult CompareGolden(const uint32_t* bgra, uint32_t w, uint32_t h,
+                           const BmpImage& golden,
+                           const std::string& diff_bmp_path_utf8 = "");
+
+// ------------------------------------------------- boot-time regression
+struct BaselineStage { std::string stage; double t_seconds = 0.0; };
+struct BaselineReport {
+    std::vector<BaselineStage> stages;
+    double duration_seconds = 0.0;
+    std::string verdict;
+};
+// Minimal parser for our own live-test-report.json (timeline + duration).
+bool ParseBaselineJson(const std::string& json, BaselineReport* out,
+                       std::string* err = nullptr);
+bool LoadBaselineFile(const std::string& path_utf8, BaselineReport* out,
+                      std::string* err = nullptr);
+
+struct RegressionResult {
+    bool compared = false;
+    bool regression = false;
+    double max_slowdown_percent = 20.0;
+    std::vector<std::string> lines; // per-stage comparison
+    std::string detail;
+};
+// A stage regresses when it is >max_slowdown_percent slower than baseline
+// AND at least 1.0 s slower in absolute terms (noise floor).
+RegressionResult CompareBaseline(const LiveTestReport& current,
+                                 const BaselineReport& baseline,
+                                 double max_slowdown_percent);
+
+// ------------------------------------------------------ log extraction
+struct ExtractedLog {
+    std::string guest_path; // path inside the disk (FAT volume)
+    std::string host_path;  // where it was written (empty if not extracted)
+    uint64_t size_bytes = 0;
+    bool extracted = false;
+    std::string note;       // found / not found / unsupported FS reason
+};
+struct ExtractResult {
+    std::vector<ExtractedLog> entries;
+    std::vector<std::string> notes; // per-volume FS notes (NTFS unsupported…)
+    int found = 0;
+};
+// Walk FAT12/16/32 volumes (GPT/MBR partitions or superfloppy) on `dev`
+// (base+overlay view; read-only use) and copy known boot logs/dumps to
+// out_dir_utf8: SrtTrail.txt, setupact.log, setuperr.log, ntbtlog.txt,
+// BCD-Template.log, *.dmp under Minidump/, journal files, Panther logs.
+// NTFS/ext4/APFS volumes are reported as unsupported, not silently skipped.
+ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf8);
+
+// ------------------------------------------------- Bare Metal Boot verdict
+// One beginner sentence per verdict class + the next fix to try. Used by
+// `noware-cli bare-metal` and the GUI Bare Metal Boot button/toast.
+std::string BareMetalVerdictText(const LiveTestReport& r);
+
+// ---------------------------------------------------------- headless CI
+// JUnit XML: one testcase per report; failure when ShouldFail(verdict) or
+// the report carries a golden/baseline regression flag.
+std::string ReportsToJUnit(const std::vector<LiveTestReport>& reports,
+                           const std::vector<Verdict>& fail_on);
+bool WriteTextFile(const std::string& path_utf8, const std::string& body,
+                   std::string* err = nullptr);
+
+} // namespace noware::livehw
