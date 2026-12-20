@@ -4,6 +4,7 @@
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
 #include "noware/firmware_boot.h"
+#include "noware/beginner.h"
 #include "noware/block.h"
 
 #include <cstdio>
@@ -420,7 +421,7 @@ int main() {
         FaultScenario f;
         CHECK(ParseFault("delete-boot-stl", &f) && f == FaultScenario::DeleteBootStl,
               "parse fault delete-boot-stl");
-        CHECK(ParseFault("storage-driver-removal", &f) &&
+        CHECK(ParseFault("bitlocker-pcr", &f) &&
               !FindFault(f)->supported && FindFault(f)->unsupported_reason[0],
               "unsupported fault listed with reason");
         CHECK(!ParseFault("nonsense", &f), "parse fault rejects unknown");
@@ -952,6 +953,405 @@ int main() {
               "bios iso: El Torito no-emulation text captured");
         CHECK(br.detail.find("El Torito") != std::string::npos,
               "bios iso: detail names El Torito path");
+    }
+
+    // ---- beginner polish: wizard state + update checker (v2.7.0) ----
+    {
+        using namespace noware::beginner;
+        fs::path dir = fs::temp_directory_path() / "noware_beginner_test";
+        std::error_code ec; fs::remove_all(dir, ec);
+        std::string state = (dir / "wizard.ini").string();
+        CHECK(WizardShouldRun(state), "wizard runs on first launch (no state)");
+        WizardState st;
+        st.completed = true; st.skipped = true; st.update_opt_in = true;
+        st.completed_version = "2.7.0";
+        std::string err;
+        CHECK(SaveWizardState(state, st, &err), "wizard state saved");
+        WizardState back;
+        CHECK(LoadWizardState(state, &back) && back.completed &&
+              back.skipped && back.update_opt_in &&
+              back.completed_version == "2.7.0",
+              "wizard state round-trips");
+        CHECK(!WizardShouldRun(state), "wizard never re-nags after skip");
+        CHECK(ResetWizardState(state, &err) && WizardShouldRun(state),
+              "wizard reset makes it show again");
+        CHECK(WizardSteps().size() == 5, "wizard has 5 plain-language steps");
+        CHECK(DriverStatusText(false).find("unsigned") != std::string::npos,
+              "driver status carries unsigned warning");
+        CHECK(DriverStatusText(true).find("RUNNING") != std::string::npos,
+              "driver status reports running driver");
+
+        CHECK(ParseSemVer("v2.7.0").valid && ParseSemVer("2.7").valid &&
+              !ParseSemVer("banana").valid, "semver parsing");
+        CHECK(CompareSemVer(ParseSemVer("2.7.0"), ParseSemVer("2.6.1")) > 0 &&
+              CompareSemVer(ParseSemVer("2.7.0"), ParseSemVer("v2.7.0")) == 0 &&
+              CompareSemVer(ParseSemVer("2.6.9"), ParseSemVer("2.7.0")) < 0,
+              "semver comparison");
+        CHECK(ParseGitLabReleaseTag(
+                  "{\"tag_name\":\"v2.8.0\",\"name\":\"NoWare v2.8.0\"}") ==
+                  "v2.8.0",
+              "parse GitLab release JSON tag");
+        CHECK(ParseGitLabReleaseTag("{\"nope\":1}").empty(),
+              "reject GitLab JSON without tag");
+        CHECK(ParseLatestTxt("v2.8.1\n") == "v2.8.1" &&
+              ParseLatestTxt("hello\n").empty(),
+              "parse latest.txt");
+        auto up = EvaluateUpdate("2.7.0", "v2.8.0");
+        CHECK(up.ok && up.update_available &&
+              up.download_url.find("v2.8.0") != std::string::npos,
+              "update available verdict + download link");
+        auto cur = EvaluateUpdate("2.7.0", "v2.7.0");
+        CHECK(cur.ok && !cur.update_available, "up-to-date verdict");
+        auto bad = EvaluateUpdate("2.7.0", "banana");
+        CHECK(!bad.ok, "bad latest version reported, not faked");
+    }
+
+    // ---- synthetic NTFS Windows volume: extraction + NTFS faults ----
+    {
+        const uint32_t kPartLba = 2048, kPartSecs = 65536;
+        const uint64_t kPartOff = (uint64_t)kPartLba * 512;
+        const uint64_t kClus = 4096;
+        const uint64_t kMftOff = kPartOff + 4 * kClus;
+        std::vector<uint8_t> img((size_t)(kPartLba + kPartSecs) * 512, 0);
+        auto W16 = [&](uint64_t o, uint16_t v) {
+            img[o] = v & 0xFF; img[o + 1] = (v >> 8) & 0xFF;
+        };
+        auto W32 = [&](uint64_t o, uint32_t v) {
+            for (int i = 0; i < 4; ++i) img[o + i] = (v >> (8 * i)) & 0xFF;
+        };
+        auto W64 = [&](uint64_t o, uint64_t v) {
+            for (int i = 0; i < 8; ++i) img[o + i] = (v >> (8 * i)) & 0xFF;
+        };
+        // MBR + NTFS partition
+        img[446 + 4] = 0x07; W32(446 + 8, kPartLba); W32(446 + 12, kPartSecs);
+        img[510] = 0x55; img[511] = 0xAA;
+        uint64_t b = kPartOff;
+        img[b] = 0xEB; img[b + 1] = 0x52; img[b + 2] = 0x90;
+        std::memcpy(&img[b + 3], "NTFS    ", 8);
+        W16(b + 11, 512); img[b + 13] = 8; img[b + 21] = 0xF8;
+        W32(b + 28, kPartLba); W64(b + 40, kPartSecs - 1);
+        W64(b + 48, 4);            // $MFT LCN
+        W64(b + 56, 100);          // $MFTMirr LCN
+        img[b + 64] = (uint8_t)-10; // 1024-byte MFT records
+        img[b + 68] = (uint8_t)-12; // 4096-byte index records
+        img[b + 510] = 0x55; img[b + 511] = 0xAA;
+
+        auto align8 = [](size_t n) { return (n + 7) & ~size_t(7); };
+        auto put16 = [](std::vector<uint8_t>& v, size_t o, uint16_t x) {
+            v[o] = x & 0xFF; v[o + 1] = (x >> 8) & 0xFF;
+        };
+        auto put32 = [](std::vector<uint8_t>& v, size_t o, uint32_t x) {
+            for (int i = 0; i < 4; ++i) v[o + i] = (x >> (8 * i)) & 0xFF;
+        };
+        auto put64 = [](std::vector<uint8_t>& v, size_t o, uint64_t x) {
+            for (int i = 0; i < 8; ++i) v[o + i] = (x >> (8 * i)) & 0xFF;
+        };
+        auto utf16 = [](const std::string& s) {
+            std::vector<uint8_t> v(s.size() * 2);
+            for (size_t i = 0; i < s.size(); ++i) v[i * 2] = (uint8_t)s[i];
+            return v;
+        };
+        auto resident_attr = [&](uint32_t type, const std::string& name,
+                                 const std::vector<uint8_t>& value) {
+            auto nm = utf16(name);
+            size_t hdr = 24 + nm.size();
+            size_t voff = align8(hdr);
+            std::vector<uint8_t> a(align8(voff + value.size()), 0);
+            put32(a, 0, type); put32(a, 4, (uint32_t)a.size());
+            a[9] = (uint8_t)name.size(); put16(a, 10, 24);
+            if (!nm.empty()) std::memcpy(a.data() + 24, nm.data(), nm.size());
+            put32(a, 16, (uint32_t)value.size());
+            put16(a, 20, (uint16_t)voff);
+            if (!value.empty())
+                std::memcpy(a.data() + voff, value.data(), value.size());
+            return a;
+        };
+        auto encode_runs = [](std::vector<std::pair<int64_t, uint64_t>> runs) {
+            std::vector<uint8_t> out;
+            int64_t cur = 0;
+            for (auto& [lcn, len] : runs) {
+                int64_t delta = lcn - cur; cur = lcn;
+                int len_sz = 1;
+                while (len_sz < 8 && (len >> (8 * len_sz))) len_sz++;
+                int off_sz = 1;
+                while (off_sz < 8 &&
+                       (delta >= (int64_t(1) << (8 * off_sz - 1)) ||
+                        delta < -(int64_t(1) << (8 * off_sz - 1))))
+                    off_sz++;
+                out.push_back((uint8_t)((off_sz << 4) | len_sz));
+                for (int i = 0; i < len_sz; ++i)
+                    out.push_back((uint8_t)(len >> (8 * i)));
+                for (int i = 0; i < off_sz; ++i)
+                    out.push_back((uint8_t)(delta >> (8 * i)));
+            }
+            out.push_back(0);
+            return out;
+        };
+        auto nonresident_attr = [&](uint32_t type, const std::string& name,
+                                    std::vector<std::pair<int64_t, uint64_t>> runs,
+                                    uint64_t real) {
+            auto nm = utf16(name);
+            auto rl = encode_runs(runs);
+            size_t hdr = 64 + nm.size();
+            size_t roff = align8(hdr);
+            std::vector<uint8_t> a(align8(roff + rl.size()), 0);
+            put32(a, 0, type); put32(a, 4, (uint32_t)a.size());
+            a[8] = 1; a[9] = (uint8_t)name.size(); put16(a, 10, 64);
+            if (!nm.empty()) std::memcpy(a.data() + 64, nm.data(), nm.size());
+            uint64_t clus = 0;
+            for (auto& r : runs) clus += r.second;
+            put64(a, 16, 0); put64(a, 24, clus ? clus - 1 : 0);
+            put16(a, 32, (uint16_t)roff);
+            put64(a, 40, clus * kClus); put64(a, 48, real);
+            put64(a, 56, real);
+            std::memcpy(a.data() + roff, rl.data(), rl.size());
+            return a;
+        };
+        auto filename_value = [&](uint64_t parent, const std::string& name,
+                                  bool is_dir, uint64_t real) {
+            auto nm = utf16(name);
+            std::vector<uint8_t> v(66 + nm.size(), 0);
+            put64(v, 0, parent);
+            put64(v, 40, real); put64(v, 48, real);
+            put32(v, 56, is_dir ? 0x10000000u : 0x20u);
+            v[64] = (uint8_t)name.size(); v[65] = 1; // Win32 namespace
+            std::memcpy(v.data() + 66, nm.data(), nm.size());
+            return v;
+        };
+        struct Child { uint64_t rec; std::string name; bool is_dir;
+                       uint64_t real; };
+        auto index_entries = [&](uint64_t parent,
+                                 const std::vector<Child>& kids) {
+            std::vector<uint8_t> out;
+            for (auto& k : kids) {
+                auto fn = filename_value(parent, k.name, k.is_dir, k.real);
+                size_t elen = align8(16 + fn.size());
+                size_t base = out.size();
+                out.resize(base + elen, 0);
+                put64(out, base, k.rec);
+                put16(out, base + 8, (uint16_t)elen);
+                put16(out, base + 10, (uint16_t)fn.size());
+                std::memcpy(out.data() + base + 16, fn.data(), fn.size());
+            }
+            // last entry marker
+            size_t base = out.size();
+            out.resize(base + 16, 0);
+            put16(out, base + 8, 16);
+            put16(out, base + 12, 2);
+            return out;
+        };
+        auto index_root_attr = [&](const std::vector<uint8_t>& entries,
+                                   bool large) {
+            std::vector<uint8_t> val(32 + entries.size(), 0);
+            put32(val, 0, 0x30); put32(val, 4, 1);
+            put32(val, 8, 4096); val[12] = 1;
+            put32(val, 16, 16);
+            put32(val, 20, (uint32_t)(16 + entries.size()));
+            put32(val, 24, (uint32_t)(16 + entries.size()));
+            put32(val, 28, large ? 1 : 0);
+            std::memcpy(val.data() + 32, entries.data(), entries.size());
+            return resident_attr(0x90, "$I30", val);
+        };
+        auto make_record = [&](uint64_t num, bool is_dir,
+                               std::vector<std::vector<uint8_t>> attrs) {
+            std::vector<uint8_t> rec(1024, 0);
+            std::memcpy(rec.data(), "FILE", 4);
+            put16(rec, 4, 0x30); put16(rec, 6, 3); // USA off/count
+            put16(rec, 16, 1); put16(rec, 18, 1);
+            put16(rec, 20, 0x38);
+            put16(rec, 22, (uint16_t)(1 | (is_dir ? 2 : 0)));
+            size_t off = 0x38;
+            for (auto& a : attrs) {
+                std::memcpy(rec.data() + off, a.data(), a.size());
+                off += a.size();
+            }
+            put32(rec, off, 0xFFFFFFFF);
+            put32(rec, 24, (uint32_t)(off + 8));
+            put32(rec, 28, 1024);
+            // fixup: USN 0x1234 at sector trailers, originals in USA
+            put16(rec, 0x30, 0x1234);
+            put16(rec, 0x32, (uint16_t)(rec[510] | (rec[511] << 8)));
+            put16(rec, 0x34, (uint16_t)(rec[1022] | (rec[1023] << 8)));
+            put16(rec, 510, 0x1234); put16(rec, 1022, 0x1234);
+            std::memcpy(&img[kMftOff + num * 1024], rec.data(), 1024);
+        };
+        auto dir_record = [&](uint64_t num, uint64_t parent,
+                              const std::string& name,
+                              const std::vector<Child>& kids) {
+            make_record(num, true,
+                        {resident_attr(0x30, "",
+                                       filename_value(parent, name, true, 0)),
+                         index_root_attr(index_entries(num, kids), false)});
+        };
+        auto resident_file = [&](uint64_t num, uint64_t parent,
+                                 const std::string& name,
+                                 const std::string& content) {
+            std::vector<uint8_t> data(content.begin(), content.end());
+            make_record(num, false,
+                        {resident_attr(0x30, "",
+                                       filename_value(parent, name, false,
+                                                      content.size())),
+                         resident_attr(0x80, "", data)});
+        };
+        auto nonresident_file = [&](uint64_t num, uint64_t parent,
+                                    const std::string& name,
+                                    std::vector<std::pair<int64_t, uint64_t>> runs,
+                                    uint64_t real, uint8_t fill) {
+            for (auto& [lcn, len] : runs)
+                std::memset(&img[kPartOff + (uint64_t)lcn * kClus], fill,
+                            (size_t)len * kClus);
+            make_record(num, false,
+                        {resident_attr(0x30, "",
+                                       filename_value(parent, name, false,
+                                                      real)),
+                         nonresident_attr(0x80, "", runs, real)});
+        };
+
+        // $MFT (record 0): data runs cover 64 records = 16 clusters @LCN4
+        make_record(0, false,
+                    {resident_attr(0x30, "",
+                                   filename_value(5, "$MFT", false, 65536)),
+                     nonresident_attr(0x80, "", {{4, 16}}, 65536)});
+        // Root (5): index root holds only a last-entry with subnode VCN 0;
+        // the Windows entry lives in an INDX block at cluster 64.
+        {
+            std::vector<uint8_t> entries(24, 0);
+            put16(entries, 8, 24);
+            put16(entries, 12, 3); // subnode + last
+            put64(entries, 16, 0); // subnode VCN
+            make_record(5, true,
+                        {resident_attr(0x30, "",
+                                       filename_value(5, ".", true, 0)),
+                         index_root_attr(entries, true),
+                         nonresident_attr(0xA0, "$I30", {{64, 1}}, 4096)});
+            uint64_t indx = kPartOff + 64 * kClus;
+            std::memcpy(&img[indx], "INDX", 4);
+            W16(indx + 4, 0x28); W16(indx + 6, 9); // USA for 4096/512+1
+            W64(indx + 16, 0);                     // VCN
+            auto kids = index_entries(5, {{16, "Windows", true, 0}});
+            // Entries start at +64: USA array occupies +0x28..+0x3A.
+            W32(indx + 24, 40);
+            W32(indx + 28, (uint32_t)(40 + kids.size()));
+            W32(indx + 32, (uint32_t)(40 + kids.size()));
+            std::memcpy(&img[indx + 64], kids.data(), kids.size());
+            W16(indx + 0x28, 0x1234);
+            for (int i = 1; i <= 8; ++i) {
+                W16(indx + 0x28 + i * 2, 0);
+                W16(indx + i * 512 - 2, 0x1234);
+            }
+        }
+        dir_record(16, 5, "Windows",
+                   {{17, "System32", true, 0}, {27, "Panther", true, 0},
+                    {29, "ntbtlog.txt", false, 15},
+                    {30, "Minidump", true, 0}});
+        dir_record(17, 16, "System32",
+                   {{18, "drivers", true, 0},
+                    {20, "CodeIntegrity", true, 0},
+                    {24, "LogFiles", true, 0}});
+        dir_record(18, 17, "drivers", {{19, "storahci.sys", false, 6000}});
+        nonresident_file(19, 18, "storahci.sys", {{40, 1}, {44, 1}}, 6000,
+                         'S');
+        dir_record(20, 17, "CodeIntegrity", {{21, "CiPolicies", true, 0}});
+        dir_record(21, 20, "CiPolicies", {{22, "Active", true, 0}});
+        dir_record(22, 21, "Active",
+                   {{23, "{11111111-2222-3333-4444-555555555555}.cip",
+                     false, 3000}});
+        nonresident_file(23, 22,
+                         "{11111111-2222-3333-4444-555555555555}.cip",
+                         {{48, 1}}, 3000, 'C');
+        dir_record(24, 17, "LogFiles", {{25, "Srt", true, 0}});
+        dir_record(25, 24, "Srt", {{26, "SrtTrail.txt", false, 26}});
+        resident_file(26, 25, "SrtTrail.txt", "SrtTrail NTFS planted log\n");
+        dir_record(27, 16, "Panther",
+                   {{28, "setupact.log", false, 16},
+                    {33, "setuperr.log", false, 16}});
+        resident_file(28, 27, "setupact.log", "setupact NTFS ok\n");
+        resident_file(33, 27, "setuperr.log", "setuperr NTFS ok\n");
+        resident_file(29, 16, "ntbtlog.txt", "ntbtlog NTFS ok\n");
+        dir_record(30, 16, "Minidump", {{31, "test.dmp", false, 10000}});
+        nonresident_file(31, 30, "test.dmp", {{52, 2}, {58, 1}}, 10000,
+                         'D');
+
+        fs::path ntfs = fs::temp_directory_path() / "noware_p1_ntfs.raw";
+        { std::ofstream o(ntfs, std::ios::binary);
+          o.write((const char*)img.data(), (std::streamsize)img.size()); }
+        uint64_t base_hash = HashFile(ntfs);
+        std::string err;
+        auto open_base = [&]() {
+            return noware::blk::OpenDisk(W(ntfs), true,
+                                         noware::blk::DiskFormat::Auto, &err);
+        };
+        // Extraction: resident + non-resident (fragmented) NTFS logs/dump.
+        {
+            fs::path out = fs::temp_directory_path() / "noware_ntfs_extract";
+            std::error_code ec; fs::remove_all(out, ec);
+            auto base = open_base();
+            ExtractResult xr = ExtractLogs(*base, out.string());
+            CHECK(xr.found >= 5, "extract-logs finds planted NTFS logs/dump");
+            bool srt = false, setup = false, ntbt = false, dmp = false;
+            for (auto& e : xr.entries) {
+                if (!e.extracted) continue;
+                std::string lp = e.guest_path;
+                for (auto& c : lp) c = (char)std::tolower((unsigned char)c);
+                if (lp.find("srttrail") != std::string::npos) srt = true;
+                if (lp.find("setupact") != std::string::npos) setup = true;
+                if (lp.find("ntbtlog") != std::string::npos) ntbt = true;
+                if (lp.find("test.dmp") != std::string::npos &&
+                    e.size_bytes == 10000) dmp = true;
+            }
+            CHECK(srt && setup && ntbt,
+                  "extracted NTFS SrtTrail/setupact/ntbtlog (resident)");
+            CHECK(dmp, "extracted NTFS Minidump (non-resident fragmented)");
+            fs::path srt_host =
+                out / "Windows/System32/LogFiles/Srt/SrtTrail.txt";
+            std::ifstream sf(srt_host);
+            std::string content((std::istreambuf_iterator<char>(sf)),
+                                std::istreambuf_iterator<char>());
+            CHECK(content.find("SrtTrail NTFS planted") != std::string::npos,
+                  "NTFS SrtTrail content byte-exact");
+            bool ntfs_unsupported = false;
+            for (auto& n : xr.notes)
+                if (n.find("NTFS") != std::string::npos &&
+                    n.find("NOT read") != std::string::npos)
+                    ntfs_unsupported = true;
+            CHECK(!ntfs_unsupported, "NTFS volume not reported unsupported");
+            CHECK(HashFile(ntfs) == base_hash,
+                  "base unchanged after NTFS extraction");
+        }
+        // NTFS overlay faults: rename driver + CiPolicy, base untouched.
+        auto with_overlay = [&](FaultScenario s, bool twice = false) {
+            auto cow = noware::blk::OpenCowOverlay(open_base(), L"", 65536,
+                                                   &err);
+            FaultResult fr = cow ? ApplyFaultToOverlay(*cow, s)
+                                 : FaultResult{false, false, "no overlay"};
+            if (twice && cow) {
+                FaultResult fr2 = ApplyFaultToOverlay(*cow, s);
+                CHECK(fr.applied && !fr2.applied,
+                      "NTFS rename fault: second apply not-found (renamed)");
+            }
+            return fr;
+        };
+        {
+            FaultResult fr = with_overlay(FaultScenario::StorageDriverRemoval,
+                                          true);
+            CHECK(fr.applied &&
+                  fr.detail.find("storahci.sy_") != std::string::npos,
+                  "storage-driver-removal renames storahci.sys in overlay");
+            CHECK(HashFile(ntfs) == base_hash,
+                  "BASE HASH UNCHANGED after storage-driver-removal");
+        }
+        {
+            FaultResult fr = with_overlay(FaultScenario::CiPolicyActive, true);
+            CHECK(fr.applied &&
+                  fr.detail.find(".ci_") != std::string::npos,
+                  "cipolicy-active renames Active .cip in overlay");
+            CHECK(HashFile(ntfs) == base_hash,
+                  "BASE HASH UNCHANGED after cipolicy-active");
+        }
+        CHECK(FindFault(FaultScenario::StorageDriverRemoval)->supported &&
+              FindFault(FaultScenario::CiPolicyActive)->supported &&
+              !FindFault(FaultScenario::BitLockerPcr)->supported,
+              "fault table: NTFS faults supported, bitlocker-pcr still not");
     }
 
     std::printf("=== live_hardware: %d pass, %d fail ===\n", g_pass, g_fail);
