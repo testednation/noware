@@ -682,9 +682,9 @@ int main() {
 
 
     // =====================================================================
-    // v2.6.0: devices per profile, Secure Boot gate, legacy BIOS
+    // v2.6.1: devices per profile, Secure Boot gate, legacy BIOS
     // =====================================================================
-    std::printf("--- v2.6.0 devices + Secure Boot + BIOS ---\n");
+    std::printf("--- v2.6.1 devices + Secure Boot + BIOS ---\n");
     {
         // Per-profile device presentation (multi-disk included).
         const struct { HardwareProfile p; const char* bus; const char* nic;
@@ -784,7 +784,7 @@ int main() {
         FaultScenario f;
         CHECK(ParseFault("secure-boot-revoked-shim", &f) &&
               FindFault(f)->supported,
-              "fault secure-boot-revoked-shim supported in v2.6.0");
+              "fault secure-boot-revoked-shim supported in v2.6.1");
         CHECK(FaultVerdictMatches(f, Verdict::SecureBootViolation),
               "revoked-shim expected verdict = secure-boot-violation");
     }
