@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.4.1 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ add_library(noware_blk STATIC
 target_include_directories(noware_blk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # Live Hardware Boot Test core (portable classifier/profiles/report; v2.4.0)
-add_library(noware_livehw STATIC src/vmm/live_hardware.cpp)
+add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp)
 target_include_directories(noware_livehw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_livehw PUBLIC noware_blk)
 

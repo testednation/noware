@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.4.1</h1>
+<h1 align="center">NoWare Workstation v2.5.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,26 +13,39 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.4.1-x64.exe`) | 32-bit x86 (`NoWare-v2.4.1-x86.exe`) | Windows XP SP3 (source build only — not in the v2.4.1 package) |
+| Feature | Modern x64 (`NoWare-v2.5.0-x64.exe`) | 32-bit x86 (`NoWare-v2.5.0-x86.exe`) | Windows XP SP3 (source build only — not in the v2.5.0 package) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`noware_hv.sys`) + WHPX + Soft-x86 BIOS | Ring-0 VT-x/EPT + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
 | **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
 | **Universal Disk Engine** | RAW, ISO, **Apple DMG (UDIF/UDZO/ADC/HFS+/APFS)**, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, **DMG**, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/**DMG**/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
-| **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) on all 13 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
+| **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) + **"Boot as Bare Metal with NoWare"** (`--bare-metal "%1"`) on all 15 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
 | **Docker Replacement** | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Service Cards | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Cards | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
 | **File/Folder Drag & Drop** | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync + Export | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync | `WM_DROPFILES` + Recursive Share + Live Auto-Sync + Export |
-| **Live Hardware Boot Test** | **🧪 Boot any disk/image as bare-metal hardware** (strict: UEFI+Secure Boot req.+vTPM2, IDE inbox storage, xHCI+PS/2, NO virtio/backdoors/agent/shared folders), read-only + CoW overlay, watchdog verdict + JSON/txt report + exit codes; `noware-cli list-disks` / `live-test --disk \\.\PhysicalDriveN` | Same CLI + GUI profile picker | — |
+| **Live Hardware Boot Test** | **🧪 Boot any disk/image as bare-metal hardware** (strict: UEFI+Secure Boot req.+vTPM2, IDE inbox storage, xHCI+PS/2, NO virtio/backdoors/agent/shared folders), read-only + CoW overlay, watchdog verdict + JSON/txt report + exit codes; `noware-cli list-disks` / `live-test --disk \\.\PhysicalDriveN` | Same CLI + GUI Bare Metal Boot/disk picker/USB test | — |
 | **Snapshots & Portability** | Live sparse `.nwsnap` RAM/vCPU + `.nwvm` Library + Tray + USB Mode | Live sparse `.nwsnap` + `.nwvm` + Tray + USB Mode | `.nwsnap` RAM/CPU Save/Restore + Tray + Portable USB (`portable.flag`) |
 
 ---
 
-## What's New in `v2.4.1` — Inno Installers + Release Consistency Fix
+## What's New in `v2.5.0` — 🖥 Bare Metal Boot + Live-Test P1 Slices
 
-- **📦 Inno Setup installers**: `NoWare-v2.4.1-Setup-x64.exe` and `NoWare-v2.4.1-Setup-x86.exe` install the full portable suite (GUI, `nowared`, `noware-cli`, `noware-vmrun`, `noware-vboxmanage`, `noware-mcp`, `noware-guest-agent`, `noware-img`, icon, docs) to Program Files, with optional Desktop shortcut, "Boot with NoWare" context menu (15 formats) and Docker Engine registration tasks. The old installer script expected MSVC/WDK build outputs that the shipped package never contained; it now packages the real payload.
+- **🖥 Bare Metal Boot (one click)**: boot an image/ISO/physical disk **as if it was booting on bare metal, but from the VM** — strict profile preselected, plain-language verdict (*"Booted like bare metal ✓"* / *"Would fail on bare metal: <reason> + next fix"*). CLI: `noware-cli bare-metal (--image PATH | --disk \\.\PhysicalDriveN) [--seconds N] [--report DIR] [--keep-overlay PATH] [--fault …] [--profiles …]` (also `--profile bare-metal` alias in `live-test`). GUI: prominent **🖥 Bare Metal Boot** button in the Hardware tab + **🔌 Test this USB** + physical-disk picker with inline ⚠ SYSTEM DISK warning. Explorer: **"Boot as Bare Metal with NoWare"** context menu next to "Boot with NoWare" (15 formats). Bare-metal-*like*, not identical: IDE storage (not AHCI/NVMe), no e1000 NIC (strict = networking off), Secure Boot requested-not-enforced, fresh vTPM (BitLocker volumes may ask for the recovery key), BIOS profile falls back to UEFI — every gap is listed in the report, never faked.
+- **🔀 A/B profile matrix**: `live-test --profiles strict,mirror,uefi,win11` runs each profile back-to-back on the same target, one combined JSON+txt report with per-profile verdict/stage/exit and a summary signal (e.g. *boots uefi, BSOD strict = missing-inbox-driver signal*).
+- **💥 Overlay-only fault injection**: `--fault <scenario>` — config faults (`low-ram` 512 MB, `single-vcpu`, `rtc-skew` −10 years), block faults (`duplicate-signature`, `missing-esp`, `corrupt-esp`), FAT ESP file faults (`delete-boot-stl`/`corrupt-boot-stl` for the `0xc0430001` class, `delete-bcd`/`corrupt-bcd`, `missing-bootx64`/`corrupt-bootx64`, `fill-esp`). Applied **only through the CoW overlay** — the base/physical disk is never written (proven by base-hash tests). Each scenario declares its expected verdict; the report compares actual vs expected. Honestly **unsupported** (listed with reasons in `live-test --help`): `storage-driver-removal` and `cipolicy-active` (need NTFS registry-hive/volume writes), `bitlocker-pcr` (TPM-sealed state), `secure-boot-revoked-shim` (needs Secure Boot enforcement, P2).
+- **🖼 Golden-screenshot diff**: `--golden <bmp> [--golden-threshold <%>]` reports pixel-diff % and writes a diff BMP (red = changed).
+- **⏱ Boot-time regression**: `--baseline <report.json> --max-slowdown 20%` compares stage timestamps + duration (regression = >threshold slower *and* ≥1 s slower, or a baseline stage no longer reached). Exit **19** when the verdict passes but golden/regression fails.
+- **📋 Log/minidump extraction**: `--extract-logs <dir>` pulls `SrtTrail.txt`, `setupact.log`, `ntbtlog.txt`, `Minidump/*.dmp`, journal/Panther logs from FAT volumes on the overlay-applied copy (never mounts the real disk RW); NTFS/ext/APFS volumes are reported as unsupported, not silently skipped.
+- **🤖 Headless CI**: `--json-stdout` (machine JSON only on stdout), `--junit <file>` (JUnit XML), `--quiet-serial`.
+- **💽 Multi-disk targets**: `--disk2`/`--image2` second disk (ESP on one disk, Windows on another), both read-only + CoW, wired through config and report. IDE slots fixed so a second disk no longer falls through to virtio-blk in strict mode.
+- **Safety invariants unchanged**: target opened read-only, no write-to-real-disk flag exists, fault injection only via overlay, system-disk warning preserved.
+- **Honest limits**: mingw cross-build — **WHPX disabled**, **no ring-0 driver, no XP edition** in the package, installers unsigned/not install-tested, GUI picker/Bare Metal button compile-verified only, and **not yet run on real Windows or a physical disk**.
+
+### Earlier: What's New in `v2.4.1` — Inno Installers + Release Consistency Fix
+
+- **📦 Inno Setup installers**: `NoWare-v2.5.0-Setup-x64.exe` and `NoWare-v2.5.0-Setup-x86.exe` install the full portable suite (GUI, `nowared`, `noware-cli`, `noware-vmrun`, `noware-vboxmanage`, `noware-mcp`, `noware-guest-agent`, `noware-img`, icon, docs) to Program Files, with optional Desktop shortcut, "Boot with NoWare" context menu (15 formats) and Docker Engine registration tasks. The old installer script expected MSVC/WDK build outputs that the shipped package never contained; it now packages the real payload.
 - **🧾 README/release truth-fix**: the Quick Start previously promised a unified Setup and an XP SP3 portable that were not in the v2.4.0 package. It now lists exactly what ships (see below), and the register scripts locate the installed exe next to themselves instead of a stale hardcoded path.
-- **🗺 Roadmap**: [docs/roadmap.md](docs/roadmap.md) — prioritized brainstorm (release consistency, A/B profile matrix, overlay-only fault injection, golden-screenshot diff, boot-time regression, log/minidump extraction, headless CI, GUI disk picker, AHCI/NVMe/e1000, Secure Boot enforcement, legacy BIOS). None of it is implemented yet; effort/impact are marked honestly.
+- **🗺 Roadmap**: [docs/roadmap.md](docs/roadmap.md) — prioritized brainstorm (release consistency, A/B profile matrix, overlay-only fault injection, golden-screenshot diff, boot-time regression, log/minidump extraction, headless CI, GUI disk picker, AHCI/NVMe/e1000, Secure Boot enforcement, legacy BIOS). The P1 slices were implemented in v2.5.0 (above); P2+ remains brainstorm.
 - **Honest limits of this package** (unchanged from v2.4.0): cross-built with mingw-w64, so **WHPX is disabled** (the MSVC `build.cmd` build has real WHPX), the **ring-0 driver (`noware_hv.sys`) and the Windows XP SP3 edition are not included**, and the binaries are compile/link- and unit-test-verified only — **not yet run on real Windows or a physical disk**.
 
 ### Earlier: What's New in `v2.4.0` — Live Hardware Boot Test (boot it like a real PC, catch the errors)
@@ -150,14 +163,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.4.1` Releases
-Download from the **GitLab Releases** page. These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.4.1-Setup-x64.exe`** / **`NoWare-v2.4.1-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, 15-format "Boot with NoWare" context menu, and Docker Engine registration). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + icon + docs.
-- **`NoWare-v2.4.1-x64-Portable.zip`** / **`NoWare-v2.4.1-x64.exe`** — 64-bit Windows 10/11 portable suite (same tools as the x64 installer, no install).
-- **`NoWare-v2.4.1-x86-Portable.zip`** / **`NoWare-v2.4.1-x86.exe`** — Native 32-bit x86 portable suite (same tools, no install).
-- **`NoWare-v2.4.1-source.zip`** + **`SHA256SUMS.txt`** — full source at the v2.4.1 tag and hashes of every asset.
+### 1. Run Prebuilt `v2.5.0` Releases
+Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
+- **`NoWare-v2.4.1-Setup-x64.exe`** / **`NoWare-v2.4.1-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, 15-format "Boot with NoWare" + "Boot as Bare Metal with NoWare" context menus, and Docker Engine registration). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + icon + docs.
+- **`NoWare-v2.5.0-x64-Portable.zip`** / **`NoWare-v2.5.0-x64.exe`** — 64-bit Windows 10/11 portable suite (same tools as the x64 installer, no install).
+- **`NoWare-v2.5.0-x86-Portable.zip`** / **`NoWare-v2.5.0-x86.exe`** — Native 32-bit x86 portable suite (same tools, no install).
+- **`NoWare-v2.5.0-source.zip`** + **`RELEASE-NOTES-v2.5.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.5.0 tag, release notes, and hashes of every asset. (9 assets total.)
 
-**Not in this package:** the Windows XP SP3 edition and the ring-0 driver (`noware_hv.sys`) need an MSVC/WDK build (`build.cmd` / `build_x86_xp.cmd` from source) and are not shipped in v2.4.1. The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware — see the v2.4.1 notes above.
+**Not in this package:** the Windows XP SP3 edition and the ring-0 driver (`noware_hv.sys`) need an MSVC/WDK build (`build.cmd` / `build_x86_xp.cmd` from source) and are not shipped in v2.5.0. The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware — see the v2.5.0 notes above.
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
