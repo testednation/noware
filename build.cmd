@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.4.1 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.5.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.4.1 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.5.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -55,7 +55,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
@@ -93,4 +93,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_input_share_ui.cpp 
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_live_hardware.cpp %COMMON_LIBS% /Fe:build\test_live_hardware.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.4.1 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.5.0 X64 TARGETS BUILT SUCCESSFULLY ===
