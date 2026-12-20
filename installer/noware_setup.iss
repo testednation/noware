@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.4.1)
+; NoWare Workstation Inno Setup script (v2.5.0)
 ;
 ; Packages the REAL portable-suite payload produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86). It does NOT bundle the ring-0 driver
@@ -6,13 +6,13 @@
 ; MSVC/WDK build (build.cmd / build_x86_xp.cmd) and are not in this package.
 ;
 ; Compile (Inno Setup 6.7+ / 7.x):
-;   ISCC /DArch=x64 installer\noware_setup.iss   -> NoWare-v2.4.1-Setup-x64.exe
-;   ISCC /DArch=x86 installer\noware_setup.iss   -> NoWare-v2.4.1-Setup-x86.exe
+;   ISCC /DArch=x64 installer\noware_setup.iss   -> NoWare-v2.5.0-Setup-x64.exe
+;   ISCC /DArch=x86 installer\noware_setup.iss   -> NoWare-v2.5.0-Setup-x86.exe
 #ifndef Arch
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.4.1"
+#define MyAppVersion "2.5.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -47,7 +47,7 @@ ArchitecturesAllowed=x86compatible
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Additional icons:"
-Name: "contextmenu"; Description: "Add 'Boot with NoWare' context menu to all 15 supported formats (.iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox, .ova, .ovf, .nwvm)"; GroupDescription: "Integrations:"
+Name: "contextmenu"; Description: "Add 'Boot with NoWare' + 'Boot as Bare Metal with NoWare' context menus to all 15 supported formats (.iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox, .ova, .ovf, .nwvm)"; GroupDescription: "Integrations:"
 Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replacement (sets DOCKER_HOST for your user)"; GroupDescription: "Integrations:"; Flags: unchecked
 
 [Files]
