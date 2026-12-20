@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.6.1</h1>
+<h1 align="center">NoWare Workstation v2.7.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.6.1-x64.exe`) | 32-bit x86 (`NoWare-v2.6.1-x86.exe`) | Windows XP SP3 (`NoWare-v2.6.1-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.7.0-x64.exe`) | 32-bit x86 (`NoWare-v2.7.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.7.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **unsigned**) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -28,7 +28,17 @@
 
 ---
 
-## What's New in `v2.6.1` — Ring-0 Driver Compiled + 32-bit/XP Editions
+## What's New in `v2.7.0` — Beginner Wizard, Update Checker, Per-User Installers + NTFS Logs/Faults
+
+- **🧭 First-run wizard**: on first GUI launch, a plain-language 5-step setup (what NoWare is, Bare Metal Boot explainer, ring-0 driver status + optional install with the unsigned warning, per-user Explorer context menus, update-check opt-in). Skip or finish — it **never re-nags**; reopen any time with the **🧭 First-run wizard** button on the Hardware tab, or inspect/reset with `noware-cli wizard --status|--reset|--complete`.
+- **🔄 Update checker**: **🔄 Check for updates** button (Hardware tab) and `noware-cli update-check [--json]` (exit 0 = up to date, 3 = update available, 1 = offline/error) query the GitLab latest release for `ibay770/noware` with a `latest.txt` fallback, compare versions, and show a plain verdict + download link. It **never downloads or installs** anything; background checks at startup happen only if you opted in during the wizard.
+- **👤 Per-user installers**: `NoWare-v2.7.0-Setup-x64-PerUser.exe` / `-Setup-x86-PerUser.exe` install to `%LocalAppData%\Programs\NoWare` with **no admin** (`PrivilegesRequired=lowest`), same payload including the driver files; context menus are per-user (HKCU). Installing the driver *service* still needs Administrator, so the per-user driver task explains and skips gracefully — run `driver\install_driver.cmd` as admin later if you want it.
+- **🧩 Driver always bundled (standing rule)**: every portable ZIP (x64/x86/XP) and every installer (admin + per-user) ships the compiled `driver/noware_hv.sys` (x64 + x86, version 2.7.0) + INF + install/uninstall scripts. Driver task remains **unchecked by default**, unsigned warnings everywhere, installer never changes signing settings.
+- **📋 NTFS log extraction**: `--extract-logs` now reads **NTFS** Windows volumes too (read-only MFT parser: boot sector, fragmented $MFT, resident + non-resident data runs, sparse holes, attribute lists, directory indexes incl. INDX blocks) — `SrtTrail.txt`, `setupact.log`, `ntbtlog.txt`, `Minidump/*.dmp`, Panther logs straight from the Windows volume on the overlay view. NTFS-compressed/encrypted/reparse files are reported per file; exFAT/ext/APFS remain honestly unsupported.
+- **💥 Remaining faults implemented**: `storage-driver-removal` renames the storage boot driver (`storahci.sys`/`stornvme.sys`/`iaStor*`/…) and `cipolicy-active` renames a `CiPolicies\Active` `.cip` policy — both same-length renames **only in the CoW overlay** NTFS volume (directory index + `$FILE_NAME`), base-hash proven unchanged in tests, expecting `0x7B` / `0xc0430001` classes. Only `bitlocker-pcr` remains unsupported (TPM-sealed state; a fresh vTPM already produces the recovery prompt).
+- **Honest limits**: mingw cross-build — **WHPX disabled**, installers + driver unsigned/not load-tested, GUI wizard compile-verified only, devices register-tested only, **not yet run on real Windows or a physical disk**.
+
+### Earlier: What's New in `v2.6.1` — Ring-0 Driver Compiled + 32-bit/XP Editions
 
 - **🧩 Ring-0 driver now compiled and shipped**: `noware_hv.sys` (Intel VT-x/EPT, `\\.\NoWareHV`, KVM-style IOCTLs) is cross-compiled with llvm-mingw (`driver/build_driver_mingw.sh`; WDK route `driver/build_driver.cmd` kept) and included under `driver/` in both portable ZIPs and both installers, with `noware_hv.inf` + `install_driver.cmd` / `uninstall_driver.cmd` / `driver_ctl.cmd`. Installer driver task is **unchecked by default** and the installer **never** enables test-signing or changes code-signing settings.
 - **⚠️ Unsigned + not load-tested — read before installing the driver**: the `.sys` has no signature and has never been load-tested on real Windows. On **64-bit Windows with Secure Boot / HVCI**, Windows will refuse to start it (error 577) unless *you* enable test-signing mode yourself (`bcdedit /set testsigning on`, reboot — lowers boot security machine-wide, test PC only) or the driver gets attestation-signed. **32-bit Windows** (XP/Vista/7) does not enforce kernel signing the same way, so the x86 driver can load unsigned there. If the CPU has no VT-x/EPT, the driver still loads and reports capabilities = 0; VM creation is refused cleanly (`STATUS_NOT_SUPPORTED`), no bugcheck-by-design.
@@ -179,13 +189,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.6.1` Releases
+### 1. Run Prebuilt `v2.7.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.6.1-Setup-x64.exe`** / **`NoWare-v2.6.1-Setup-x86.exe`** — Inno Setup installers (Program Files; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
-- **`NoWare-v2.6.1-x64-Portable.zip`** / **`NoWare-v2.6.1-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
-- **`NoWare-v2.6.1-x86-Portable.zip`** / **`NoWare-v2.6.1-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
-- **`NoWare-v2.6.1-XP-Portable.zip`** / **`NoWare-v2.6.1-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.6.1-source.zip`** + **`RELEASE-NOTES-v2.6.1.md`** + **`SHA256SUMS.txt`** — full source at the v2.6.1 tag, release notes, and hashes of every asset. (11 assets total.)
+- **`NoWare-v2.7.0-Setup-x64.exe`** / **`NoWare-v2.7.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
+- **`NoWare-v2.7.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.7.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; driver service install explains + skips (needs admin).
+- **`NoWare-v2.7.0-x64-Portable.zip`** / **`NoWare-v2.7.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
+- **`NoWare-v2.7.0-x86-Portable.zip`** / **`NoWare-v2.7.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
+- **`NoWare-v2.7.0-XP-Portable.zip`** / **`NoWare-v2.7.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.7.0-source.zip`** + **`RELEASE-NOTES-v2.7.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.7.0 tag, release notes, and hashes of every asset. (13 assets total.)
 
 **Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 

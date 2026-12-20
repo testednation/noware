@@ -35,7 +35,7 @@ src/vmm/devices_e1000.cpp src/vmm/tpm2.cpp src/vmm/virtio_core.cpp src/vmm/virti
 src/vmm/virtio_fs_balloon.cpp src/vmm/audio_usb.cpp src/vmm/snapshot.cpp src/vmm/vm_importer.cpp
 src/vmm/file_transfer.cpp src/vmm/docker_compose.cpp src/vmm/vm_profiles.cpp src/vmm/ova_clone.cpp
 src/vmm/vmware_parity.cpp src/vmm/virtualbox_parity.cpp src/vmm/hypercore_vmpal.cpp
-src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/vm_machine.cpp"
+src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/beginner.cpp src/vmm/vm_machine.cpp"
 GPU="src/gpu/framebuffer_hub.cpp src/gpu/svga3d.cpp src/gpu/virtio_gpu.cpp src/gpu/media_capture.cpp"
 NET="src/net/slirp_nat.cpp src/net/vnc_web_server.cpp src/net/serial_tcp_update.cpp"
 CORE="$BLK $ACCEL $VMM $GPU $NET"
@@ -48,31 +48,49 @@ build_arch() {
   echo "-- $arch ($triple) --"
   rm -rf "$pkg"
   mkdir -p "$out/obj" "$pkg"
-  local flags="-O2 -pipe -std=c++20 -Iinclude -static -static-libgcc -static-libstdc++"
-  # Compile core objects once per arch.
-  local objs=""
+  local flags="-O2 -pipe -std=c++20 -Iinclude -pthread -static -static-libgcc -static-libstdc++"
+  # Compile core objects once per arch (parallel; JOBS overrides).
+  local objs="" stale=""
   for src in $CORE; do
     local obj="$out/obj/$(echo "$src" | tr '/' '_').o"
-    if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ include/noware/version.h -nt "$obj" ]; then
-      $cxx $flags -c "$src" -o "$obj"
-    fi
     objs="$objs $obj"
+    if [ ! -s "$obj" ] || [ "$src" -nt "$obj" ] || [ include/noware/version.h -nt "$obj" ]; then
+      stale="$stale $src"
+    fi
   done
+  if [ -n "$stale" ]; then
+    echo "$stale" | tr ' ' '\n' | grep -v '^$' | \
+      xargs -P "${JOBS:-4}" -I{} sh -c \
+        '"$0" '"$flags"' -c "{}" -o "'"$out"'/obj/$(echo {} | tr / _).o"' "$cxx"
+  fi
   (cd assets && "../$windres" -I. noware.rc -o "../$out/obj/noware.res.o") 2>/dev/null \
     || $windres -Iassets assets/noware.rc -o "$out/obj/noware.res.o"
   local res="$out/obj/noware.res.o"
-  # GUI (Unicode, windows subsystem)
-  $cxx $flags -DUNICODE -D_UNICODE -mwindows -municode src/ui/main.cpp $objs $res -o "$out/NoWare.exe" $LIBS
-  # Daemon / CLI tools
-  $cxx $flags src/daemon/nowared.cpp         $objs $res -o "$out/nowared.exe"         $LIBS
-  $cxx $flags -municode src/daemon/noware_cli.cpp      $objs $res -o "$out/noware-cli.exe"      $LIBS
-  $cxx $flags -municode src/daemon/noware_vmrun.cpp    $objs $res -o "$out/noware-vmrun.exe"    $LIBS
-  $cxx $flags -municode src/daemon/noware_vboxmanage.cpp $objs $res -o "$out/noware-vboxmanage.exe" $LIBS
-  $cxx $flags src/daemon/noware_mcp.cpp      $objs $res -o "$out/noware-mcp.exe"      $LIBS
-  $cxx $flags src/guest/noware_guest_agent.cpp $res -o "$out/noware-guest-agent.exe" -lws2_32 -luser32 -lmpr -lshell32
-  $cxx $flags -municode src/blk/noware_img.cpp $objs $res -o "$out/noware-img.exe" $LIBS
-  $cxx $flags tests/test_live_hardware.cpp $objs -o "$out/test_live_hardware.exe" $LIBS
-  $cxx $flags tests/test_devices.cpp $objs -o "$out/test_devices.exe" $LIBS
+  # Link all executables in parallel (JOBS processes share the core objs).
+  local pids=""
+  $cxx $flags -DUNICODE -D_UNICODE -mwindows -municode src/ui/main.cpp $objs $res -o "$out/NoWare.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags src/daemon/nowared.cpp         $objs $res -o "$out/nowared.exe"         $LIBS &
+  pids="$pids $!"
+  $cxx $flags -municode src/daemon/noware_cli.cpp      $objs $res -o "$out/noware-cli.exe"      $LIBS &
+  pids="$pids $!"
+  $cxx $flags -municode src/daemon/noware_vmrun.cpp    $objs $res -o "$out/noware-vmrun.exe"    $LIBS &
+  pids="$pids $!"
+  $cxx $flags -municode src/daemon/noware_vboxmanage.cpp $objs $res -o "$out/noware-vboxmanage.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags src/daemon/noware_mcp.cpp      $objs $res -o "$out/noware-mcp.exe"      $LIBS &
+  pids="$pids $!"
+  $cxx $flags src/guest/noware_guest_agent.cpp $res -o "$out/noware-guest-agent.exe" -lws2_32 -luser32 -lmpr -lshell32 &
+  pids="$pids $!"
+  $cxx $flags -municode src/blk/noware_img.cpp $objs $res -o "$out/noware-img.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags tests/test_live_hardware.cpp $objs -o "$out/test_live_hardware.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags tests/test_devices.cpp $objs -o "$out/test_devices.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags tests/test_blk.cpp $objs -o "$out/test_blk.exe" $LIBS &
+  pids="$pids $!"
+  local rc=0 pid; for pid in $pids; do wait "$pid" || rc=1; done; [ "$rc" = 0 ]
   $strip "$out"/*.exe
   # Portable package
   cp "$out/NoWare.exe" "$pkg/NoWare-v$VERSION-$arch.exe"
@@ -80,7 +98,7 @@ build_arch() {
      "$out/noware-vboxmanage.exe" "$out/noware-mcp.exe" \
      "$out/noware-guest-agent.exe" "$out/noware-img.exe" \
      "$out/test_live_hardware.exe" "$out/test_devices.exe" "$pkg/"
-  cp README.md latest.txt "$pkg/"
+  cp README.md latest.txt register_context_menu.cmd register_docker_replacement.cmd "$pkg/"
   cp docs/live-hardware.md docs/roadmap.md docs/devices.md "$pkg/"
   if [ -f "build-mingw/driver-$arch/noware_hv.sys" ]; then
     mkdir -p "$pkg/driver"
