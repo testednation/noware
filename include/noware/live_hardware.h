@@ -11,7 +11,7 @@
 // Everything in this header is OS-independent and unit-testable except the
 // physical-disk enumeration/open helpers at the bottom (Windows-only bodies,
 // portable declarations). AHCI, NVMe and e1000 are real device models
-// (include/noware/devices.h, v2.6.0); Secure Boot is enforced at NoWare's
+// (include/noware/devices.h, v2.6.1); Secure Boot is enforced at NoWare's
 // pre-boot hash db/dbx gate and legacy BIOS is a CSM-style real-mode boot
 // path (include/noware/firmware_boot.h) — remaining limits of both are
 // recorded as profile-vs-actual gaps instead of being faked.
@@ -100,7 +100,7 @@ enum class Verdict {
     TimeoutStillLoading,  // ran out of time but still changing/loading
     BitLockerRecovery,    // BitLocker recovery key prompt (winload reached!)
     StartFailed,          // VM/firmware/target could not even start
-    SecureBootViolation,  // Secure Boot gate refused the boot image (v2.6.0)
+    SecureBootViolation,  // Secure Boot gate refused the boot image (v2.6.1)
 };
 const char* VerdictName(Verdict v);      // "bsod"
 const char* VerdictDisplay(Verdict v);   // "BSOD (Windows bugcheck)"
@@ -240,7 +240,7 @@ struct LiveTestReport {
     bool baseline_regression = false;
     std::vector<std::string> baseline_lines;
     std::vector<std::string> extracted_logs; // "guest -> host (bytes)" / notes
-    // ---- v2.6.0 firmware fields ----
+    // ---- v2.6.1 firmware fields ----
     std::string secure_boot_mode;     // enforce/off/setup/not-applicable
     std::vector<std::string> secure_boot_decisions; // per ESP boot image
     std::string bios_detail;          // legacy BIOS boot path outcome
