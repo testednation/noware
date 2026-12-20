@@ -5,6 +5,8 @@
 #include "noware/v13_features.h"
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
+#include "noware/firmware_boot.h"
+#include <fstream>
 #include "noware/block.h"
 #include <chrono>
 #include <mutex>
@@ -19,6 +21,9 @@ static void PrintUsage() {
         "  noware-cli run [--mem MB] [--vcpus N] [--disk PATH] [--kernel BZIMAGE] [--initrd PATH] [--seconds N]\n"
         "  noware-cli ping                     Ping running nowared daemon\n"
         "  noware-cli list-disks               List physical disks (\\\\.\\PhysicalDriveN, read-only probe)\n"
+        "  noware-cli secure-boot show|enroll|revoke|clear|mode --store FILE\n"
+        "                       [--efi PATH | --hash SHA256] [--mode enforce|off|setup]\n"
+        "                       Manage the Secure Boot hash db/dbx store (v2.6.0).\n"
         "  noware-cli bare-metal (--image PATH | --disk \\\\.\\PhysicalDriveN)\n"
         "                       One-click: boot like a real PC (strict profile), plain verdict.\n"
         "  noware-cli live-test (--disk \\\\.\\PhysicalDriveN | --image PATH)\n"
@@ -33,11 +38,15 @@ static void PrintUsage() {
         "                       [--golden BMP] [--golden-threshold PCT]\n"
         "                       [--baseline report.json] [--max-slowdown 20%]\n"
         "                       [--extract-logs DIR] [--json-stdout] [--quiet-serial]\n"
-        "                       [--junit FILE]\n"
+        "                       [--junit FILE] [--secure-boot enforce|off|setup]\n"
+        "                       [--sb-store FILE] [--sb-enroll-efi PATH]\n"
+        "                       [--sb-enroll-target]  (trust-on-first-use enroll)\n"
         "                       Boot the target as bare-metal hardware would (read-only +\n"
         "                       CoW overlay, real disk never written), catch boot errors,\n"
         "                       write JSON+txt report, exit code per verdict (0=pass,\n"
-        "                       19=golden/regression, 2=usage).\n");
+        "                       19=golden/regression, 20=secure-boot-violation, 2=usage).\n"
+        "                       Strict/mirror/win11 enforce Secure Boot at the pre-boot\n"
+        "                       gate; --profile bios boots MBR/El Torito via legacy BIOS.\n");
 }
 
 
@@ -104,6 +113,10 @@ struct LiveTestOptions {
     bool json_stdout = false;
     bool bare_metal = false;  // plain-language front-end (bare-metal cmd)
     bool quiet_serial = false;
+    std::string secure_boot_mode;   // "" = profile default
+    std::wstring sb_store_path;
+    std::wstring sb_enroll_efi;
+    bool sb_enroll_target = false;  // TOFU: enroll target boot image hash
 };
 
 static bool ProbeTarget(const std::wstring& disk_path, const std::wstring& image_path,
@@ -294,6 +307,8 @@ static bool RunOneLiveTest(const LiveTestOptions& o,
         std::wstring cow2 = keep_overlay.empty() ? L"" : keep_overlay + L".disk2";
         add_disk(target2, cow2);
     }
+    cfg.secure_boot_mode = o.secure_boot_mode;
+    cfg.secure_boot_store_path = o.sb_store_path;
     AppliedProfile applied = ApplyProfile(cfg, profile, /*force_cow=*/true);
     if (fault != FaultScenario::None) {
         FaultResult fr = ApplyFaultToConfig(cfg, fault);
@@ -301,15 +316,196 @@ static bool RunOneLiveTest(const LiveTestOptions& o,
         cfg.live_fault = fault_info->cli_name;
     }
     report.actual_devices = applied.actual_devices;
-    if (!target2.empty())
+    if (!target2.empty()) {
+        std::string bus2 = cfg.disks.size() > 1 ? cfg.disks[1].bus : "ide";
         report.actual_devices.push_back(
-            "storage2: IDE secondary slot, read-only base + CoW overlay (multi-disk target)");
+            "storage2: " + bus2 + " (second " +
+            (bus2 == "ahci" ? std::string("AHCI port") :
+             bus2 == "nvme" ? std::string("NVMe controller") :
+             std::string("IDE slot")) +
+            "), read-only base + CoW overlay (multi-disk target)");
+    }
     report.profile_gaps = applied.gaps;
     report.memory_mb = cfg.memory_mb;
     report.vcpus = cfg.vcpus;
     report.overlay_mode = keep_overlay.empty()
         ? "ephemeral-ram"
         : "kept-file:" + WideToUtf8Cli(keep_overlay);
+
+
+    // ---- v2.6.0 firmware paths: Secure Boot gate / legacy BIOS ----
+    {
+        using namespace noware::fwboot;
+        bool is_bios = profile == HardwareProfile::LegacyBios;
+        SecureBootMode sb_mode = SecureBootMode::Off;
+        ParseSecureBootMode(cfg.secure_boot_mode.empty() ? "off"
+                                                         : cfg.secure_boot_mode,
+                            &sb_mode);
+        report.secure_boot_mode = is_bios ? "not-applicable (legacy BIOS)"
+                                          : SecureBootModeName(sb_mode);
+
+        auto open_overlay_view = [&]() {
+            std::string xerr;
+            auto base = noware::blk::OpenDisk(target, true,
+                                              noware::blk::DiskFormat::Auto, &xerr);
+            if (!base) return std::unique_ptr<noware::blk::IBlockDevice>();
+            auto view = noware::blk::OpenCowOverlay(std::move(base),
+                                                    keep_overlay, 65536, &xerr);
+            return view;
+        };
+        auto finish_early = [&](Verdict v) {
+            report.verdict = v;
+            report.recommendations = RecommendationsFor(v, report.errors);
+            if (fault_info)
+                report.fault_matches_expected = FaultVerdictMatches(fault, v);
+            std::fprintf(out, "\n=== Live Hardware Boot Test verdict: %s [%s, exit %d] ===\n",
+                         VerdictDisplay(v), VerdictName(v), VerdictExitCode(v));
+            if (o.bare_metal)
+                std::fprintf(out, "%s\n", BareMetalVerdictText(report).c_str());
+            for (const auto& e : report.errors)
+                std::fprintf(out, "Error: %s %s\n", e.code.c_str(), e.name.c_str());
+            for (const auto& rec : report.recommendations)
+                std::fprintf(out, "Next fix: %s\n", rec.c_str());
+            std::fflush(out);
+            return true;
+        };
+
+        if (is_bios) {
+            auto view = open_overlay_view();
+            if (!view) {
+                report.warnings.push_back("legacy BIOS: cannot open target read-only + overlay");
+                return finish_early(Verdict::StartFailed);
+            }
+            uint64_t writes_before = noware::blk::CowOverlayWriteCount();
+            uint64_t bytes_before = noware::blk::CowOverlayWriteBytes();
+            auto t0 = std::chrono::steady_clock::now();
+            BiosBootResult br = RunLegacyBiosBoot(*view, IsIsoPath(target));
+            report.duration_seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            report.bios_detail = br.detail;
+            report.bios_vga_text = br.vga_text;
+            report.serial_tail = br.serial;
+            report.overlay_writes =
+                noware::blk::CowOverlayWriteCount() - writes_before;
+            report.overlay_write_bytes =
+                noware::blk::CowOverlayWriteBytes() - bytes_before;
+            report.furthest_stage = br.started ? BootStage::Bootloader
+                                               : BootStage::Firmware;
+            report.timeline.push_back({0.0, BootStage::Firmware,
+                                       "legacy BIOS/CSM boot (soft-x86 real-mode)"});
+            if (br.started)
+                report.timeline.push_back({report.duration_seconds,
+                                           BootStage::Bootloader, br.detail});
+            std::fprintf(out, "Legacy BIOS boot: %s\n", br.detail.c_str());
+            if (!br.vga_text.empty())
+                std::fprintf(out, "BIOS VGA text:\n%s\n", br.vga_text.c_str());
+            if (!br.serial.empty())
+                std::fprintf(out, "BIOS COM1 output:\n%s\n", br.serial.c_str());
+            // Classify any text the boot code printed.
+            std::string all_text = br.vga_text + "\n" + br.serial;
+            report.errors = ScanTextForErrors(all_text);
+            if (!br.started) return finish_early(Verdict::NoBootableDevice);
+            for (auto& e : report.errors)
+                if (IsDefinitiveError(e.verdict)) return finish_early(e.verdict);
+            if (br.unsupported_opcode || br.reboot_loop)
+                return finish_early(Verdict::HungBlack);
+            if (!br.vga_text.empty() || !br.serial.empty() || br.disk_reads > 0)
+                return finish_early(Verdict::PassProgressed);
+            return finish_early(Verdict::HungBlack);
+        }
+
+        if (sb_mode != SecureBootMode::Off) {
+            SecureBootStore store;
+            store.mode = sb_mode;
+            if (!o.sb_store_path.empty()) {
+                std::string serr;
+                if (!store.LoadFromFile(WideToUtf8Cli(o.sb_store_path), &serr)) {
+                    // Missing store = empty store (enforce refuses
+                    // unenrolled); say so instead of failing the run.
+                    report.warnings.push_back(
+                        "Secure Boot store not loaded (" + serr +
+                        "); using empty db/dbx");
+                } else {
+                    store.mode = sb_mode; // CLI flag wins over store file
+                }
+            }
+            if (!o.sb_enroll_efi.empty()) {
+                std::ifstream f(o.sb_enroll_efi.c_str(), std::ios::binary);
+                std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                                           std::istreambuf_iterator<char>());
+                if (bytes.empty() || !store.EnrollImage(bytes)) {
+                    report.warnings.push_back(
+                        "--sb-enroll-efi: cannot read/enroll " +
+                        WideToUtf8Cli(o.sb_enroll_efi));
+                } else {
+                    report.warnings.push_back(
+                        "--sb-enroll-efi enrolled sha256 " + Sha256Hex(bytes));
+                }
+            }
+            auto view = open_overlay_view();
+            if (!view) {
+                report.warnings.push_back(
+                    "Secure Boot gate: cannot open target read-only; gate skipped");
+            } else {
+                if (o.sb_enroll_target ||
+                    fault == FaultScenario::SecureBootRevokedShim) {
+                    for (auto& img : ScanEspBootImages(*view)) {
+                        if (!img.primary) continue;
+                        if (o.sb_enroll_target) {
+                            store.EnrollImage(img.bytes);
+                            report.warnings.push_back(
+                                "--sb-enroll-target (trust-on-first-use): enrolled " +
+                                img.path + " sha256 " + Sha256Hex(img.bytes));
+                        }
+                        if (fault == FaultScenario::SecureBootRevokedShim) {
+                            store.EnrollImage(img.bytes, /*revoked=*/true);
+                            report.fault_detail =
+                                "secure-boot-revoked-shim: " + img.path +
+                                " sha256 " + Sha256Hex(img.bytes) +
+                                " added to dbx at the gate (base/overlay untouched)";
+                        }
+                    }
+                }
+                if (!o.sb_store_path.empty() &&
+                    (o.sb_enroll_target || !o.sb_enroll_efi.empty())) {
+                    std::string serr;
+                    if (!store.SaveToFile(WideToUtf8Cli(o.sb_store_path), &serr))
+                        report.warnings.push_back("Secure Boot store save failed: " + serr);
+                }
+                auto gate = EvaluateEspSecureBoot(
+                    *view, store,
+                    [](const std::string& name, const std::vector<uint8_t>& img) {
+                        return HostTrustVerifyImageBytes(name, img);
+                    });
+                for (auto& d : gate.decisions)
+                    report.secure_boot_decisions.push_back(
+                        std::string(d.allowed ? "ALLOW " : "REFUSE ") + d.reason);
+                if (!gate.evaluated)
+                    report.secure_boot_decisions.push_back(gate.detail);
+                std::fprintf(out, "Secure Boot gate (%s): %s\n",
+                             SecureBootModeName(sb_mode), gate.detail.c_str());
+                for (auto& line : report.secure_boot_decisions)
+                    std::fprintf(out, "  %s\n", line.c_str());
+                if (gate.refused) {
+                    report.furthest_stage = BootStage::Firmware;
+                    report.timeline.push_back(
+                        {0.0, BootStage::Firmware,
+                         "Secure Boot gate refused the primary boot image"});
+                    ErrorSignature sig;
+                    sig.code = "SECURE-BOOT";
+                    sig.name = "Secure Boot violation";
+                    sig.evidence = gate.detail;
+                    sig.verdict = Verdict::SecureBootViolation;
+                    sig.recommendation =
+                        "Enroll the boot image hash (noware-cli secure-boot "
+                        "enroll), use a signed bootloader, or re-run with "
+                        "--secure-boot setup/off.";
+                    report.errors.push_back(sig);
+                    return finish_early(Verdict::SecureBootViolation);
+                }
+            }
+        }
+    }
 
     std::fprintf(out, "Live Hardware Boot Test: %s\n", SpecFor(profile).plain_language.c_str());
     std::fprintf(out, "Target: %s (%s)\n", report.target.c_str(), report.target_detail.c_str());
@@ -530,6 +726,17 @@ static int CmdLiveTest(int argc, wchar_t** argv, bool bare_metal = false) {
         else if (a == L"--json-stdout") o.json_stdout = true;
         else if (a == L"--quiet-serial") o.quiet_serial = true;
         else if (a == L"--junit") o.junit_path = next();
+        else if (a == L"--secure-boot") {
+            o.secure_boot_mode = WideToUtf8Cli(next());
+            noware::fwboot::SecureBootMode m;
+            if (!noware::fwboot::ParseSecureBootMode(o.secure_boot_mode, &m)) {
+                std::fprintf(stderr, "live-test: --secure-boot must be enforce|off|setup\n");
+                return 2;
+            }
+        }
+        else if (a == L"--sb-store") o.sb_store_path = next();
+        else if (a == L"--sb-enroll-efi") o.sb_enroll_efi = next();
+        else if (a == L"--sb-enroll-target") o.sb_enroll_target = true;
         else if (a == L"--help" || a == L"-h") {
             std::printf("%s", FaultHelpText().c_str());
             return 0;
@@ -626,6 +833,114 @@ static int CmdLiveTest(int argc, wchar_t** argv, bool bare_metal = false) {
     return 0;
 }
 
+
+// ---- Secure Boot store management (v2.6.0) ------------------------------
+// Beginner commands over the hash db/dbx store file used by the live-test
+// Secure Boot gate. Enrolling a hash is trust-on-first-use: only enroll
+// boot images you trust.
+static int CmdSecureBoot(int argc, wchar_t** argv) {
+    using namespace noware::fwboot;
+    if (argc < 3) {
+        std::printf("Usage: noware-cli secure-boot show|enroll|revoke|clear|mode "
+                    "--store FILE [--efi PATH | --hash SHA256] "
+                    "[--mode enforce|off|setup]\n");
+        return 2;
+    }
+    std::wstring action = argv[2];
+    std::wstring store_path, efi_path;
+    std::string hash, mode_name;
+    for (int i = 3; i < argc; ++i) {
+        std::wstring a = argv[i];
+        auto next = [&]() -> std::wstring { return (i + 1 < argc) ? argv[++i] : L""; };
+        if (a == L"--store") store_path = next();
+        else if (a == L"--efi") efi_path = next();
+        else if (a == L"--hash") hash = WideToUtf8Cli(next());
+        else if (a == L"--mode") mode_name = WideToUtf8Cli(next());
+        else {
+            std::fprintf(stderr, "secure-boot: unknown option %ls\n", a.c_str());
+            return 2;
+        }
+    }
+    if (store_path.empty()) {
+        std::fprintf(stderr, "secure-boot: --store FILE is required\n");
+        return 2;
+    }
+    SecureBootStore store;
+    std::string err;
+    bool existed = store.LoadFromFile(WideToUtf8Cli(store_path), &err);
+    if (!existed && action == L"show") {
+        std::printf("Secure Boot store %ls: does not exist yet (empty db/dbx, "
+                    "mode enforce). Enroll a boot image to create it:\n"
+                    "  noware-cli secure-boot enroll --store %ls --efi bootx64.efi\n",
+                    store_path.c_str(), store_path.c_str());
+        return 0;
+    }
+    auto save = [&]() {
+        std::string serr;
+        if (!store.SaveToFile(WideToUtf8Cli(store_path), &serr)) {
+            std::fprintf(stderr, "secure-boot: %s\n", serr.c_str());
+            return false;
+        }
+        return true;
+    };
+    if (action == L"show") {
+        std::printf("Secure Boot store %ls\n  mode: %s\n  db (%zu enrolled):\n",
+                    store_path.c_str(), SecureBootModeName(store.mode),
+                    store.db_hashes.size());
+        for (auto& h : store.db_hashes) std::printf("    %s\n", h.c_str());
+        std::printf("  dbx (%zu revoked):\n", store.dbx_hashes.size());
+        for (auto& h : store.dbx_hashes) std::printf("    %s\n", h.c_str());
+        std::printf("Hash-based db/dbx only; Windows hosts also allow "
+                    "WinVerifyTrust-trusted signed images at the gate.\n");
+        return 0;
+    }
+    if (action == L"enroll" || action == L"revoke") {
+        bool revoked = action == L"revoke";
+        std::string h = hash;
+        if (!efi_path.empty()) {
+            std::ifstream f(efi_path.c_str(), std::ios::binary);
+            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                                       std::istreambuf_iterator<char>());
+            if (bytes.empty()) {
+                std::fprintf(stderr, "secure-boot: cannot read %ls\n", efi_path.c_str());
+                return 1;
+            }
+            h = Sha256Hex(bytes);
+            std::printf("%ls sha256 %s (Authenticode table: %s)\n",
+                        efi_path.c_str(), h.c_str(),
+                        PeHasAuthenticode(bytes) ? "present" : "absent/unsigned");
+        }
+        if (!store.EnrollHash(h, revoked)) {
+            std::fprintf(stderr, "secure-boot: give --efi PATH or --hash <64 hex>\n");
+            return 2;
+        }
+        if (!save()) return 1;
+        std::printf("%s in %s: %s\n", revoked ? "Revoked (dbx)" : "Enrolled (db)",
+                    WideToUtf8Cli(store_path).c_str(), h.c_str());
+        return 0;
+    }
+    if (action == L"clear") {
+        store.Clear();
+        if (!save()) return 1;
+        std::printf("Cleared db+dbx in %ls (mode kept: %s)\n",
+                    store_path.c_str(), SecureBootModeName(store.mode));
+        return 0;
+    }
+    if (action == L"mode") {
+        if (!ParseSecureBootMode(mode_name, &store.mode)) {
+            std::fprintf(stderr, "secure-boot: --mode must be enforce|off|setup\n");
+            return 2;
+        }
+        if (!save()) return 1;
+        std::printf("Secure Boot mode in %ls: %s\n", store_path.c_str(),
+                    SecureBootModeName(store.mode));
+        return 0;
+    }
+    std::fprintf(stderr, "secure-boot: unknown action %ls "
+                         "(show|enroll|revoke|clear|mode)\n", action.c_str());
+    return 2;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) { PrintUsage(); return 1; }
     std::wstring cmd = argv[1];
@@ -649,6 +964,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     if (cmd == L"list-disks") return CmdListDisks();
+    if (cmd == L"secure-boot") return CmdSecureBoot(argc, argv);
     if (cmd == L"live-test") return CmdLiveTest(argc, argv);
     if (cmd == L"bare-metal") {
         // Beginner front-end over live-test strict: inject --profile strict
