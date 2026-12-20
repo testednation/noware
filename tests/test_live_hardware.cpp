@@ -1,7 +1,8 @@
-// NoWare Live Hardware Boot Test tests (v2.4.0) — portable, no windows.h.
+// NoWare Live Hardware Boot Test tests (v2.4.0; P1+Bare Metal v2.5.0) — portable, no windows.h.
 // Classifier verdicts + error codes, profile mapping/gaps, report JSON/txt,
 // PhysicalDrive path parsing, CoW isolation (base hash unchanged), exit codes.
 #include "noware/live_hardware.h"
+#include "noware/live_p1.h"
 #include "noware/block.h"
 
 #include <cstdio>
@@ -325,6 +326,343 @@ int main() {
         CHECK(HashFile(img) == before, "base unchanged with kept overlay too");
         CHECK(fs::exists(overlay) && fs::file_size(overlay) > 0,
               "kept overlay file exists for inspection");
+    }
+
+
+    // =====================================================================
+    // v2.5.0 P1 slices + Bare Metal Boot
+    // =====================================================================
+    std::printf("--- v2.5.0 P1 slices ---\n");
+
+    // ---- bare-metal alias + plain-language verdicts ----
+    {
+        HardwareProfile p;
+        CHECK(ParseProfile("bare-metal", &p) && p == HardwareProfile::StrictBareMetal,
+              "profile alias bare-metal == strict");
+        CHECK(ParseProfile("baremetal", &p) && p == HardwareProfile::StrictBareMetal,
+              "profile alias baremetal == strict");
+        const struct { Verdict v; const char* needle; } cases[] = {
+            {Verdict::PassProgressed, "Booted like bare metal"},
+            {Verdict::Bsod, "Would fail on bare metal"},
+            {Verdict::WindowsRecovery, "recovery"},
+            {Verdict::BootloaderMissing, "bootloader is missing"},
+            {Verdict::NoBootableDevice, "nothing to boot"},
+            {Verdict::BitLockerRecovery, "BitLocker recovery key"},
+            {Verdict::KernelPanic, "panicked"},
+            {Verdict::HungBlack, "Would hang on bare metal"},
+            {Verdict::TimeoutStillLoading, "Inconclusive"},
+            {Verdict::StartFailed, "Inconclusive"},
+        };
+        for (auto& c : cases) {
+            LiveTestReport r; r.verdict = c.v; r.furthest_stage = BootStage::Kernel;
+            std::string t = BareMetalVerdictText(r);
+            CHECK(t.find(c.needle) != std::string::npos,
+                  (std::string("bare-metal verdict text: ") + VerdictName(c.v)).c_str());
+        }
+    }
+
+    // ---- A/B profile matrix ----
+    {
+        std::vector<HardwareProfile> profs; std::string bad;
+        CHECK(ParseProfilesCsv("strict,mirror,uefi,win11,strict", &profs, &bad) &&
+              profs.size() == 4 && profs[0] == HardwareProfile::StrictBareMetal,
+              "profiles csv parse+dedupe+order");
+        CHECK(!ParseProfilesCsv("strict,bogus", &profs, &bad) && bad == "bogus",
+              "profiles csv rejects bad token");
+        CHECK(ParseProfilesCsv("bare-metal,uefi", &profs, &bad) && profs.size() == 2,
+              "profiles csv accepts bare-metal alias");
+
+        auto mk = [](HardwareProfile p, Verdict v) {
+            LiveTestReport r; r.profile = p; r.verdict = v;
+            r.furthest_stage = BootStage::Kernel; r.duration_seconds = 10;
+            return r;
+        };
+        std::vector<LiveTestReport> allpass = {
+            mk(HardwareProfile::StrictBareMetal, Verdict::PassProgressed),
+            mk(HardwareProfile::GenericUefi, Verdict::PassProgressed)};
+        CHECK(MatrixSummary(allpass).find("every profile") != std::string::npos,
+              "matrix summary all pass");
+        std::vector<LiveTestReport> mixed = {
+            mk(HardwareProfile::StrictBareMetal, Verdict::Bsod),
+            mk(HardwareProfile::GenericUefi, Verdict::PassProgressed)};
+        std::string ms = MatrixSummary(mixed);
+        CHECK(ms.find("missing") != std::string::npos ||
+              ms.find("driver") != std::string::npos,
+              "matrix summary pass+BSOD = missing-driver signal");
+        std::vector<LiveTestReport> none = {
+            mk(HardwareProfile::StrictBareMetal, Verdict::Bsod),
+            mk(HardwareProfile::GenericUefi, Verdict::NoBootableDevice)};
+        CHECK(!MatrixSummary(none).empty(), "matrix summary none pass");
+        std::string mj = MatrixReportToJson(mixed);
+        CHECK(mj.find("\"summary\"") != std::string::npos &&
+              mj.find("\"runs\"") != std::string::npos, "matrix json summary+runs");
+        CHECK(MatrixReportToText(mixed).find("strict") != std::string::npos,
+              "matrix txt lists profiles");
+    }
+
+    // ---- fault metadata + config faults ----
+    {
+        FaultScenario f;
+        CHECK(ParseFault("delete-boot-stl", &f) && f == FaultScenario::DeleteBootStl,
+              "parse fault delete-boot-stl");
+        CHECK(ParseFault("storage-driver-removal", &f) &&
+              !FindFault(f)->supported && FindFault(f)->unsupported_reason[0],
+              "unsupported fault listed with reason");
+        CHECK(!ParseFault("nonsense", &f), "parse fault rejects unknown");
+        std::string help = FaultHelpText();
+        CHECK(help.find("bitlocker-pcr") != std::string::npos &&
+              help.find("UNSUPPORTED") != std::string::npos,
+              "fault help lists unsupported scenarios");
+        CHECK(FaultVerdictMatches(FaultScenario::DeleteBcd, Verdict::BootloaderMissing),
+              "fault expected-verdict match");
+        CHECK(!FaultVerdictMatches(FaultScenario::DeleteBcd, Verdict::PassProgressed),
+              "fault expected-verdict mismatch");
+
+        noware::VmConfig cfg; cfg.memory_mb = 4096; cfg.vcpus = 4;
+        auto r1 = ApplyFaultToConfig(cfg, FaultScenario::LowRam);
+        CHECK(r1.applied && cfg.memory_mb == 512, "config fault low-ram 512MB");
+        auto r2 = ApplyFaultToConfig(cfg, FaultScenario::SingleVcpu);
+        CHECK(r2.applied && cfg.vcpus == 1, "config fault single-vcpu");
+        auto r3 = ApplyFaultToConfig(cfg, FaultScenario::RtcSkew);
+        CHECK(r3.applied && cfg.rtc_offset_years == -10, "config fault rtc-skew -10y");
+        auto r4 = ApplyFaultToConfig(cfg, FaultScenario::DeleteBcd);
+        CHECK(!r4.applied, "block fault is no-op in config applier");
+    }
+
+    // ---- synthetic MBR+FAT16 ESP image: block faults + extraction ----
+    {
+        const uint32_t kPartLba = 2048, kPartSecs = 28672;
+        const uint64_t kPartOff = (uint64_t)kPartLba * 512;
+        std::vector<uint8_t> img((size_t)(kPartLba + kPartSecs) * 512, 0);
+        auto W16 = [&](uint64_t o, uint16_t v) { img[o] = v & 0xFF; img[o + 1] = v >> 8; };
+        auto W32 = [&](uint64_t o, uint32_t v) {
+            for (int i = 0; i < 4; ++i) img[o + i] = (v >> (8 * i)) & 0xFF;
+        };
+        // MBR with ESP-type partition
+        W32(440, 0x11223344);
+        img[446 + 4] = 0xEF; W32(446 + 8, kPartLba); W32(446 + 12, kPartSecs);
+        img[510] = 0x55; img[511] = 0xAA;
+        // FAT16 BPB: bps512 spc4 rsvd1 nfats2 root512 fatsz32
+        uint64_t b = kPartOff;
+        img[b] = 0xEB; img[b + 1] = 0x3C; img[b + 2] = 0x90;
+        std::memcpy(&img[b + 3], "NOWARE  ", 8);
+        W16(b + 11, 512); img[b + 13] = 4; W16(b + 14, 1); img[b + 16] = 2;
+        W16(b + 17, 512); W16(b + 19, (uint16_t)kPartSecs); img[b + 21] = 0xF8;
+        W16(b + 22, 32); W16(b + 24, 63); W16(b + 26, 255); W32(b + 28, kPartLba);
+        img[b + 36] = 0x80; img[b + 38] = 0x29; W32(b + 39, 0x4E4F5752);
+        std::memcpy(&img[b + 43], "ESP        ", 11);
+        std::memcpy(&img[b + 54], "FAT16   ", 8);
+        img[b + 510] = 0x55; img[b + 511] = 0xAA;
+        const uint64_t fat_off = kPartOff + 512;
+        const uint64_t root_off = kPartOff + 65ull * 512;
+        const uint64_t data_off = kPartOff + 97ull * 512;
+        const uint32_t clus_bytes = 2048;
+        uint32_t next_clus = 2;
+        auto fat_set = [&](uint32_t c, uint16_t v) {
+            for (int f = 0; f < 2; ++f) W16(fat_off + (uint64_t)f * 32 * 512 + c * 2, v);
+        };
+        fat_set(0, 0xFFF8); fat_set(1, 0xFFFF);
+        auto alloc = [&]() { uint32_t c = next_clus++; fat_set(c, 0xFFFF); return c; };
+        auto clus_off = [&](uint32_t c) { return data_off + (uint64_t)(c - 2) * clus_bytes; };
+        auto entry = [&](uint64_t dir_off, int idx, const char* name11,
+                         uint8_t attr, uint32_t clus, uint32_t size) {
+            uint64_t o = dir_off + (uint64_t)idx * 32;
+            std::memset(&img[o], ' ', 11);
+            std::memcpy(&img[o], name11, std::strlen(name11));
+            img[o + 11] = attr;
+            W16(o + 26, (uint16_t)clus); W32(o + 28, size);
+        };
+        auto put_file = [&](const std::string& content) {
+            uint32_t c = alloc();
+            std::memcpy(&img[clus_off(c)], content.data(), content.size());
+            return c;
+        };
+        uint32_t c_efi = alloc(), c_boot = alloc(), c_ms = alloc(), c_msboot = alloc();
+        uint32_t c_win = alloc(), c_dump = alloc();
+        uint32_t c_bootx64 = put_file(std::string(4096, 'E'));
+        uint32_t c_stl = put_file(std::string(2048, 'S'));
+        uint32_t c_bcd = put_file(std::string(2048, 'B'));
+        uint32_t c_srt = put_file("SrtTrail planted log line\n");
+        uint32_t c_setup = put_file("setupact planted\n");
+        uint32_t c_ntbt = put_file("ntbtlog planted\n");
+        uint32_t c_dmp = put_file(std::string(1024, 'D'));
+        entry(root_off, 0, "EFI", 0x10, c_efi, 0);
+        entry(root_off, 1, "WINDOWS", 0x10, c_win, 0);
+        entry(root_off, 2, "SRTTRAILTXT", 0x20, c_srt, 26);
+        entry(root_off, 3, "SETUPACTLOG", 0x20, c_setup, 16);
+        entry(root_off, 4, "NTBTLOG TXT", 0x20, c_ntbt, 15);
+        entry(clus_off(c_efi), 0, "BOOT", 0x10, c_boot, 0);
+        {   // LFN "Microsoft" (9 chars does not fit 8.3) + MICROS~1 short entry
+            uint64_t o = clus_off(c_efi) + 32;
+            img[o] = 0x41; img[o + 11] = 0x0F; img[o + 12] = 0; img[o + 13] = 0;
+            const char* nm = "Microsoft";
+            int pos[13] = {1,3,5,7,9,14,16,18,20,22,24,28,30};
+            for (int i = 0; i < 13; ++i) {
+                uint16_t ch = i < 9 ? (uint16_t)nm[i] : (i == 9 ? 0 : 0xFFFF);
+                img[o + pos[i]] = ch & 0xFF; img[o + pos[i] + 1] = ch >> 8;
+            }
+        }
+        entry(clus_off(c_efi), 2, "MICROS~1", 0x10, c_ms, 0);
+        entry(clus_off(c_boot), 0, "BOOTX64 EFI", 0x20, c_bootx64, 4096);
+        entry(clus_off(c_ms), 0, "BOOT", 0x10, c_msboot, 0);
+        entry(clus_off(c_msboot), 0, "BOOT    STL", 0x20, c_stl, 2048);
+        entry(clus_off(c_msboot), 1, "BCD", 0x20, c_bcd, 2048);
+        entry(clus_off(c_win), 0, "MINIDUMP", 0x10, c_dump, 0);
+        entry(clus_off(c_dump), 0, "TEST    DMP", 0x20, c_dmp, 1024);
+
+        fs::path esp = fs::temp_directory_path() / "noware_p1_esp.raw";
+        { std::ofstream o(esp, std::ios::binary);
+          o.write((const char*)img.data(), (std::streamsize)img.size()); }
+        uint64_t base_hash = HashFile(esp);
+        std::string err;
+
+        auto with_overlay = [&](FaultScenario s) {
+            auto base = noware::blk::OpenDisk(W(esp), true,
+                                              noware::blk::DiskFormat::Auto, &err);
+            auto cow = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+            FaultResult fr = cow ? ApplyFaultToOverlay(*cow, s)
+                                 : FaultResult{false, false, "no overlay"};
+            return fr;
+        };
+        const struct { FaultScenario s; const char* name; } block_faults[] = {
+            {FaultScenario::DuplicateSignature, "duplicate-signature"},
+            {FaultScenario::MissingEsp, "missing-esp"},
+            {FaultScenario::CorruptEsp, "corrupt-esp"},
+            {FaultScenario::DeleteBootStl, "delete-boot-stl"},
+            {FaultScenario::CorruptBootStl, "corrupt-boot-stl"},
+            {FaultScenario::DeleteBcd, "delete-bcd"},
+            {FaultScenario::CorruptBcd, "corrupt-bcd"},
+            {FaultScenario::MissingBootx64, "missing-bootx64"},
+            {FaultScenario::CorruptBootx64, "corrupt-bootx64"},
+            {FaultScenario::FillEsp, "fill-esp"},
+        };
+        for (auto& bf : block_faults) {
+            FaultResult fr = with_overlay(bf.s);
+            CHECK(fr.applied, (std::string("overlay fault applied: ") + bf.name +
+                               " (" + fr.detail + ")").c_str());
+            CHECK(HashFile(esp) == base_hash,
+                  (std::string("BASE HASH UNCHANGED after fault ") + bf.name).c_str());
+        }
+        // Overlay view really changed: delete twice -> second is not-found.
+        {
+            auto base = noware::blk::OpenDisk(W(esp), true,
+                                              noware::blk::DiskFormat::Auto, &err);
+            auto cow = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+            CHECK(cow && ApplyFaultToOverlay(*cow, FaultScenario::DeleteBootStl).applied,
+                  "delete boot.stl in overlay (1st)");
+            CHECK(cow && !ApplyFaultToOverlay(*cow, FaultScenario::DeleteBootStl).applied,
+                  "boot.stl gone in overlay view (2nd delete not-found)");
+            CHECK(HashFile(esp) == base_hash, "base unchanged after double delete");
+        }
+        // Unsupported fault through overlay API reports unsupported, no fake.
+        {
+            FaultResult fr = with_overlay(FaultScenario::BitLockerPcr);
+            CHECK(!fr.applied && fr.unsupported, "bitlocker-pcr unsupported via overlay API");
+        }
+        // Extraction from base (read-only) finds planted logs + dump.
+        {
+            fs::path out = fs::temp_directory_path() / "noware_p1_extract";
+            std::error_code ec; fs::remove_all(out, ec);
+            auto base = noware::blk::OpenDisk(W(esp), true,
+                                              noware::blk::DiskFormat::Auto, &err);
+            ExtractResult xr = ExtractLogs(*base, out.string());
+            CHECK(xr.found >= 4, "extract-logs finds planted FAT logs/dump");
+            bool srt = false, dmp = false, notfound = false;
+            for (auto& e : xr.entries) {
+                if (e.extracted && e.guest_path.find("SRTTRAIL") != std::string::npos) srt = true;
+                if (e.extracted && e.guest_path.find("DMP") != std::string::npos) dmp = true;
+                if (!e.extracted) notfound = true;
+            }
+            CHECK(srt, "extracted SrtTrail.txt");
+            CHECK(dmp, "extracted Minidump/*.dmp");
+            CHECK(notfound, "extract reports not-found entries honestly");
+            CHECK(HashFile(esp) == base_hash, "base unchanged after extraction");
+        }
+    }
+
+    // ---- golden screenshot diff ----
+    {
+        fs::path dir = fs::temp_directory_path() / "noware_p1_golden";
+        std::error_code ec; fs::create_directories(dir, ec);
+        std::vector<uint32_t> frame(64 * 48, 0xFF102030u);
+        std::string err;
+        fs::path golden = dir / "golden.bmp";
+        CHECK(SaveBmp24(golden.string(), frame.data(), 64, 48, &err), "save golden bmp");
+        BmpImage g;
+        CHECK(LoadBmp(golden.string(), &g, &err) && g.width == 64 && g.height == 48,
+              "load golden bmp");
+        GoldenResult same = CompareGolden(frame.data(), 64, 48, g, "");
+        CHECK(same.compared && same.diff_percent == 0.0, "golden identical = 0% diff");
+        std::vector<uint32_t> changed = frame;
+        for (int i = 0; i < 64 * 12; ++i) changed[i] = 0xFFFF0000u; // top quarter
+        fs::path diff = dir / "diff.bmp";
+        GoldenResult ch = CompareGolden(changed.data(), 64, 48, g, diff.string());
+        CHECK(ch.compared && ch.diff_percent > 20.0 && ch.diff_percent < 30.0,
+              "golden changed region ~25% diff");
+        BmpImage dimg;
+        CHECK(fs::exists(diff) && LoadBmp(diff.string(), &dimg, &err),
+              "golden diff bmp written + loadable");
+        GoldenResult mm = CompareGolden(frame.data(), 32, 48, g, "");
+        CHECK(mm.size_mismatch && mm.diff_percent > 0, "golden size mismatch flagged");
+    }
+
+    // ---- boot-time regression vs baseline ----
+    {
+        std::string json = "{\"verdict\":\"pass\",\"duration_seconds\":30.0,"
+            "\"timeline\":[{\"t_seconds\":2.0,\"stage\":\"firmware\"},"
+            "{\"t_seconds\":8.0,\"stage\":\"bootloader\"},"
+            "{\"t_seconds\":20.0,\"stage\":\"kernel\"}]}";
+        BaselineReport base; std::string err;
+        CHECK(ParseBaselineJson(json, &base, &err) && base.stages.size() == 3,
+              "parse baseline report json");
+        CHECK(!ParseBaselineJson("{\"nope\":1}", &base, &err),
+              "reject non-report baseline json");
+        ParseBaselineJson(json, &base, &err);
+        auto cur = [](double kernel_t, double dur) {
+            LiveTestReport r; r.duration_seconds = dur;
+            r.timeline = {{2.0, BootStage::Firmware, ""},
+                          {8.0, BootStage::Bootloader, ""},
+                          {kernel_t, BootStage::Kernel, ""}};
+            return r;
+        };
+        CHECK(!CompareBaseline(cur(21.0, 31.0), base, 20.0).regression,
+              "baseline within threshold = no regression");
+        CHECK(CompareBaseline(cur(30.0, 45.0), base, 20.0).regression,
+              "baseline stage slowdown >20%+1s = regression");
+        LiveTestReport missing; missing.duration_seconds = 10;
+        missing.timeline = {{2.0, BootStage::Firmware, ""}};
+        CHECK(CompareBaseline(missing, base, 20.0).regression,
+              "baseline stage not reached = regression");
+    }
+
+    // ---- headless CI: JUnit + report P1 fields ----
+    {
+        LiveTestReport ok; ok.profile = HardwareProfile::StrictBareMetal;
+        ok.verdict = Verdict::PassProgressed; ok.target = "a<b>&\"c\"";
+        LiveTestReport bad = ok; bad.verdict = Verdict::Bsod;
+        bad.profile = HardwareProfile::GenericUefi;
+        LiveTestReport gold = ok; gold.golden_exceeded = true;
+        std::string xml = ReportsToJUnit({ok, bad, gold}, {});
+        CHECK(xml.find("<?xml") == 0, "junit xml declaration");
+        CHECK(xml.find("tests=\"3\"") != std::string::npos, "junit tests=3");
+        CHECK(xml.find("failures=\"2\"") != std::string::npos,
+              "junit failures=2 (bsod + golden)");
+        CHECK(xml.find("a&lt;b&gt;") != std::string::npos, "junit xml escaping");
+        LiveTestReport r = ok;
+        r.second_target = "\\\\.\\PhysicalDrive2";
+        r.fault_scenario = "delete-bcd"; r.fault_expected = "bootloader-missing";
+        r.golden_diff_percent = 3.5; r.baseline_path = "base.json";
+        r.baseline_regression = true;
+        r.extracted_logs = {"SrtTrail.txt -> out (26 bytes)"};
+        std::string rj = ReportToJson(r);
+        CHECK(rj.find("\"second_target\"") != std::string::npos &&
+              rj.find("\"fault_scenario\"") != std::string::npos &&
+              rj.find("\"golden_diff_percent\"") != std::string::npos &&
+              rj.find("\"baseline_regression\"") != std::string::npos &&
+              rj.find("\"extracted_logs\"") != std::string::npos,
+              "report json carries P1 fields");
+        CHECK(ReportToText(r).find("delete-bcd") != std::string::npos,
+              "report txt carries fault line");
     }
 
     std::printf("=== live_hardware: %d pass, %d fail ===\n", g_pass, g_fail);
