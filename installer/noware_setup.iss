@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.5.0)
+; NoWare Workstation Inno Setup script (v2.6.0)
 ;
 ; Packages the REAL portable-suite payload produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86). It does NOT bundle the ring-0 driver
@@ -6,13 +6,13 @@
 ; MSVC/WDK build (build.cmd / build_x86_xp.cmd) and are not in this package.
 ;
 ; Compile (Inno Setup 6.7+ / 7.x):
-;   ISCC /DArch=x64 installer\noware_setup.iss   -> NoWare-v2.5.0-Setup-x64.exe
-;   ISCC /DArch=x86 installer\noware_setup.iss   -> NoWare-v2.5.0-Setup-x86.exe
+;   ISCC /DArch=x64 installer\noware_setup.iss   -> NoWare-v2.6.0-Setup-x64.exe
+;   ISCC /DArch=x86 installer\noware_setup.iss   -> NoWare-v2.6.0-Setup-x86.exe
 #ifndef Arch
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.5.0"
+#define MyAppVersion "2.6.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -60,10 +60,12 @@ Source: "{#PayloadDir}\noware-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-guest-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-img.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\test_live_hardware.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\test_devices.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\latest.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\live-hardware.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#PayloadDir}\roadmap.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\devices.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\assets\noware.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
