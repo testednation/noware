@@ -11,6 +11,8 @@
 // Secure Boot revocation without enforcement) are listed as unsupported with
 // the reason, never faked.
 #include "live_hardware.h"
+#include "firmware_boot.h"
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -51,7 +53,7 @@ enum class FaultScenario {
     // Unsupported on purpose (reported, never faked).
     StorageDriverRemoval, // needs NTFS registry-hive edit
     BitLockerPcr,         // needs TPM-sealed PCR state
-    SecureBootRevokedShim,// needs Secure Boot enforcement (P2)
+    SecureBootRevokedShim,// boot image hash added to dbx at the SB gate (v2.6.0)
     CiPolicyActive,       // CiPolicies\Active lives on NTFS Windows volume
 };
 
@@ -161,6 +163,47 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
 // One beginner sentence per verdict class + the next fix to try. Used by
 // `noware-cli bare-metal` and the GUI Bare Metal Boot button/toast.
 std::string BareMetalVerdictText(const LiveTestReport& r);
+
+// ------------------------------------------- Secure Boot gate (v2.6.0)
+// Scan the target ESP (FAT) for boot images (EFI/Boot/boot*.efi,
+// EFI/Microsoft/Boot/bootmgfw.efi, shim/grub/systemd-boot style paths,
+// then any *.efi under EFI/). Read-only on `dev` (base+overlay view).
+struct EspBootImage {
+    std::string path; // "EFI/Boot/bootx64.efi"
+    std::vector<uint8_t> bytes;
+    bool primary = false; // fallback/Microsoft/shim entry firmware tries first
+};
+std::vector<EspBootImage> ScanEspBootImages(blk::IBlockDevice& dev);
+
+struct SecureBootGateResult {
+    bool evaluated = false;   // ESP found + at least one boot image
+    bool refused = false;     // primary image refused in Enforce mode
+    std::vector<fwboot::SbDecision> decisions;
+    std::string detail;
+};
+// Evaluate every ESP boot image; refused=true when a primary image is
+// refused. host_trust(name,bytes) may verify Authenticode on Windows.
+SecureBootGateResult EvaluateEspSecureBoot(
+    blk::IBlockDevice& dev, const fwboot::SecureBootStore& store,
+    const std::function<bool(const std::string&, const std::vector<uint8_t>&)>& host_trust);
+
+// ------------------------------------------- legacy BIOS boot (v2.6.0)
+struct BiosBootResult {
+    bool started = false;     // boot sector/image loaded + executed
+    bool halted = false;
+    bool reboot_loop = false; // INT 19h more than the bounded retries
+    uint8_t unsupported_opcode = 0;
+    uint64_t instructions = 0;
+    uint64_t disk_reads = 0, disk_writes = 0;
+    std::string detail;       // capability/outcome, honest limits
+    std::string vga_text;     // captured 80x25 text
+    std::string serial;       // COM1 output
+};
+// Boot `dev` (base+overlay view; INT 13h writes go to the overlay via
+// dev.Write) as legacy BIOS: MBR boot sector, or El Torito image when
+// is_iso. Bounded by max_instructions and INT 19h retries.
+BiosBootResult RunLegacyBiosBoot(blk::IBlockDevice& dev, bool is_iso,
+                                 uint64_t max_instructions = 20000000);
 
 // ---------------------------------------------------------- headless CI
 // JUnit XML: one testcase per report; failure when ShouldFail(verdict) or
