@@ -185,7 +185,8 @@ bool InterruptController::PopPendingVector(uint32_t& out_vector, uint32_t min_pr
     return got;
 }
 
-PitCmosPs2::PitCmosPs2(IIrqSink* irq, uint64_t ram_bytes) : irq_(irq), ram_bytes_(ram_bytes) {}
+PitCmosPs2::PitCmosPs2(IIrqSink* irq, uint64_t ram_bytes, int rtc_offset_years)
+    : irq_(irq), ram_bytes_(ram_bytes), rtc_offset_years_(rtc_offset_years) {}
 
 void PitCmosPs2::PushScancode(uint8_t sc) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -252,7 +253,8 @@ uint64_t PitCmosPs2::Read(uint64_t offset, uint32_t) {
         uint64_t low_above_16m = (ram_bytes_ > 16ULL * 1024 * 1024)
                                ? ((std::min<uint64_t>(ram_bytes_, 0xC0000000ULL) - 16ULL * 1024 * 1024) / 65536ULL)
                                : 0;
-        std::time_t now = std::time(nullptr);
+        std::time_t now = std::time(nullptr) +
+            (std::time_t)rtc_offset_years_ * 365LL * 24 * 3600; // rtc-skew fault
         std::tm tm{};
         localtime_s(&tm, &now);
         switch (cmos_index_ & 0x7F) {
