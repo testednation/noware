@@ -24,7 +24,7 @@ public:
     void LoadBuiltInDemoBootSector();
     void PushKey(uint8_t ascii, uint8_t scancode = 0);
 
-    // ---- Legacy BIOS boot path (v2.6.0) ----
+    // ---- Legacy BIOS boot path (v2.6.1) ----
     // Disk backend for INT 13h: 512-byte sectors by LBA. Reads come from
     // the live-test base+CoW overlay view; writes (AH=03h/43h) go ONLY
     // through the write callback (the overlay) — never the real disk.

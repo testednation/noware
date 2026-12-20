@@ -1,5 +1,5 @@
 #pragma once
-// NoWare firmware boot policy (v2.6.0): Secure Boot enforcement gate +
+// NoWare firmware boot policy (v2.6.1): Secure Boot enforcement gate +
 // legacy-BIOS / El Torito boot-image parsing.
 //
 // Secure Boot honesty contract:

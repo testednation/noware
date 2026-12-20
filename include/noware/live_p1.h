@@ -53,7 +53,7 @@ enum class FaultScenario {
     // Unsupported on purpose (reported, never faked).
     StorageDriverRemoval, // needs NTFS registry-hive edit
     BitLockerPcr,         // needs TPM-sealed PCR state
-    SecureBootRevokedShim,// boot image hash added to dbx at the SB gate (v2.6.0)
+    SecureBootRevokedShim,// boot image hash added to dbx at the SB gate (v2.6.1)
     CiPolicyActive,       // CiPolicies\Active lives on NTFS Windows volume
 };
 
@@ -164,7 +164,7 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
 // `noware-cli bare-metal` and the GUI Bare Metal Boot button/toast.
 std::string BareMetalVerdictText(const LiveTestReport& r);
 
-// ------------------------------------------- Secure Boot gate (v2.6.0)
+// ------------------------------------------- Secure Boot gate (v2.6.1)
 // Scan the target ESP (FAT) for boot images (EFI/Boot/boot*.efi,
 // EFI/Microsoft/Boot/bootmgfw.efi, shim/grub/systemd-boot style paths,
 // then any *.efi under EFI/). Read-only on `dev` (base+overlay view).
@@ -187,7 +187,7 @@ SecureBootGateResult EvaluateEspSecureBoot(
     blk::IBlockDevice& dev, const fwboot::SecureBootStore& store,
     const std::function<bool(const std::string&, const std::vector<uint8_t>&)>& host_trust);
 
-// ------------------------------------------- legacy BIOS boot (v2.6.0)
+// ------------------------------------------- legacy BIOS boot (v2.6.1)
 struct BiosBootResult {
     bool started = false;     // boot sector/image loaded + executed
     bool halted = false;

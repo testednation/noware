@@ -23,7 +23,7 @@ enum class FirmwareMode {
     Uefi,           // Full EDK2 OVMF x64 UEFI firmware (OVMF_CODE.fd + OVMF_VARS.fd)
     DirectLinux,    // Fast direct Linux bzImage + initramfs boot
     BuiltInMonitor, // Lightweight built-in VT-x boot monitor + SVGA3D test scene
-    LegacyBios,     // CSM-style real-mode BIOS boot (v2.6.0, soft-x86 engine)
+    LegacyBios,     // CSM-style real-mode BIOS boot (v2.6.1, soft-x86 engine)
 };
 
 struct VmConfig {
@@ -46,7 +46,7 @@ struct VmConfig {
     // Live Hardware Boot Test device toggles (v2.4.0). Defaults preserve the
     // pre-2.4.0 always-on behaviour; strict bare-metal profiles turn the
     // hypervisor-only devices off so missing inbox drivers surface.
-    bool enable_secure_boot = false;   // profile asks for Secure Boot (v2.6.0 gate enforces)
+    bool enable_secure_boot = false;   // profile asks for Secure Boot (v2.6.1 gate enforces)
     std::string secure_boot_mode;      // ""=profile default | "enforce" | "off" | "setup"
     std::wstring secure_boot_store_path; // hash db/dbx store file (empty = empty store)
     uint8_t bios_boot_drive = 0x80;    // DL at BIOS boot-sector entry
