@@ -1,5 +1,9 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 #include "noware/bus.h"
 #include <algorithm>
 #include <cstring>
@@ -47,9 +51,13 @@ GuestMemory::~GuestMemory() { Free(); }
 bool GuestMemory::Allocate(uint64_t size_bytes, std::string* err) {
     Free();
     size_bytes = (size_bytes + 0xFFFULL) & ~0xFFFULL;
+#ifdef _WIN32
     void* p = VirtualAlloc(nullptr, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void* p = std::calloc(1, (size_t)size_bytes); // portable tests (Linux/macOS)
+#endif
     if (!p) {
-        if (err) *err = "VirtualAlloc(" + std::to_string(size_bytes) + ") failed";
+        if (err) *err = "GuestMemory allocate(" + std::to_string(size_bytes) + ") failed";
         return false;
     }
     base_ = static_cast<uint8_t*>(p);
@@ -59,7 +67,11 @@ bool GuestMemory::Allocate(uint64_t size_bytes, std::string* err) {
 
 void GuestMemory::Free() {
     if (base_) {
+#ifdef _WIN32
         VirtualFree(base_, 0, MEM_RELEASE);
+#else
+        std::free(base_);
+#endif
         base_ = nullptr;
         size_ = 0;
     }
