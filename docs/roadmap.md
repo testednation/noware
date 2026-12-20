@@ -1,4 +1,4 @@
-# NoWare Roadmap — brainstormed features & fixes (updated for v2.6.0)
+# NoWare Roadmap — brainstormed features & fixes (updated for v2.6.1)
 
 Status key: items marked **Done** shipped in the named release; everything
 else is not implemented yet. Effort/impact are honest rough guesses (S/M/L), meant
@@ -56,3 +56,13 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
 - Faking device models in reports: profile gaps and remaining limits
   (INTx-only devices, hash-only Secure Boot core, BIOS ISA limits) are
   reported, not hidden.
+
+## v2.6.1 — driver compiled + 32-bit/XP shipped
+
+Ring-0 `noware_hv.sys` cross-compiled x64 (Win7+, VT-x/EPT) and x86
+(XP SP3+ imports, runtime-gated unsupported) via
+`driver/build_driver_mingw.sh`, shipped unsigned in both portable ZIPs
+and installers (unchecked task). XP SP3 portable edition ships
+(subsystem 5.01, zero Vista+ imports, portable-only). Remaining driver
+work: real-Windows load test, attestation signing, x86 VM-entry or
+explicit removal, WHPX in cross-build.
