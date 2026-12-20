@@ -215,7 +215,7 @@ bool VmMachine::Start(std::string* err) {
         next_pci_dev++;
     };
 
-    // Attach disks: AHCI/NVMe buses go to the real controllers (v2.6.0);
+    // Attach disks: AHCI/NVMe buses go to the real controllers (v2.6.1);
     // IDE slots [0..3] keep OVMF booting images/ISO and carry live-test
     // multi-disk (disk1/disk2) when bus=ide — never a virtio fallback in a
     // bare-metal profile.
