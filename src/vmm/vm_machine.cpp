@@ -4,6 +4,7 @@
 #include "noware/vmm.h"
 #include "noware/ipc.h"
 #include "noware/virtualbox_parity.h"
+#include "noware/live_p1.h"
 #include <chrono>
 #include <cstring>
 
@@ -89,7 +90,7 @@ bool VmMachine::Start(std::string* err) {
     pci_ = std::make_unique<PciBus>(pio_, mmio_);
     uart_ = std::make_unique<Uart16550>(irq_.get(), 4);
     if (serial_cb_) uart_->SetTxCallback(serial_cb_);
-    legacy_ = std::make_unique<PitCmosPs2>(irq_.get(), ram_bytes);
+    legacy_ = std::make_unique<PitCmosPs2>(irq_.get(), ram_bytes, cfg_.rtc_offset_years);
     dbgcon_ = CreateQemuDebugConsole([this](char c) {
         if (serial_cb_) serial_cb_(c);
     });
@@ -177,15 +178,18 @@ bool VmMachine::Start(std::string* err) {
     mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, scsi_.get());
     next_pci_dev++;
 
-    // Attach disks to IDE (so OVMF UEFI boots VHD/VHDX/VMDK/QCOW2 & ISO immediately!) + VirtIO-BLK/SCSI
-    std::unique_ptr<blk::IBlockDevice> ide_primary_master;
-    std::unique_ptr<blk::IBlockDevice> ide_secondary_master;
+    // Attach disks to IDE (so OVMF UEFI boots VHD/VHDX/VMDK/QCOW2 & ISO immediately!) + VirtIO-BLK/SCSI.
+    // IDE slots: [0]=primary master [1]=primary slave [2]=secondary master
+    // [3]=secondary slave. Live-test multi-disk (v2.5.0) puts disk1/disk2 on
+    // IDE slots — never a virtio fallback in a bare-metal profile.
+    std::unique_ptr<blk::IBlockDevice> ide_slots[4];
 
     if (!cfg_.iso_path.empty()) {
-        ide_secondary_master = blk::OpenDisk(cfg_.iso_path, true, blk::DiskFormat::Iso, err);
-        if (!ide_secondary_master) return false;
+        ide_slots[2] = blk::OpenDisk(cfg_.iso_path, true, blk::DiskFormat::Iso, err);
+        if (!ide_slots[2]) return false;
     }
 
+    bool live_fault_applied = false;
     for (const auto& da : cfg_.disks) {
         auto disk = blk::OpenDisk(da.path, da.read_only || da.use_cow_overlay, da.format, err);
         if (!disk) return false;
@@ -193,14 +197,40 @@ bool VmMachine::Start(std::string* err) {
             disk = blk::OpenCowOverlay(std::move(disk), da.cow_path, 65536, err);
             if (!disk) return false;
         }
-        if (da.bus == "ide" || (!ide_primary_master && cfg_.firmware == FirmwareMode::Uefi && da.bus != "virtio-scsi")) {
-            if (!ide_primary_master && disk->Info().format != blk::DiskFormat::Iso) {
-                ide_primary_master = std::move(disk);
-                continue;
-            } else if (!ide_secondary_master && disk->Info().format == blk::DiskFormat::Iso) {
-                ide_secondary_master = std::move(disk);
-                continue;
+        // Overlay-only fault injection (v2.5.0): applied to the first disk's
+        // CoW overlay device only. The base was opened read-only above and
+        // is never written. Unsupported/unappliable faults fail the start
+        // honestly instead of booting unfaulted and faking the scenario.
+        if (!cfg_.live_fault.empty() && !live_fault_applied) {
+            if (!da.use_cow_overlay) {
+                if (err) *err = "live-test fault requires a CoW overlay; "
+                                "refusing to write the base disk";
+                return false;
             }
+            livehw::FaultScenario fault;
+            if (!livehw::ParseFault(cfg_.live_fault, &fault)) {
+                if (err) *err = "unknown live-test fault scenario: " + cfg_.live_fault;
+                return false;
+            }
+            auto fr = livehw::ApplyFaultToOverlay(*disk, fault);
+            if (fr.unsupported || (!fr.applied && !fr.detail.empty())) {
+                if (err) *err = "live-test fault '" + cfg_.live_fault +
+                                "' could not be applied: " + fr.detail;
+                return false;
+            }
+            live_fault_applied = true;
+        }
+        bool want_ide = da.bus == "ide" ||
+            (!ide_slots[0] && cfg_.firmware == FirmwareMode::Uefi &&
+             da.bus != "virtio-scsi");
+        if (want_ide) {
+            bool placed = false;
+            for (auto& slot : ide_slots) {
+                if (!slot) { slot = std::move(disk); placed = true; break; }
+            }
+            if (placed) continue;
+            if (err) *err = "more than 4 IDE disks (live-test supports disk + disk2)";
+            return false;
         }
         if (da.bus == "virtio-scsi") {
             scsi_->HotAttachLun(da.lun, std::move(disk));
@@ -213,8 +243,8 @@ bool VmMachine::Start(std::string* err) {
         }
     }
 
-    ide0_ = CreateIdeChannel(*irq_, 14, std::move(ide_primary_master), nullptr);
-    ide1_ = CreateIdeChannel(*irq_, 15, std::move(ide_secondary_master), nullptr);
+    ide0_ = CreateIdeChannel(*irq_, 14, std::move(ide_slots[0]), std::move(ide_slots[1]));
+    ide1_ = CreateIdeChannel(*irq_, 15, std::move(ide_slots[2]), std::move(ide_slots[3]));
     pio_.Register(0x01F0, 0x08, ide0_.get());
     pio_.Register(0x0170, 0x08, ide1_.get());
     // IDE Alternate Status / Device Control ports (0x3F6 primary, 0x376 secondary) map to offset 7 (status)
