@@ -2,6 +2,7 @@
 // Portable: operates on blk::IBlockDevice (the CoW overlay for faults, the
 // base+overlay view for extraction) and plain files for BMP/JSON/JUnit.
 #include "noware/live_p1.h"
+#include "noware/soft_x86.h"
 #include "noware/version.h"
 
 #include <algorithm>
@@ -606,10 +607,10 @@ const std::vector<FaultInfo>& AllFaultScenarios() {
          "produces the recovery prompt on sealed volumes without any fault",
          {Verdict::BitLockerRecovery}, "bitlocker-recovery — NOT a fault, see reason"},
         {FaultScenario::SecureBootRevokedShim, "secure-boot-revoked-shim",
-         "revoked shim / Secure Boot cert rotation", false,
-         "Secure Boot is requested-not-enforced until P2 device-model work; "
-         "unsigned/revoked bootloaders are not rejected yet",
-         {Verdict::NoBootableDevice}, "no-bootable-device — NOT implemented, see reason"},
+         "primary ESP boot image hash added to dbx at the Secure Boot gate "
+         "(revoked shim simulation; overlay/base untouched)", true, "",
+         {Verdict::SecureBootViolation},
+         "secure-boot-violation (exit 20): gate refuses the revoked boot image"},
         {FaultScenario::CiPolicyActive, "cipolicy-active",
          "delete/corrupt a CiPolicies\\Active policy", false,
          "CiPolicies\\Active lives on the NTFS Windows volume; no NTFS write "
@@ -685,6 +686,14 @@ FaultResult ApplyFaultToOverlay(blk::IBlockDevice& dev, FaultScenario s) {
             return DeleteEspFile(dev, "EFI/Microsoft/Boot/BCD", "BCD");
         case FaultScenario::CorruptBcd:
             return CorruptEspFile(dev, "EFI/Microsoft/Boot/BCD", "BCD");
+        case FaultScenario::SecureBootRevokedShim:
+            // No overlay write: the CLI/GUI gate adds the primary boot
+            // image's hash to dbx in memory and must refuse it. Returning
+            // applied here only satisfies the pre-check; enforcement is
+            // the gate's, and the report says so.
+            return {true, false,
+                    "secure-boot-revoked-shim: primary boot image hash will be "
+                    "added to dbx at the Secure Boot gate (no overlay/base write)"};
         case FaultScenario::MissingBootx64:
             return DeleteEspFile(dev, "EFI/Boot/bootx64.efi", "bootx64.efi");
         case FaultScenario::CorruptBootx64:
@@ -1111,6 +1120,198 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
     return res;
 }
 
+
+// ------------------------------------------- Secure Boot gate (v2.6.0)
+std::vector<EspBootImage> ScanEspBootImages(blk::IBlockDevice& dev) {
+    std::vector<EspBootImage> out;
+    FatVol v; std::vector<FatFile> files;
+    if (!FindEspVolume(dev, &v, &files)) return out;
+    static const char* kPrimary[] = {
+        "efi/boot/bootx64.efi", "efi/boot/bootia32.efi", "efi/boot/bootaa64.efi",
+        "efi/microsoft/boot/bootmgfw.efi", "efi/boot/shimx64.efi",
+        "efi/boot/grubx64.efi", "efi/systemd/systemd-bootx64.efi",
+        "efi/boot/boot.efi",
+    };
+    for (auto& f : files) {
+        if (f.is_dir) continue;
+        std::string lp = Lower(f.path);
+        if (lp.rfind("efi/", 0) != 0) continue;
+        if (lp.size() < 4 || lp.substr(lp.size() - 4) != ".efi") continue;
+        EspBootImage img;
+        img.path = f.path;
+        for (const char* prim : kPrimary)
+            if (lp == prim) img.primary = true;
+        if (!ReadFatFile(dev, v, f, &img.bytes)) continue;
+        out.push_back(std::move(img));
+        if (out.size() >= 64) break;
+    }
+    // If no known primary path exists, the first .efi is what firmware
+    // would try via fallback/boot entries — treat it as primary.
+    bool any_primary = false;
+    for (auto& i : out) any_primary |= i.primary;
+    if (!any_primary && !out.empty()) out[0].primary = true;
+    return out;
+}
+
+SecureBootGateResult EvaluateEspSecureBoot(
+    blk::IBlockDevice& dev, const fwboot::SecureBootStore& store,
+    const std::function<bool(const std::string&, const std::vector<uint8_t>&)>& host_trust) {
+    SecureBootGateResult r;
+    auto images = ScanEspBootImages(dev);
+    if (images.empty()) {
+        r.detail = "no ESP boot images (*.efi under EFI/) found to evaluate; "
+                   "Secure Boot gate had nothing to refuse (boot will fail "
+                   "later as no-bootable-device if the ESP is really empty)";
+        return r;
+    }
+    r.evaluated = true;
+    for (auto& img : images) {
+        bool trusted = host_trust && host_trust(img.path, img.bytes);
+        auto d = fwboot::EvaluateSecureBoot(store, img.path, img.bytes, trusted);
+        if (img.primary && !d.allowed) r.refused = true;
+        r.decisions.push_back(d);
+    }
+    r.detail = r.refused
+        ? "Secure Boot gate REFUSED the primary boot image; VM not started"
+        : "Secure Boot gate allowed the primary boot image";
+    return r;
+}
+
+// ------------------------------------------- legacy BIOS boot (v2.6.0)
+BiosBootResult RunLegacyBiosBoot(blk::IBlockDevice& dev, bool is_iso,
+                                 uint64_t max_instructions) {
+    BiosBootResult r;
+    softx86::SoftX86Machine machine;
+    std::string serial;
+    machine.SetSerialCallback([&](char c) { serial.push_back(c); });
+
+    auto attach = [&](uint8_t drive) {
+        machine.AttachDisk(
+            [&dev](uint64_t lba, uint32_t count, uint8_t* dst) {
+                return dev.Read(lba * 512ULL, dst, (size_t)count * 512, nullptr);
+            },
+            [&dev](uint64_t lba, uint32_t count, const uint8_t* src) {
+                // dev is the base+CoW overlay view in live-test: writes
+                // land in the overlay only, never the real disk.
+                return dev.Write(lba * 512ULL, src, (size_t)count * 512, nullptr);
+            },
+            dev.SizeBytes(), drive);
+    };
+
+    std::vector<uint8_t> boot_image; // El Torito payload, if any
+    uint16_t load_segment = 0x07C0;
+    uint8_t boot_drive = 0x80;
+    std::string how;
+
+    if (is_iso) {
+        auto read_cd = [&dev](uint64_t lba2048, uint8_t* out2048) {
+            return dev.Read(lba2048 * 2048ULL, out2048, 2048, nullptr);
+        };
+        auto et = fwboot::ParseElTorito(read_cd);
+        if (!et.found) {
+            r.detail = "legacy BIOS ISO boot: " + et.detail +
+                       " (no El Torito boot image; UEFI ISO needs a UEFI profile)";
+            return r;
+        }
+        if (!et.initial.bootable) {
+            r.detail = "legacy BIOS ISO boot: " + et.detail;
+            return r;
+        }
+        if (et.initial.media_type == 4) {
+            r.detail = "legacy BIOS ISO boot: El Torito hard-disk emulation "
+                       "is reported, not booted in this build (" + et.detail + ")";
+            return r;
+        }
+        uint32_t sectors = et.initial.sector_count ? et.initial.sector_count : 1;
+        boot_image.assign((size_t)sectors * 512, 0);
+        if (!dev.Read((uint64_t)et.initial.load_lba * 2048ULL,
+                      boot_image.data(), boot_image.size(), nullptr)) {
+            r.detail = "legacy BIOS ISO boot: cannot read El Torito boot image";
+            return r;
+        }
+        load_segment = et.initial.load_segment ? et.initial.load_segment : 0x07C0;
+        boot_drive = et.initial.media_type == 0 ? 0xE0 : 0x00;
+        how = et.detail + "; loaded at segment " +
+              std::to_string(load_segment) + ", DL=" +
+              std::to_string(boot_drive);
+        attach(boot_drive);
+    } else {
+        uint8_t sector[512]{};
+        if (!dev.Read(0, sector, 512, nullptr)) {
+            r.detail = "legacy BIOS boot: cannot read MBR/boot sector (LBA 0)";
+            return r;
+        }
+        if (sector[510] != 0x55 || sector[511] != 0xAA) {
+            r.detail = "legacy BIOS boot: no 55 AA boot signature at LBA 0 — "
+                       "not an MBR/BIOS-bootable disk (GPT/UEFI disks need a "
+                       "UEFI profile; this is the honest BIOS verdict)";
+            return r;
+        }
+        // Active partition note (MBR): firmware chainloads the MBR code,
+        // which normally loads the active partition's boot sector via
+        // INT 13h — our disk backend serves those reads from the overlay.
+        int active = -1;
+        for (int i = 0; i < 4; ++i)
+            if (sector[446 + i * 16] == 0x80) active = i;
+        boot_image.assign(sector, sector + 512);
+        load_segment = 0x07C0;
+        boot_drive = 0x80;
+        how = "MBR boot sector at 0000:7C00, DL=0x80" +
+              std::string(active >= 0
+                  ? ", active partition " + std::to_string(active + 1)
+                  : ", no active partition flagged");
+        attach(boot_drive);
+    }
+
+    const int kMaxReboots = 3;
+    uint64_t budget = max_instructions;
+    for (int attempt = 0; attempt <= kMaxReboots; ++attempt) {
+        bool loaded = is_iso
+            ? machine.LoadBootImageAt(boot_image.data(), boot_image.size(),
+                                      load_segment, boot_drive)
+            : machine.LoadBootSector(boot_image.data(), boot_drive);
+        if (!loaded) {
+            r.detail = "legacy BIOS boot: boot image load refused";
+            return r;
+        }
+        r.started = true;
+        while (budget > 0 && !machine.IsHalted()) {
+            uint32_t chunk = (uint32_t)std::min<uint64_t>(budget, 1000000);
+            uint64_t before = machine.InstructionsExecuted();
+            machine.Step(chunk);
+            uint64_t ran = machine.InstructionsExecuted() - before;
+            budget -= std::min(budget, ran ? ran : chunk);
+            if (ran == 0) break;
+        }
+        r.instructions += machine.InstructionsExecuted();
+        r.disk_reads += machine.DiskReads();
+        r.disk_writes += machine.DiskWrites();
+        r.vga_text = machine.GetVgaText();
+        r.unsupported_opcode = machine.UnsupportedOpcode();
+        if (!machine.RebootRequested()) break;
+        if (attempt == kMaxReboots) {
+            r.reboot_loop = true;
+            break;
+        }
+        // INT 19h: reload the same boot image (bounded).
+    }
+    r.halted = machine.IsHalted();
+    r.serial = serial;
+    r.detail = "legacy BIOS boot: " + how + "; executed " +
+               std::to_string(r.instructions) + " instruction(s), INT 13h " +
+               std::to_string(r.disk_reads) + " sector read(s) / " +
+               std::to_string(r.disk_writes) + " overlay write(s)" +
+               (r.reboot_loop ? "; INT 19h reboot loop (bounded at 3)" : "") +
+               (r.unsupported_opcode
+                    ? "; halted on unsupported opcode 0x" +
+                      std::to_string(r.unsupported_opcode) +
+                      " (protected-mode/32-bit boot code is beyond this "
+                      "real-mode engine — stated, not faked)"
+                    : r.halted ? "; guest halted (HLT)"
+                               : "; instruction budget exhausted");
+    return r;
+}
+
 // ------------------------------------------------- Bare Metal Boot verdict
 std::string BareMetalVerdictText(const LiveTestReport& r) {
     std::string stage = StageName(r.furthest_stage);
@@ -1151,6 +1352,11 @@ std::string BareMetalVerdictText(const LiveTestReport& r) {
     case Verdict::TimeoutStillLoading:
         return "Inconclusive: still booting when the time limit ran out (stage " + stage +
                "). Next fix: retest with a longer --seconds.";
+    case Verdict::SecureBootViolation:
+        return "Would fail on bare metal with Secure Boot on: firmware refused the boot image "
+               "(unsigned, unenrolled or revoked). Next fix: enroll its hash with "
+               "noware-cli secure-boot enroll, use a signed bootloader/shim, or test with "
+               "--secure-boot setup to observe without enforcing.";
     case Verdict::StartFailed:
     default:
         return "Inconclusive: NoWare could not tell whether this would boot on bare metal (stage " +

@@ -2,11 +2,18 @@
 #define NOMINMAX
 #include <windows.h>
 #include "noware/vmm.h"
+#include "noware/devices.h"
 #include "noware/ipc.h"
 #include "noware/virtualbox_parity.h"
 #include "noware/live_p1.h"
+#include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+
+namespace noware::net {
+bool ProcessGuestEthernetFrame(const uint8_t* frame, size_t len, std::vector<uint8_t>& reply);
+}
 
 namespace noware::vmm {
 
@@ -172,21 +179,58 @@ bool VmMachine::Start(std::string* err) {
         }
     }
 
-    // Attach VirtIO-SCSI controller (live hotplug for WSLReloaded/Docker!)
-    scsi_ = std::make_shared<VirtioScsiDevice>(mem_, *irq_, 11);
-    pci_->AttachDevice(next_pci_dev, scsi_);
-    mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, scsi_.get());
-    next_pci_dev++;
+    // Attach VirtIO-SCSI controller (live hotplug for WSLReloaded/Docker!).
+    // Strict bare-metal profiles disable it; an explicit virtio-scsi disk
+    // still gets its controller.
+    bool need_scsi = cfg_.enable_virtio_scsi;
+    for (const auto& da : cfg_.disks) if (da.bus == "virtio-scsi") need_scsi = true;
+    if (need_scsi) {
+        scsi_ = std::make_shared<VirtioScsiDevice>(mem_, *irq_, 11);
+        pci_->AttachDevice(next_pci_dev, scsi_);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, scsi_.get());
+        next_pci_dev++;
+    }
 
-    // Attach disks to IDE (so OVMF UEFI boots VHD/VHDX/VMDK/QCOW2 & ISO immediately!) + VirtIO-BLK/SCSI.
-    // IDE slots: [0]=primary master [1]=primary slave [2]=secondary master
-    // [3]=secondary slave. Live-test multi-disk (v2.5.0) puts disk1/disk2 on
-    // IDE slots — never a virtio fallback in a bare-metal profile.
+    // Real PC-class controllers (AHCI/NVMe/e1000): BAR relocation by
+    // firmware/OS re-registers the MMIO window via the bar callback.
+    auto attach_mmio_pci = [&](std::shared_ptr<IPciDevice> dev, IIoDevice* io,
+                               int bar_index, uint64_t bar_size) {
+        auto last = std::make_shared<uint64_t>(0);
+        auto set_cb = [&](auto* concrete) {
+            concrete->SetBarMapCallback([this, io, last](int, uint64_t addr, uint64_t size, bool is_io) {
+                if (is_io || addr == 0) return;
+                if (*last && *last != addr) mmio_.Unregister(*last);
+                mmio_.Register(addr, size, io);
+                *last = addr;
+            });
+        };
+        if (auto* p = dynamic_cast<AhciController*>(dev.get())) set_cb(p);
+        else if (auto* p = dynamic_cast<NvmeController*>(dev.get())) set_cb(p);
+        else if (auto* p = dynamic_cast<E1000Nic*>(dev.get())) set_cb(p);
+        uint32_t preset = 0xC0000000u + (uint32_t)next_pci_dev * 0x100000u;
+        pci_->AttachDevice(next_pci_dev, dev); // presets BAR0 to `preset`
+        if (bar_index != 0) dev->ConfigWrite((uint16_t)(0x10 + bar_index * 4), 4, preset);
+        (void)bar_size;
+        extra_pci_devs_.push_back(dev);
+        next_pci_dev++;
+    };
+
+    // Attach disks: AHCI/NVMe buses go to the real controllers (v2.6.0);
+    // IDE slots [0..3] keep OVMF booting images/ISO and carry live-test
+    // multi-disk (disk1/disk2) when bus=ide — never a virtio fallback in a
+    // bare-metal profile.
     std::unique_ptr<blk::IBlockDevice> ide_slots[4];
+    std::vector<std::unique_ptr<blk::IBlockDevice>> ahci_disks;
+    std::vector<std::unique_ptr<blk::IBlockDevice>> nvme_disks;
+    bool want_ahci = false;
+    for (const auto& da : cfg_.disks)
+        if (da.bus == "ahci" || da.bus == "sata") want_ahci = true;
 
     if (!cfg_.iso_path.empty()) {
-        ide_slots[2] = blk::OpenDisk(cfg_.iso_path, true, blk::DiskFormat::Iso, err);
-        if (!ide_slots[2]) return false;
+        auto iso = blk::OpenDisk(cfg_.iso_path, true, blk::DiskFormat::Iso, err);
+        if (!iso) return false;
+        if (want_ahci) ahci_disks.push_back(std::move(iso)); // ATAPI on AHCI
+        else ide_slots[2] = std::move(iso);
     }
 
     bool live_fault_applied = false;
@@ -220,6 +264,18 @@ bool VmMachine::Start(std::string* err) {
             }
             live_fault_applied = true;
         }
+        if (da.bus == "ahci" || da.bus == "sata") {
+            if (ahci_disks.size() >= (size_t)AhciController::kPorts) {
+                if (err) *err = "more AHCI disks than controller ports (6)";
+                return false;
+            }
+            ahci_disks.push_back(std::move(disk));
+            continue;
+        }
+        if (da.bus == "nvme") {
+            nvme_disks.push_back(std::move(disk));
+            continue;
+        }
         bool want_ide = da.bus == "ide" ||
             (!ide_slots[0] && cfg_.firmware == FirmwareMode::Uefi &&
              da.bus != "virtio-scsi");
@@ -232,7 +288,7 @@ bool VmMachine::Start(std::string* err) {
             if (err) *err = "more than 4 IDE disks (live-test supports disk + disk2)";
             return false;
         }
-        if (da.bus == "virtio-scsi") {
+        if (da.bus == "virtio-scsi" && scsi_) {
             scsi_->HotAttachLun(da.lun, std::move(disk));
         } else {
             auto blk_dev = std::make_shared<VirtioBlkDevice>(mem_, *irq_, 11, std::move(disk));
@@ -241,6 +297,17 @@ bool VmMachine::Start(std::string* err) {
             blk_devs_.push_back(blk_dev);
             next_pci_dev++;
         }
+    }
+
+    if (!ahci_disks.empty()) {
+        auto ahci = std::make_shared<AhciController>(mem_, *irq_, 11);
+        for (size_t i = 0; i < ahci_disks.size() && i < (size_t)AhciController::kPorts; ++i)
+            ahci->AttachDisk((int)i, std::move(ahci_disks[i]));
+        attach_mmio_pci(ahci, ahci.get(), 5, 0x1000);
+    }
+    for (auto& d : nvme_disks) {
+        auto nvme = std::make_shared<NvmeController>(mem_, *irq_, 11, std::move(d));
+        attach_mmio_pci(nvme, nvme.get(), 0, 0x4000);
     }
 
     ide0_ = CreateIdeChannel(*irq_, 14, std::move(ide_slots[0]), std::move(ide_slots[1]));
@@ -260,12 +327,27 @@ bool VmMachine::Start(std::string* err) {
         next_pci_dev++;
     }
 
-    // Attach VirtIO-Net (backed by Zero-Config User-Mode SLIRP NAT/DHCP/ARP/ICMP!)
-    if (cfg_.enable_net) {
-        auto net = std::make_shared<VirtioNetDevice>(mem_, *irq_, 13);
-        pci_->AttachDevice(next_pci_dev, net);
-        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, net.get());
-        extra_pci_devs_.push_back(net);
+    // Attach NIC: e1000 (82540EM, inbox-driver class) or VirtIO-Net,
+    // both backed by Zero-Config User-Mode SLIRP NAT/DHCP/ARP/ICMP!
+    if (cfg_.enable_net && cfg_.net_device == "e1000") {
+        std::array<uint8_t, 6> mac = {0x52, 0x54, 0x00, 0x4E, 0x57, 0x02};
+        if (cfg_.mac_address.size() == 17) { // "52:54:00:12:34:56"
+            for (int i = 0; i < 6; ++i) {
+                unsigned v = 0;
+                if (std::sscanf(cfg_.mac_address.c_str() + i * 3, "%2x", &v) == 1)
+                    mac[i] = (uint8_t)v;
+            }
+        }
+        auto nic = std::make_shared<E1000Nic>(mem_, *irq_, 13, mac,
+            [](const uint8_t* frame, size_t len, std::vector<uint8_t>& reply) {
+                return net::ProcessGuestEthernetFrame(frame, len, reply);
+            });
+        attach_mmio_pci(nic, nic.get(), 0, 0x20000);
+    } else if (cfg_.enable_net && cfg_.net_device != "none") {
+        auto net_dev = std::make_shared<VirtioNetDevice>(mem_, *irq_, 13);
+        pci_->AttachDevice(next_pci_dev, net_dev);
+        mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, net_dev.get());
+        extra_pci_devs_.push_back(net_dev);
         next_pci_dev++;
     }
 

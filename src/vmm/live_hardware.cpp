@@ -185,21 +185,26 @@ AppliedProfile ApplyProfile(VmConfig& cfg, HardwareProfile p, bool force_cow) {
     auto& gaps = applied.gaps;
     auto& actual = applied.actual_devices;
 
-    // Firmware. NoWare implements EDK2 OVMF UEFI; there is no SeaBIOS/CSM
-    // machine mode yet (bios_path exists in config but nothing loads it).
+    // Firmware (v2.6.0): OVMF UEFI, or CSM-style legacy BIOS real-mode
+    // boot (soft-x86 engine, INT 10/13/16/1A/19) — the bios profile no
+    // longer silently falls back to UEFI.
     if (spec.legacy_bios) {
-        cfg.firmware = FirmwareMode::Uefi;
-        gaps.push_back("profile wants legacy BIOS/CSM firmware; NoWare has no BIOS machine mode yet, so OVMF UEFI is used (MBR-only disks may report no-bootable-device for this reason alone)");
-        actual.push_back("firmware: OVMF UEFI (legacy BIOS requested, not implemented)");
+        cfg.firmware = FirmwareMode::LegacyBios;
+        actual.push_back("firmware: legacy BIOS/CSM real-mode boot (MBR/boot-sector at 0000:7C00, DL=0x80, INT 10h text, INT 13h CHS+EDD, El Torito ISO)");
+        gaps.push_back("legacy BIOS limits: limited 16-bit instruction set (protected-mode boot code halts with an unsupported-opcode note), VGA text only (no graphics modes), no PnP/ACPI BIOS services, El Torito hard-disk emulation reported not booted");
     } else {
         cfg.firmware = FirmwareMode::Uefi;
         actual.push_back("firmware: OVMF UEFI (EDK2)");
     }
     cfg.enable_secure_boot = spec.secure_boot;
-    if (spec.secure_boot) {
-        gaps.push_back("profile wants Secure Boot enforcement; NoWare records the request but OVMF variable enforcement (db/dbx, shim) is not wired, so unsigned bootloaders are NOT rejected in this test");
-        actual.push_back("secure-boot: requested, not enforced (gap)");
+    if (spec.secure_boot && !spec.legacy_bios) {
+        // Enforced at NoWare's pre-boot gate (hash db/dbx + Windows-host
+        // WinVerifyTrust) before the VM starts; see firmware_boot.h.
+        if (cfg.secure_boot_mode.empty()) cfg.secure_boot_mode = "enforce";
+        actual.push_back("secure-boot: ENFORCED at NoWare pre-boot gate (ESP boot images hashed vs db/dbx; refused image never executes, exit 20)");
+        gaps.push_back("Secure Boot limits: hash-based db/dbx in the portable core (no X.509 chain verification, no bundled Microsoft UEFI CA preset; Windows hosts also allow WinVerifyTrust-trusted signed images); OVMF NVRAM db/dbx not wired, so a passed bootloader chain-loading a second unsigned image is not stopped");
     } else {
+        if (cfg.secure_boot_mode.empty()) cfg.secure_boot_mode = "off";
         actual.push_back("secure-boot: off");
     }
     cfg.enable_tpm2 = spec.tpm2;
@@ -207,23 +212,24 @@ AppliedProfile ApplyProfile(VmConfig& cfg, HardwareProfile p, bool force_cow) {
     if (spec.tpm2)
         gaps.push_back("vTPM 2.0 is a fresh NoWare TPM, not the target PC's TPM: BitLocker volumes sealed to the real TPM will ask for the recovery key (that still proves winload was reached)");
 
-    // Storage: NoWare presents IDE (PIIX) + virtio-blk/scsi. No AHCI/NVMe
-    // controller exists, so strict profiles use IDE — inbox atapi.sys class,
-    // still no virtio — and say so.
-    std::string actual_bus = "ide";
-    if (spec.storage_bus == "ahci" || spec.storage_bus == "nvme") {
-        gaps.push_back("profile wants " + spec.storage_bus +
-                       "-class storage; NoWare has no AHCI/NVMe controller yet, so the disk is presented on IDE (PIIX, inbox-driver class, no virtio). A Windows install that only has an NVMe/AHCI boot driver and no IDE fallback can still fail here differently than on real hardware");
-    }
-    actual.push_back("storage: IDE (PIIX) primary master, read-only base + CoW overlay");
+    // Storage: real AHCI (ICH9, storahci/ahci) and NVMe (stornvme/nvme)
+    // controller models present the disk on the class the profile asks
+    // for — a missing AHCI/NVMe boot driver now fails here exactly as on
+    // bare metal. INTx only (no MSI/MSI-X yet); see docs/devices.md.
+    std::string actual_bus = spec.storage_bus;
+    if (spec.storage_bus == "ahci")
+        actual.push_back("storage: AHCI (ICH9 8086:2922, storahci class) port 0, read-only base + CoW overlay");
+    else if (spec.storage_bus == "nvme")
+        actual.push_back("storage: NVMe (1B36:0010, stornvme class) namespace 1, read-only base + CoW overlay");
+    else
+        actual.push_back("storage: IDE (PIIX) primary master, read-only base + CoW overlay");
 
-    // NIC: only virtio-net exists. Strict profiles therefore run with NO
-    // network rather than a virtio NIC the bare-metal claim forbids.
+    // NIC: e1000 (82540EM) model, inbox e1g60x64/e1000 driver class,
+    // backed by the same SLIRP NAT as virtio-net.
     if (spec.nic == "e1000") {
-        cfg.enable_net = false;
+        cfg.enable_net = true;
         cfg.net_device = "e1000";
-        gaps.push_back("profile wants e1000-class NIC; NoWare has no e1000 device yet, so networking is OFF for this test (never virtio-net in a bare-metal profile). Boot is unaffected; network-driver checks need real hardware for now");
-        actual.push_back("nic: none (e1000 requested, not implemented; virtio-net deliberately withheld)");
+        actual.push_back("nic: e1000 (Intel 82540EM 8086:100E) + SLIRP NAT");
     } else if (spec.nic == "none") {
         cfg.enable_net = false; cfg.net_device = "none";
         actual.push_back("nic: none");
@@ -240,6 +246,7 @@ AppliedProfile ApplyProfile(VmConfig& cfg, HardwareProfile p, bool force_cow) {
     // Hypervisor-only devices: off unless the profile explicitly allows them.
     cfg.enable_balloon = spec.balloon;
     cfg.enable_vsock = spec.vsock;
+    cfg.enable_virtio_scsi = spec.virtio_any;
     cfg.enable_virtio_fs = spec.shared_folders;
     cfg.enable_vbox_guest = spec.vbox_guest;
     cfg.enable_vmware_backdoor = spec.vmware_backdoor;
@@ -290,6 +297,7 @@ const char* VerdictName(Verdict v) {
         case Verdict::TimeoutStillLoading: return "timeout-still-loading";
         case Verdict::BitLockerRecovery: return "bitlocker-recovery";
         case Verdict::StartFailed: return "start-failed";
+        case Verdict::SecureBootViolation: return "secure-boot-violation";
     }
     return "unknown";
 }
@@ -305,6 +313,7 @@ const char* VerdictDisplay(Verdict v) {
         case Verdict::TimeoutStillLoading: return "Timeout (still loading)";
         case Verdict::BitLockerRecovery: return "BitLocker recovery key prompt";
         case Verdict::StartFailed: return "Test could not start";
+        case Verdict::SecureBootViolation: return "Secure Boot violation (boot image refused)";
     }
     return "Unknown";
 }
@@ -320,6 +329,7 @@ int VerdictExitCode(Verdict v) {
         case Verdict::TimeoutStillLoading: return 16;
         case Verdict::BitLockerRecovery: return 17;
         case Verdict::StartFailed: return 18;
+        case Verdict::SecureBootViolation: return 20;
     }
     return 1;
 }
@@ -339,6 +349,8 @@ bool ParseVerdictName(const std::string& name, Verdict* out) {
         {"timeout", Verdict::TimeoutStillLoading}, {"timeout-still-loading", Verdict::TimeoutStillLoading},
         {"bitlocker", Verdict::BitLockerRecovery}, {"bitlocker-recovery", Verdict::BitLockerRecovery},
         {"start-failed", Verdict::StartFailed},
+        {"secure-boot", Verdict::SecureBootViolation},
+        {"secure-boot-violation", Verdict::SecureBootViolation},
     };
     for (const auto& r : rows) if (n == r.key) { if (out) *out = r.v; return true; }
     return false;
@@ -346,7 +358,8 @@ bool ParseVerdictName(const std::string& name, Verdict* out) {
 bool IsDefinitiveError(Verdict v) {
     return v == Verdict::Bsod || v == Verdict::BootloaderMissing ||
            v == Verdict::NoBootableDevice || v == Verdict::KernelPanic ||
-           v == Verdict::BitLockerRecovery;
+           v == Verdict::BitLockerRecovery ||
+           v == Verdict::SecureBootViolation;
 }
 
 namespace {
@@ -399,6 +412,12 @@ const SigRow kSignatures[] = {
      "BitLocker recovery prompt means winload.efi WAS reached and the volume is sealed to a different TPM/PCR state. Enter the 48-digit recovery key to continue the test, or suspend BitLocker on the real PC first. This is not a boot failure."},
     {"enter the recovery key", "BITLOCKER", "BitLocker recovery key prompt", Verdict::BitLockerRecovery,
      "Enter the 48-digit BitLocker recovery key to continue; the boot chain itself works."},
+    {"secure boot violation", "SECURE-BOOT", "Secure Boot violation", Verdict::SecureBootViolation,
+     "Secure Boot refused the boot image: enroll its hash (noware-cli secure-boot enroll) or use a properly signed bootloader; check dbx revocation."},
+    {"invalid signature detected", "SECURE-BOOT", "Invalid signature detected (Secure Boot)", Verdict::SecureBootViolation,
+     "Firmware rejected the boot image signature: enroll the hash or install a signed shim/bootloader."},
+    {"security violation", "SECURE-BOOT", "Security Violation (Secure Boot)", Verdict::SecureBootViolation,
+     "Secure Boot security violation: the boot image is unsigned, unenrolled or revoked (dbx)."},
     {"automatic repair", "WINRE", "Windows Automatic Repair", Verdict::WindowsRecovery,
      "Windows fell into Automatic Repair/WinRE: the boot chain works but Windows failed to start repeatedly. Check SrtTrail.txt in the kept overlay."},
     {"startup repair", "WINRE", "Startup Repair", Verdict::WindowsRecovery,
@@ -612,6 +631,9 @@ std::vector<std::string> RecommendationsFor(Verdict v,
         case Verdict::NoBootableDevice:
             out.push_back("Verify the ESP/boot sector exists and matches the profile firmware (UEFI needs GPT ESP + bootx64.efi/bootmgfw.efi; BIOS needs MBR + active partition).");
             break;
+        case Verdict::SecureBootViolation:
+            out.push_back("Secure Boot refused the boot image before it ran. Enroll its SHA-256 in db (noware-cli secure-boot enroll --store <file> --efi <image>), remove it from dbx if revoked by mistake, use a signed bootloader, or re-run with --secure-boot setup to observe without enforcing.");
+            break;
         case Verdict::StartFailed:
             out.push_back("The test itself could not start (target unreadable, firmware missing, or no accelerator). Fix that first; no boot verdict was reached.");
             break;
@@ -693,6 +715,14 @@ std::string ReportToJson(const LiveTestReport& r) {
     }
     if (!r.extracted_logs.empty())
         o += "  \"extracted_logs\": " + JsonStrArray(r.extracted_logs, "  ") + ",\n";
+    if (!r.secure_boot_mode.empty()) {
+        o += "  \"secure_boot_mode\": \"" + JsonEscape(r.secure_boot_mode) + "\",\n";
+        o += "  \"secure_boot_decisions\": " + JsonStrArray(r.secure_boot_decisions, "  ") + ",\n";
+    }
+    if (!r.bios_detail.empty())
+        o += "  \"bios_detail\": \"" + JsonEscape(r.bios_detail) + "\",\n";
+    if (!r.bios_vga_text.empty())
+        o += "  \"bios_vga_text\": \"" + JsonEscape(r.bios_vga_text) + "\",\n";
     o += "  \"warnings\": " + JsonStrArray(r.warnings, "  ") + ",\n";
     o += "  \"recommendations\": " + JsonStrArray(r.recommendations, "  ") + ",\n";
     o += "  \"serial_tail\": \"" + JsonEscape(r.serial_tail) + "\"\n";
@@ -779,6 +809,16 @@ std::string ReportToText(const LiveTestReport& r) {
         o += "\nExtracted logs:\n";
         for (const auto& l : r.extracted_logs) o += "  - " + l + "\n";
     }
+    if (!r.secure_boot_mode.empty()) {
+        o += "\nSecure Boot (mode: " + r.secure_boot_mode + "):\n";
+        for (const auto& d : r.secure_boot_decisions) o += "  - " + d + "\n";
+        if (r.secure_boot_decisions.empty())
+            o += "  - (no ESP boot images found to evaluate)\n";
+    }
+    if (!r.bios_detail.empty())
+        o += "\nLegacy BIOS: " + r.bios_detail + "\n";
+    if (!r.bios_vga_text.empty())
+        o += "BIOS VGA text:\n" + r.bios_vga_text + "\n";
     if (!r.warnings.empty()) {
         o += "\nWarnings:\n";
         for (const auto& w : r.warnings) o += "  ! " + w + "\n";
