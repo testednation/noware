@@ -133,10 +133,22 @@ static BOOLEAN NwEnableVmxOnCurrentCpu(NW_CPU_STATE* cpu) {
 }
 
 NTSTATUS NwVmxGlobalInit(void) {
+#if defined(__i386__) || defined(_M_IX86)
+    /* 32-bit host: the guest GPR frame and VM-entry path are 64-bit, so
+     * VMXON is never executed here. The driver still loads, creates the
+     * device, and reports capabilities = 0; CREATE_VM is refused with
+     * STATUS_NOT_SUPPORTED. No bugcheck-by-design path. */
+    g_nw.vmx_supported = FALSE;
+    g_nw.capabilities = 0;
+    return STATUS_SUCCESS;
+#else
     int cpuid_info[4] = { 0 };
     __cpuid(cpuid_info, 1);
     if ((cpuid_info[2] & (1 << 5)) == 0) {
-        return STATUS_NOT_SUPPORTED;
+        /* No VT-x: load anyway and report unsupported via caps = 0. */
+        g_nw.vmx_supported = FALSE;
+        g_nw.capabilities = 0;
+        return STATUS_SUCCESS;
     }
 
     ULONG64 vmx_basic = __readmsr(IA32_VMX_BASIC);
@@ -150,25 +162,21 @@ NTSTATUS NwVmxGlobalInit(void) {
     if (proc2_allowed1 & CPU_BASED2_ENABLE_VPID)        g_nw.capabilities |= NW_CAP_VPID;
 
     if ((g_nw.capabilities & NW_CAP_EPT) == 0) {
-        return STATUS_NOT_SUPPORTED;
+        g_nw.vmx_supported = FALSE;
+        g_nw.capabilities = 0;
+        return STATUS_SUCCESS;
     }
 
-    g_nw.cpu_count = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
-    g_nw.cpus = (NW_CPU_STATE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(NW_CPU_STATE) * g_nw.cpu_count, NW_POOL_TAG);
+    g_nw.cpu_count = NwCpuCount();
+    g_nw.cpus = (NW_CPU_STATE*)NwAllocZeroedNonPaged(sizeof(NW_CPU_STATE) * g_nw.cpu_count, NW_POOL_TAG);
     if (!g_nw.cpus) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(g_nw.cpus, sizeof(NW_CPU_STATE) * g_nw.cpu_count);
 
     for (ULONG32 i = 0; i < g_nw.cpu_count; ++i) {
-        PROCESSOR_NUMBER pn;
-        GROUP_AFFINITY aff = { 0 }, prev = { 0 };
-        if (!NT_SUCCESS(KeGetProcessorNumberFromIndex(i, &pn))) continue;
-        aff.Group = pn.Group;
-        aff.Mask = 1ULL << pn.Number;
-        KeSetSystemGroupAffinityThread(&aff, &prev);
-
+        NW_AFF_PREV prev;
+        if (!NwPinToCpu(i, &prev)) continue;
         BOOLEAN ok = NwEnableVmxOnCurrentCpu(&g_nw.cpus[i]);
-
-        KeRevertToUserGroupAffinityThread(&prev);
+        NwUnpinCpu(&prev);
         if (!ok) {
             NwVmxGlobalShutdown();
             return STATUS_HV_OPERATION_FAILED;
@@ -177,21 +185,18 @@ NTSTATUS NwVmxGlobalInit(void) {
 
     g_nw.vmx_supported = TRUE;
     return STATUS_SUCCESS;
+#endif
 }
 
 void NwVmxGlobalShutdown(void) {
     if (!g_nw.cpus) return;
     for (ULONG32 i = 0; i < g_nw.cpu_count; ++i) {
         if (!g_nw.cpus[i].vmx_enabled) continue;
-        PROCESSOR_NUMBER pn;
-        GROUP_AFFINITY aff = { 0 }, prev = { 0 };
-        if (NT_SUCCESS(KeGetProcessorNumberFromIndex(i, &pn))) {
-            aff.Group = pn.Group;
-            aff.Mask = 1ULL << pn.Number;
-            KeSetSystemGroupAffinityThread(&aff, &prev);
+        NW_AFF_PREV prev;
+        if (NwPinToCpu(i, &prev)) {
             __vmx_off();
-            __writecr4(__readcr4() & ~(1ULL << 13));
-            KeRevertToUserGroupAffinityThread(&prev);
+            __writecr4(__readcr4() & ~(ULONG64)(1ULL << 13));
+            NwUnpinCpu(&prev);
         }
         if (g_nw.cpus[i].vmxon_va) {
             MmFreeContiguousMemory(g_nw.cpus[i].vmxon_va);
@@ -216,8 +221,8 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     high.QuadPart = -1LL;
     v->vmcs_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
     v->msr_bitmap_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
-    v->guest_fx_va = ExAllocatePool2(POOL_FLAG_NON_PAGED, 512, NW_POOL_TAG);
-    v->host_fx_va  = ExAllocatePool2(POOL_FLAG_NON_PAGED, 512, NW_POOL_TAG);
+    v->guest_fx_va = NwAllocZeroedNonPaged(512, NW_POOL_TAG);
+    v->host_fx_va  = NwAllocZeroedNonPaged(512, NW_POOL_TAG);
     if (!v->vmcs_va || !v->msr_bitmap_va || !v->guest_fx_va || !v->host_fx_va) {
         if (v->vmcs_va) MmFreeContiguousMemory(v->vmcs_va);
         if (v->msr_bitmap_va) MmFreeContiguousMemory(v->msr_bitmap_va);
@@ -517,12 +522,8 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     ExAcquireFastMutex(&vcpu->lock);
 
     /* Pin thread to current logical CPU and raise to DISPATCH_LEVEL so VMCS is never preempted */
-    PROCESSOR_NUMBER pn;
-    KeGetCurrentProcessorNumberEx(&pn);
-    GROUP_AFFINITY aff = { 0 }, prev = { 0 };
-    aff.Group = pn.Group;
-    aff.Mask = 1ULL << pn.Number;
-    KeSetSystemGroupAffinityThread(&aff, &prev);
+    NW_AFF_PREV prev;
+    NwPinToCpu(NwCurrentCpuIndex(), &prev);
 
     KIRQL old_irql = PASSIVE_LEVEL;
     KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
@@ -533,7 +534,7 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
 
     if (__vmx_vmclear(&vcpu->vmcs_pa) != 0 || __vmx_vmptrld(&vcpu->vmcs_pa) != 0) {
         KeLowerIrql(old_irql);
-        KeRevertToUserGroupAffinityThread(&prev);
+        NwUnpinCpu(&prev);
         ExReleaseFastMutex(&vcpu->lock);
         return STATUS_HV_OPERATION_FAILED;
     }
@@ -552,7 +553,7 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     while (keep_running && loop_guard++ < 16) {
         /* Strictly isolate ALL non-VMCS host CPU state (CR8/IRQL, CR2, SWAPGS/KERNEL_GS_BASE,
          * SYSCALL MSRs, FXSAVE64 FPU/XMM, GDTR/IDTR) with interrupts disabled across VM-Entry/Exit! */
-        _disable();
+        NwCli();
         ULONG64 host_cr2   = __readcr2();
         ULONG64 host_kgs   = __readmsr(IA32_KERNEL_GS_BASE);
         ULONG64 host_star  = __readmsr(IA32_STAR);
@@ -588,7 +589,7 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
         __writemsr(IA32_CSTAR, host_cstar);
         __writemsr(IA32_FMASK, host_fmask);
         NwAsmFxRstor(vcpu->host_fx_va);
-        _enable();
+        NwSti();
 
         if (rc != 0) {
             size_t err_code = 0;
@@ -854,7 +855,7 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     vcpu->gprs.launched = 0;
 
     KeLowerIrql(old_irql);
-    KeRevertToUserGroupAffinityThread(&prev);
+    NwUnpinCpu(&prev);
     ExReleaseFastMutex(&vcpu->lock);
     return STATUS_SUCCESS;
 }

@@ -3,6 +3,7 @@
 #include <ntddk.h>
 #include <intrin.h>
 #include "../include/noware/ioctl.h"
+#include "noware_km_compat.h"
 
 #define NW_POOL_TAG 'rWoN'
 

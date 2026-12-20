@@ -1,0 +1,52 @@
+; NoWare ring-0 VT-x/EPT hypervisor driver (noware_hv.sys) v2.6.1
+; Legacy (non-PnP) kernel service driver. This package is UNSIGNED:
+; 64-bit Windows with Secure Boot / HVCI will refuse to load it unless
+; test-signing mode is enabled by the machine owner (see README) or the
+; driver is attestation-signed. 32-bit Windows XP/Vista/7 do not enforce
+; kernel code signing the same way, but the driver is still unsigned.
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/20/2026,2.6.1.0
+
+[Manufacturer]
+%Provider%=Models,NTamd64,NTx86
+
+[Models.NTamd64]
+%DeviceDesc%=Install,Root\NoWareHV
+
+[Models.NTx86]
+%DeviceDesc%=Install,Root\NoWareHV
+
+[Install.NT]
+CopyFiles=DriverFiles
+
+[Install.NT.Services]
+AddService=NoWareHV,0x00000002,ServiceInstall
+
+[DriverFiles]
+noware_hv.sys
+
+[ServiceInstall]
+DisplayName=%ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\noware_hv.sys
+
+[DestinationDirs]
+DriverFiles=12
+
+[SourceDisksNames]
+1=%DiskDesc%,,,
+
+[SourceDisksFiles]
+noware_hv.sys=1
+
+[Strings]
+Provider="NoWare Hypervisor Project"
+DeviceDesc="NoWare Ring-0 VT-x/EPT Hypervisor Driver"
+ServiceDesc="NoWareHV Ring-0 Hypervisor Driver"
+DiskDesc="NoWare v2.6.1 driver disk"
