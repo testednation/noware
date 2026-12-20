@@ -6,6 +6,8 @@
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
 #include "noware/firmware_boot.h"
+#include "noware/beginner.h"
+#include "noware/version.h"
 #include <fstream>
 #include "noware/block.h"
 #include <chrono>
@@ -21,6 +23,12 @@ static void PrintUsage() {
         "  noware-cli run [--mem MB] [--vcpus N] [--disk PATH] [--kernel BZIMAGE] [--initrd PATH] [--seconds N]\n"
         "  noware-cli ping                     Ping running nowared daemon\n"
         "  noware-cli list-disks               List physical disks (\\\\.\\PhysicalDriveN, read-only probe)\n"
+        "  noware-cli wizard --status|--reset|--complete [--state FILE]\n"
+        "                       First-run wizard state (GUI shows it once;\n"
+        "                       --reset makes it show again next launch).\n"
+        "  noware-cli update-check [--json]    Check GitLab for a newer release\n"
+        "                       (explicit only; never downloads/installs).\n"
+        "                       Exit 0=up to date, 3=update available, 1=offline/error.\n"
         "  noware-cli secure-boot show|enroll|revoke|clear|mode --store FILE\n"
         "                       [--efi PATH | --hash SHA256] [--mode enforce|off|setup]\n"
         "                       Manage the Secure Boot hash db/dbx store (v2.6.1).\n"
@@ -941,6 +949,115 @@ static int CmdSecureBoot(int argc, wchar_t** argv) {
     return 2;
 }
 
+
+// ---- First-run wizard state + update checker (v2.7.0) -------------------
+static int CmdWizard(int argc, wchar_t** argv) {
+    using namespace noware::beginner;
+    std::wstring action;
+    std::string state_path = DefaultWizardStatePath();
+    for (int i = 2; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a == L"--status" || a == L"--reset" || a == L"--complete")
+            action = a;
+        else if (a == L"--state" && i + 1 < argc)
+            state_path = WideToUtf8Cli(argv[++i]);
+        else {
+            std::fprintf(stderr, "wizard: unknown option %ls\n", a.c_str());
+            return 2;
+        }
+    }
+    if (action.empty()) {
+        std::printf("Usage: noware-cli wizard --status|--reset|--complete "
+                    "[--state FILE]\n");
+        return 2;
+    }
+    std::string err;
+    if (action == L"--reset") {
+        if (!ResetWizardState(state_path, &err)) {
+            std::fprintf(stderr, "wizard: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Wizard reset: it will show on next GUI launch "
+                    "(state %s removed).\n", state_path.c_str());
+        return 0;
+    }
+    if (action == L"--complete") {
+        WizardState st;
+        LoadWizardState(state_path, &st);
+        st.completed = true;
+        st.completed_version = NOWARE_VERSION_STR;
+        if (!SaveWizardState(state_path, st, &err)) {
+            std::fprintf(stderr, "wizard: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("Wizard marked complete (state %s).\n",
+                    state_path.c_str());
+        return 0;
+    }
+    // --status
+    WizardState st;
+    bool existed = LoadWizardState(state_path, &st);
+    std::printf("First-run wizard state: %s%s\n", state_path.c_str(),
+                existed ? "" : " (not created yet)");
+    std::printf("  completed: %s%s\n", st.completed ? "yes" : "no",
+                st.skipped ? " (skipped)" : "");
+    if (!st.completed_version.empty())
+        std::printf("  completed with version: %s\n",
+                    st.completed_version.c_str());
+    std::printf("  background update check opt-in: %s\n",
+                st.update_opt_in ? "yes" : "no");
+    std::printf("  context menus accepted in wizard: %s\n",
+                st.context_menu ? "yes" : "no");
+    std::printf("  will show on next GUI launch: %s\n",
+                WizardShouldRun(state_path) ? "yes" : "no");
+    std::printf("Steps:\n");
+    int n = 1;
+    for (auto& step : WizardSteps())
+        std::printf("  %d. %s - %s\n", n++, step.title, step.body);
+    nw_caps_info c{};
+    bool r0 = noware::accel::IsNowareDriverAvailable(&c);
+    std::printf("%s\n", DriverStatusText(r0).c_str());
+    return 0;
+}
+
+static int CmdUpdateCheck(int argc, wchar_t** argv) {
+    using namespace noware::beginner;
+    bool json = false;
+    for (int i = 2; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a == L"--json") json = true;
+        else {
+            std::fprintf(stderr, "update-check: unknown option %ls\n",
+                         a.c_str());
+            return 2;
+        }
+    }
+    // Explicit user action: always allowed. Background checks happen
+    // only when the wizard opt-in is on (GUI startup).
+    UpdateInfo u = CheckForUpdates(NOWARE_VERSION_STR);
+    if (json) {
+        auto esc = [](const std::string& s) {
+            std::string o;
+            for (char ch : s) {
+                if (ch == '"' || ch == '\\') o += '\\';
+                o += ch;
+            }
+            return o;
+        };
+        std::printf("{\"ok\":%s,\"update_available\":%s,\"current\":\"%s\","
+                    "\"latest\":\"%s\",\"download_url\":\"%s\","
+                    "\"detail\":\"%s\"}\n",
+                    u.ok ? "true" : "false",
+                    u.update_available ? "true" : "false",
+                    esc(u.current).c_str(), esc(u.latest).c_str(),
+                    esc(u.download_url).c_str(), esc(u.detail).c_str());
+    } else {
+        std::printf("%s\n", u.detail.c_str());
+    }
+    if (!u.ok) return 1;
+    return u.update_available ? 3 : 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) { PrintUsage(); return 1; }
     std::wstring cmd = argv[1];
@@ -964,6 +1081,8 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     if (cmd == L"list-disks") return CmdListDisks();
+    if (cmd == L"wizard") return CmdWizard(argc, argv);
+    if (cmd == L"update-check") return CmdUpdateCheck(argc, argv);
     if (cmd == L"secure-boot") return CmdSecureBoot(argc, argv);
     if (cmd == L"live-test") return CmdLiveTest(argc, argv);
     if (cmd == L"bare-metal") {
