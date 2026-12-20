@@ -96,7 +96,7 @@ private:
 
 class PitCmosPs2 : public IIoDevice {
 public:
-    PitCmosPs2(IIrqSink* irq, uint64_t ram_bytes);
+    PitCmosPs2(IIrqSink* irq, uint64_t ram_bytes, int rtc_offset_years = 0);
     const char* Name() const override { return "PIT+CMOS+PS2"; }
     uint64_t Read(uint64_t offset, uint32_t size) override;
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
@@ -106,6 +106,7 @@ public:
 private:
     IIrqSink* irq_ = nullptr;
     uint64_t ram_bytes_ = 0;
+    int rtc_offset_years_ = 0; // live-test rtc-skew fault (v2.5.0)
     std::mutex mtx_;
     uint8_t cmos_index_ = 0;
     uint8_t cmos_reg_a_ = 0x26;
