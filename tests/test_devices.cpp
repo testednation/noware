@@ -1,0 +1,514 @@
+// NoWare AHCI + NVMe + e1000 device tests — portable, no windows.h.
+// Register-level: fake IRQ sink + GuestMemory DMA + temp RAW images.
+// Covers command list/FIS/PRDT, admin+IO queues/PRP, RX/TX descriptor
+// rings, and CoW base-image isolation through the new controllers.
+#include "noware/devices.h"
+#include "noware/block.h"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace noware::vmm;
+namespace fs = std::filesystem;
+
+static int g_pass = 0, g_fail = 0;
+#define CHECK(cond, name) do { \
+    if (cond) { g_pass++; std::printf("[PASS] %s\n", name); } \
+    else { g_fail++; std::printf("[FAIL] %s\n", name); } } while (0)
+
+struct FakeIrq : IIrqSink {
+    bool level[32]{};
+    int msi_count = 0;
+    void SetIrqLine(uint32_t gsi, bool l) override { if (gsi < 32) level[gsi] = l; }
+    void TriggerMsi(uint64_t, uint32_t) override { msi_count++; }
+};
+
+static uint64_t HashFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    uint64_t h = 1469598103934665603ULL;
+    char buf[8192];
+    while (f) {
+        f.read(buf, sizeof buf);
+        for (std::streamsize i = 0; i < f.gcount(); ++i) {
+            h ^= (uint8_t)buf[i]; h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+static std::wstring W(const fs::path& p) {
+    std::string s = p.string();
+    return std::wstring(s.begin(), s.end());
+}
+static void Wr32(GuestMemory& m, uint64_t a, uint32_t v) { m.Write(a, &v, 4); }
+static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
+static uint32_t Rd32(GuestMemory& m, uint64_t a) { uint32_t v = 0; m.Read(a, &v, 4); return v; }
+static uint16_t Rd16(GuestMemory& m, uint64_t a) { uint16_t v = 0; m.Read(a, &v, 2); return v; }
+static uint8_t Rd8(GuestMemory& m, uint64_t a) { uint8_t v = 0; m.Read(a, &v, 1); return v; }
+
+// ------------------------------------------------------------------ AHCI
+static void TestAhci(const fs::path& dir) {
+    std::printf("-- AHCI --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    auto img = dir / "ahci.raw";
+    std::string err;
+    CHECK(noware::blk::CreateDisk(W(img), noware::blk::DiskFormat::Raw, 16ull << 20, false, &err),
+          "ahci: create raw image");
+    auto disk = noware::blk::OpenDisk(W(img), false, noware::blk::DiskFormat::Raw, &err);
+    CHECK(disk != nullptr, "ahci: open raw image");
+
+    AhciController ahci(mem, irq, 11);
+    CHECK(ahci.ConfigRead(0x00, 2) == 0x8086 && ahci.ConfigRead(0x02, 2) == 0x2922,
+          "ahci: PCI 8086:2922");
+    CHECK(ahci.ConfigRead(0x0B, 1) == 0x01 && ahci.ConfigRead(0x0A, 1) == 0x06 &&
+          ahci.ConfigRead(0x09, 1) == 0x01, "ahci: class 010601");
+    ahci.ConfigWrite(0x24, 4, 0xFFFFFFFFu); // BAR5 sizing probe
+    CHECK((ahci.ConfigRead(0x24, 4) & ~0xFu) == ~(0x1000u - 1), "ahci: BAR5 4KB sizing");
+
+    CHECK(ahci.AttachDisk(0, std::move(disk)), "ahci: attach port 0");
+    CHECK((ahci.Read(0x00, 4) & 0x1F) == (uint64_t)(AhciController::kPorts - 1), "ahci: CAP.NP");
+    CHECK(ahci.Read(0x0C, 4) == (uint64_t)((1 << AhciController::kPorts) - 1), "ahci: PI mask");
+    CHECK(ahci.Read(0x10, 4) == 0x00010301, "ahci: VS 1.3.1");
+    const uint64_t P0 = 0x100;
+    CHECK(ahci.Read(P0 + 0x24, 4) == 0x00000101, "ahci: ATA SIG");
+    CHECK(ahci.Read(P0 + 0x28, 4) == 0x133, "ahci: SSTS link up 6Gbps");
+    CHECK(ahci.Read(0x100 + 0x80 + 0x24, 4) == 0xFFFFFFFFull, "ahci: empty port SIG");
+
+    const uint64_t CLB = 0x100000, FB = 0x101000, CT = 0x102000;
+    const uint64_t DATA = 0x110000, DATA2 = 0x120000;
+    ahci.Write(0x04, 4, (1u << 31) | 2); // GHC AE|IE
+    ahci.Write(P0 + 0x00, 4, (uint32_t)CLB);
+    ahci.Write(P0 + 0x08, 4, (uint32_t)FB);
+    ahci.Write(P0 + 0x14, 4, 0xFFFFFFFFu); // IE all
+    ahci.Write(P0 + 0x18, 4, 0x11);        // CMD ST|FRE
+    CHECK((ahci.Read(P0 + 0x18, 4) & 0xC000) == 0xC000, "ahci: CMD CR|FR reflect ST|FRE");
+
+    auto run_cmd = [&](int slot, uint8_t cmd, uint64_t lba, uint16_t count,
+                       const std::vector<std::pair<uint64_t, uint32_t>>& prdt,
+                       bool write_dir, uint8_t features = 0, uint8_t features_exp = 0,
+                       const uint8_t* acmd = nullptr) {
+        // command table
+        uint8_t cfis[64]{};
+        cfis[0] = 0x27; cfis[1] = 0x80; cfis[2] = cmd; cfis[3] = features;
+        cfis[4] = lba & 0xFF; cfis[5] = (lba >> 8) & 0xFF; cfis[6] = (lba >> 16) & 0xFF;
+        cfis[7] = 0x40;
+        cfis[8] = (lba >> 24) & 0xFF; cfis[9] = (lba >> 32) & 0xFF; cfis[10] = (lba >> 40) & 0xFF;
+        cfis[11] = features_exp;
+        cfis[12] = count & 0xFF; cfis[13] = (count >> 8) & 0xFF;
+        mem.Write(CT, cfis, 64);
+        if (acmd) mem.Write(CT + 0x40, acmd, 16);
+        for (size_t i = 0; i < prdt.size(); ++i) {
+            Wr64(mem, CT + 0x80 + i * 16, prdt[i].first);
+            Wr32(mem, CT + 0x80 + i * 16 + 8, 0);
+            Wr32(mem, CT + 0x80 + i * 16 + 12, (prdt[i].second - 1) | (1u << 31));
+        }
+        uint32_t dw0 = 5 /*CFL*/ | (acmd ? (1u << 5) : 0) | (write_dir ? (1u << 6) : 0) |
+                       ((uint32_t)prdt.size() << 16);
+        Wr32(mem, CLB + slot * 32 + 0, dw0);
+        Wr32(mem, CLB + slot * 32 + 4, 0);
+        Wr32(mem, CLB + slot * 32 + 8, (uint32_t)CT);
+        Wr32(mem, CLB + slot * 32 + 12, 0);
+        ahci.Write(P0 + 0x38, 4, 1u << slot); // CI
+    };
+
+    // IDENTIFY DEVICE
+    run_cmd(0, 0xEC, 0, 0, {{DATA, 512}}, false);
+    CHECK(ahci.Read(P0 + 0x38, 4) == 0, "ahci: CI cleared after identify");
+    CHECK(Rd32(mem, CLB + 4) == 512, "ahci: PRDBC=512 identify");
+    {
+        char model[41]{};
+        for (int i = 0; i < 20; ++i) {
+            uint16_t w = Rd16(mem, DATA + 27 * 2 + i * 2);
+            model[i * 2] = (char)(w >> 8); model[i * 2 + 1] = (char)(w & 0xFF);
+        }
+        CHECK(std::strstr(model, "NoWare AHCI") != nullptr, "ahci: identify model string");
+        uint64_t secs = Rd16(mem, DATA + 200) | ((uint64_t)Rd16(mem, DATA + 202) << 16);
+        CHECK(secs == (16ull << 20) / 512, "ahci: identify LBA48 sector count");
+    }
+    CHECK((ahci.Read(P0 + 0x10, 4) & 3) != 0, "ahci: IS PSS/DHRS after identify (PIO)");
+    CHECK(irq.level[11], "ahci: IRQ asserted");
+    ahci.Write(P0 + 0x10, 4, 0xFFFFFFFFu);
+    ahci.Write(0x08, 4, 0xFFFFFFFFu);
+    CHECK(!irq.level[11], "ahci: IRQ cleared after IS W1C");
+
+    // WRITE DMA EXT 4 sectors, PRDT split 1024+1024; READ DMA EXT back
+    std::vector<uint8_t> pat(2048);
+    for (size_t i = 0; i < pat.size(); ++i) pat[i] = (uint8_t)(i * 7 + 3);
+    mem.Write(DATA, pat.data(), 1024);
+    mem.Write(DATA2, pat.data() + 1024, 1024);
+    run_cmd(1, 0x35, 200, 4, {{DATA, 1024}, {DATA2, 1024}}, true);
+    CHECK(Rd32(mem, CLB + 32 + 4) == 2048, "ahci: write PRDBC 2048");
+    std::vector<uint8_t> zero(2048, 0);
+    mem.Write(DATA, zero.data(), 2048);
+    run_cmd(1, 0x25, 200, 4, {{DATA, 2048}}, false);
+    std::vector<uint8_t> back(2048);
+    mem.Read(DATA, back.data(), 2048);
+    CHECK(back == pat, "ahci: DMA EXT write/read round-trip via PRDT");
+
+    // READ SECTORS EXT (PIO) -> PSS
+    ahci.Write(P0 + 0x10, 4, 0xFFFFFFFFu); ahci.Write(0x08, 4, 0xFFFFFFFFu);
+    run_cmd(2, 0x24, 200, 1, {{DATA, 512}}, false);
+    CHECK((ahci.Read(P0 + 0x10, 4) & 2) != 0, "ahci: PIO read sets IS.PSS");
+    CHECK(Rd8(mem, FB + 0x20) == 0x5F, "ahci: PIO Setup FIS in received FIS area");
+
+    // FLUSH + SET FEATURES
+    run_cmd(0, 0xEA, 0, 0, {}, false);
+    run_cmd(0, 0xEF, 0, 0, {}, false, 0x03);
+    CHECK((ahci.Read(P0 + 0x20, 4) & 0xFF) == 0x40, "ahci: flush/set-features DRDY");
+
+    // NCQ READ FPDMA QUEUED tag 3, 2 sectors
+    ahci.Write(P0 + 0x34, 4, 1u << 3); // SACT tag 3
+    mem.Write(DATA, zero.data(), 1024);
+    run_cmd(3, 0x60, 200, (uint16_t)(3 << 3), {{DATA, 1024}}, false, 2, 0);
+    CHECK(ahci.Read(P0 + 0x34, 4) == 0, "ahci: NCQ SACT tag cleared");
+    CHECK(Rd8(mem, FB + 0x58) == 0xA1, "ahci: NCQ SDB FIS");
+    mem.Read(DATA, back.data(), 1024);
+    CHECK(std::memcmp(back.data(), pat.data(), 1024) == 0, "ahci: NCQ read data");
+
+    // Out-of-range read -> TFES + ERR
+    ahci.Write(P0 + 0x10, 4, 0xFFFFFFFFu); ahci.Write(0x08, 4, 0xFFFFFFFFu);
+    run_cmd(0, 0x25, 0xFFFFFF, 1, {{DATA, 512}}, false);
+    CHECK((ahci.Read(P0 + 0x10, 4) & (1u << 30)) != 0, "ahci: out-of-range TFES");
+    CHECK((ahci.Read(P0 + 0x20, 4) & 0xFF) == 0x41, "ahci: out-of-range TFD ERR|DRDY");
+
+    // ATAPI on port 1 (ISO)
+    auto iso = dir / "ahci.iso";
+    {
+        std::ofstream f(iso, std::ios::binary);
+        std::vector<uint8_t> sec(2048, 0x5A);
+        for (int i = 0; i < 16; ++i) f.write((char*)sec.data(), 2048);
+    }
+    auto isodisk = noware::blk::OpenDisk(W(iso), true, noware::blk::DiskFormat::Iso, &err);
+    CHECK(isodisk && ahci.AttachDisk(1, std::move(isodisk)), "ahci: attach ATAPI ISO port 1");
+    const uint64_t P1 = 0x100 + 0x80;
+    CHECK(ahci.Read(P1 + 0x24, 4) == 0xEB140101, "ahci: ATAPI SIG");
+    ahci.Write(P1 + 0x00, 4, (uint32_t)CLB);
+    ahci.Write(P1 + 0x08, 4, (uint32_t)FB);
+    ahci.Write(P1 + 0x14, 4, 0xFFFFFFFFu);
+    ahci.Write(P1 + 0x18, 4, 0x11);
+    // PACKET INQUIRY via slot 0 but port 1 CI — run_cmd writes P0 CI, so do manually:
+    {
+        uint8_t cfis[64]{}; cfis[0] = 0x27; cfis[1] = 0x80; cfis[2] = 0xA0;
+        mem.Write(CT, cfis, 64);
+        uint8_t cdb[16]{}; cdb[0] = 0x12; cdb[4] = 36;
+        mem.Write(CT + 0x40, cdb, 16);
+        Wr64(mem, CT + 0x80, DATA); Wr32(mem, CT + 0x88, 0);
+        Wr32(mem, CT + 0x8C, (512 - 1) | (1u << 31));
+        Wr32(mem, CLB + 0, 5 | (1u << 5) | (1u << 16));
+        Wr32(mem, CLB + 4, 0); Wr32(mem, CLB + 8, (uint32_t)CT); Wr32(mem, CLB + 12, 0);
+        ahci.Write(P1 + 0x38, 4, 1);
+        CHECK(Rd8(mem, DATA) == 0x05, "ahci: ATAPI INQUIRY peripheral type CD-ROM");
+        CHECK(std::memcmp([&]{ static char b[9]; mem.Read(DATA + 8, b, 8); b[8]=0; return b; }(),
+                          "NOWARE  ", 8) == 0, "ahci: ATAPI INQUIRY vendor");
+    }
+
+    // COMRESET
+    ahci.Write(P0 + 0x2C, 4, 1);
+    ahci.Write(P0 + 0x2C, 4, 0);
+    CHECK(ahci.Read(P0 + 0x28, 4) == 0x133 && ahci.Read(P0 + 0x10, 4) == 0,
+          "ahci: COMRESET restores link, clears IS");
+    CHECK(ahci.CommandsExecuted() >= 8, "ahci: command counter");
+}
+
+// ------------------------------------------------------------------ NVMe
+struct NvmeHarness {
+    GuestMemory& mem;
+    NvmeController& nv;
+    uint64_t asq, acq, iosq, iocq;
+    int a_tail = 0, a_cq = 0, io_tail = 0, io_cq = 0;
+    static constexpr int kAdminSize = 16, kIoSize = 16;
+    // submit, return CQE dwords
+    void Submit(uint64_t sq, int& tail, int size, uint32_t doorbell,
+                const uint32_t sqe[16]) {
+        for (int i = 0; i < 16; ++i) Wr32(mem, sq + (uint64_t)tail * 64 + i * 4, sqe[i]);
+        tail = (tail + 1) % size;
+        nv.Write(doorbell, 4, (uint32_t)tail);
+    }
+    void Cqe(uint64_t cq, int& idx, int size, uint32_t out[4]) {
+        for (int i = 0; i < 4; ++i) out[i] = Rd32(mem, cq + (uint64_t)idx * 16 + i * 4);
+        idx = (idx + 1) % size;
+    }
+    void Admin(const uint32_t sqe[16], uint32_t cqe[4]) {
+        Submit(asq, a_tail, kAdminSize, 0x1000, sqe);
+        Cqe(acq, a_cq, kAdminSize, cqe);
+        nv.Write(0x1004, 4, (uint32_t)a_cq);
+    }
+    void Io(const uint32_t sqe[16], uint32_t cqe[4]) {
+        Submit(iosq, io_tail, kIoSize, 0x1000 + 2 * 4, sqe);
+        Cqe(iocq, io_cq, kIoSize, cqe);
+        nv.Write(0x1000 + 3 * 4, 4, (uint32_t)io_cq);
+    }
+};
+static uint16_t CqeSc(const uint32_t cqe[4]) { return (uint16_t)((cqe[3] >> 17) & 0xFF); }
+static void Sqe(uint32_t s[16], uint8_t op, uint16_t cid, uint32_t nsid,
+                uint64_t prp1, uint64_t prp2, uint32_t dw10 = 0, uint32_t dw11 = 0,
+                uint32_t dw12 = 0, uint32_t dw13 = 0) {
+    std::memset(s, 0, 64);
+    s[0] = op | ((uint32_t)cid << 16);
+    s[1] = nsid;
+    s[6] = (uint32_t)prp1; s[7] = (uint32_t)(prp1 >> 32);
+    s[8] = (uint32_t)prp2; s[9] = (uint32_t)(prp2 >> 32);
+    s[10] = dw10; s[11] = dw11; s[12] = dw12; s[13] = dw13;
+}
+
+static void TestNvme(const fs::path& dir) {
+    std::printf("-- NVMe --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    auto img = dir / "nvme.raw";
+    std::string err;
+    noware::blk::CreateDisk(W(img), noware::blk::DiskFormat::Raw, 32ull << 20, false, &err);
+    auto disk = noware::blk::OpenDisk(W(img), false, noware::blk::DiskFormat::Raw, &err);
+    NvmeController nv(mem, irq, 11, std::move(disk));
+    CHECK(nv.ConfigRead(0x00, 2) == 0x1B36 && nv.ConfigRead(0x02, 2) == 0x0010,
+          "nvme: PCI 1B36:0010");
+    CHECK(nv.ConfigRead(0x0B, 1) == 0x01 && nv.ConfigRead(0x0A, 1) == 0x08 &&
+          nv.ConfigRead(0x09, 1) == 0x02, "nvme: class 010802");
+    CHECK((nv.Read(0x00, 4) & 0xFFFF) == 1023, "nvme: CAP.MQES");
+    CHECK(nv.Read(0x08, 4) == 0x00010400, "nvme: VS 1.4");
+
+    const uint64_t ASQ = 0x200000, ACQ = 0x201000, IOSQ = 0x202000, IOCQ = 0x203000;
+    const uint64_t DATA = 0x210000, LIST = 0x220000, IDBUF = 0x230000;
+    nv.Write(0x24, 4, (15u << 16) | 15u); // AQA 16/16
+    nv.Write(0x28, 4, (uint32_t)ASQ); nv.Write(0x2C, 4, 0);
+    nv.Write(0x30, 4, (uint32_t)ACQ); nv.Write(0x34, 4, 0);
+    nv.Write(0x14, 4, (6u << 16) | (4u << 20) | 1u); // CC IOSQES/IOCQES/EN
+    CHECK((nv.Read(0x1C, 4) & 1) == 1, "nvme: CSTS.RDY after EN");
+
+    NvmeHarness h{mem, nv, ASQ, ACQ, IOSQ, IOCQ};
+    uint32_t s[16], c[4];
+
+    Sqe(s, 0x06, 1, 0, IDBUF, 0, 1); h.Admin(s, c); // Identify Controller
+    CHECK(CqeSc(c) == 0 && (c[3] & 0xFFFF) == 1, "nvme: identify controller CID/status");
+    {
+        char mn[41]{}; mem.Read(IDBUF + 24, mn, 40);
+        CHECK(std::strstr(mn, "NoWare NVMe") != nullptr, "nvme: identify MN");
+        CHECK(Rd32(mem, IDBUF + 516) == 1, "nvme: identify NN=1");
+        CHECK(Rd8(mem, IDBUF + 512) == 0x66 && Rd8(mem, IDBUF + 513) == 0x44,
+              "nvme: identify SQES/CQES");
+    }
+    Sqe(s, 0x06, 2, 1, IDBUF, 0, 0); h.Admin(s, c); // Identify Namespace
+    uint64_t nsze = Rd32(mem, IDBUF) | ((uint64_t)Rd32(mem, IDBUF + 4) << 32);
+    CHECK(CqeSc(c) == 0 && nsze == (32ull << 20) / 512, "nvme: identify NSZE");
+    CHECK(((Rd32(mem, IDBUF + 128) >> 16) & 0xFF) == 9, "nvme: LBAF LBADS=9 (512B)");
+
+    Sqe(s, 0x09, 3, 0, 0, 0, 7, (3u << 16) | 3u); h.Admin(s, c); // Set Features num queues
+    CHECK(CqeSc(c) == 0 && c[0] == 0x00030003, "nvme: set features number of queues");
+    Sqe(s, 0x0A, 4, 0, 0, 0, 7); h.Admin(s, c);
+    CHECK(c[0] == 0x00030003, "nvme: get features number of queues");
+
+    Sqe(s, 0x7F, 5, 0, 0, 0); h.Admin(s, c); // invalid opcode
+    CHECK(CqeSc(c) == 1, "nvme: invalid admin opcode SC=1");
+
+    // Create IO CQ 1 (size16, PC|IEN), IO SQ 1 -> CQ1
+    Sqe(s, 0x05, 6, 0, IOCQ, 0, 1 | (15u << 16), 1 | 2); h.Admin(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: create IO CQ");
+    Sqe(s, 0x01, 7, 0, IOSQ, 0, 1 | (15u << 16), 1 | (1u << 16)); h.Admin(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: create IO SQ");
+
+    // Write 8 sectors LBA 300 (PRP1 page), read back
+    std::vector<uint8_t> pat(4096);
+    for (size_t i = 0; i < pat.size(); ++i) pat[i] = (uint8_t)(i * 13 + 1);
+    mem.Write(DATA, pat.data(), 4096);
+    Sqe(s, 0x01, 10, 1, DATA, 0, 300, 0, 7); h.Io(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: IO write status");
+    std::vector<uint8_t> zero(4096, 0);
+    mem.Write(DATA, zero.data(), 4096);
+    Sqe(s, 0x02, 11, 1, DATA, 0, 300, 0, 7); h.Io(s, c);
+    std::vector<uint8_t> back(4096);
+    mem.Read(DATA, back.data(), 4096);
+    CHECK(CqeSc(c) == 0 && back == pat, "nvme: IO write/read round-trip PRP1");
+
+    // Large read 32 sectors (16KB) via PRP list: write first with list too
+    std::vector<uint8_t> big(16384);
+    for (size_t i = 0; i < big.size(); ++i) big[i] = (uint8_t)(i >> 4);
+    const uint64_t P1 = 0x240000, P2 = 0x241000, P3 = 0x242000, P4 = 0x243000;
+    mem.Write(P1, big.data(), 4096); mem.Write(P2, big.data() + 4096, 4096);
+    mem.Write(P3, big.data() + 8192, 4096); mem.Write(P4, big.data() + 12288, 4096);
+    Wr64(mem, LIST, P2); Wr64(mem, LIST + 8, P3); Wr64(mem, LIST + 16, P4);
+    Sqe(s, 0x01, 12, 1, P1, LIST, 1000, 0, 31); h.Io(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: IO write 16KB PRP list");
+    mem.Write(P1, zero.data(), 4096); mem.Write(P2, zero.data(), 4096);
+    mem.Write(P3, zero.data(), 4096); mem.Write(P4, zero.data(), 4096);
+    Sqe(s, 0x02, 13, 1, P1, LIST, 1000, 0, 31); h.Io(s, c);
+    std::vector<uint8_t> bigback(16384);
+    mem.Read(P1, bigback.data(), 4096); mem.Read(P2, bigback.data() + 4096, 4096);
+    mem.Read(P3, bigback.data() + 8192, 4096); mem.Read(P4, bigback.data() + 12288, 4096);
+    CHECK(CqeSc(c) == 0 && bigback == big, "nvme: IO read 16KB PRP list data");
+
+    Sqe(s, 0x00, 14, 1, 0, 0); h.Io(s, c); // Flush
+    CHECK(CqeSc(c) == 0, "nvme: flush");
+    Sqe(s, 0x08, 15, 1, 0, 0, 300, 0, 7); h.Io(s, c); // Write Zeroes
+    Sqe(s, 0x02, 16, 1, DATA, 0, 300, 0, 7); h.Io(s, c);
+    mem.Read(DATA, back.data(), 4096);
+    CHECK(back == zero, "nvme: write zeroes then read zeros");
+
+    // Dataset Management deallocate
+    Wr32(mem, DATA, 0); Wr32(mem, DATA + 4, 8); Wr64(mem, DATA + 8, 1000);
+    Sqe(s, 0x09, 17, 1, DATA, 0, 0, 1u << 2); h.Io(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: dataset management deallocate");
+
+    Sqe(s, 0x02, 18, 1, DATA, 0, 0xFFFFFF, 0, 0); h.Io(s, c); // out of range
+    CHECK(CqeSc(c) == 0x80, "nvme: LBA out of range SC=0x80");
+    Sqe(s, 0x02, 19, 9, DATA, 0, 0, 0, 0); h.Io(s, c); // bad NSID
+    CHECK(CqeSc(c) != 0, "nvme: invalid NSID rejected");
+
+    // IRQ: submit without consuming CQ head
+    {
+        uint32_t s2[16];
+        Sqe(s2, 0x00, 20, 1, 0, 0);
+        h.Submit(h.iosq, h.io_tail, NvmeHarness::kIoSize, 0x1000 + 2 * 4, s2);
+        CHECK(irq.level[11], "nvme: IRQ asserted on IO completion");
+        uint32_t c2[4]; h.Cqe(h.iocq, h.io_cq, NvmeHarness::kIoSize, c2);
+        nv.Write(0x1000 + 3 * 4, 4, (uint32_t)h.io_cq);
+        CHECK(!irq.level[11], "nvme: IRQ cleared after CQ head doorbell");
+    }
+
+    Sqe(s, 0x00, 21, 0, 0, 0, 1); h.Admin(s, c); // Delete IO SQ
+    CHECK(CqeSc(c) == 0, "nvme: delete IO SQ");
+    Sqe(s, 0x04, 22, 0, 0, 0, 1); h.Admin(s, c); // Delete IO CQ
+    CHECK(CqeSc(c) == 0, "nvme: delete IO CQ");
+    CHECK(nv.CommandsExecuted() >= 15, "nvme: command counter");
+
+    // CoW isolation through NVMe: base hash must not change
+    auto base = dir / "nvme-cow.raw";
+    noware::blk::CreateDisk(W(base), noware::blk::DiskFormat::Raw, 8ull << 20, false, &err);
+    uint64_t before = HashFile(base);
+    auto basedisk = noware::blk::OpenDisk(W(base), true, noware::blk::DiskFormat::Raw, &err);
+    auto cow = noware::blk::OpenCowOverlay(std::move(basedisk), L"", 65536, &err);
+    NvmeController nv2(mem, irq, 11, std::move(cow));
+    nv2.Write(0x24, 4, (15u << 16) | 15u);
+    nv2.Write(0x28, 4, (uint32_t)ASQ); nv2.Write(0x30, 4, (uint32_t)ACQ);
+    nv2.Write(0x14, 4, (6u << 16) | (4u << 20) | 1u);
+    NvmeHarness h2{mem, nv2, ASQ, ACQ, IOSQ, IOCQ};
+    Sqe(s, 0x05, 1, 0, IOCQ, 0, 1 | (15u << 16), 3); h2.Admin(s, c);
+    Sqe(s, 0x01, 2, 0, IOSQ, 0, 1 | (15u << 16), 1 | (1u << 16)); h2.Admin(s, c);
+    mem.Write(DATA, pat.data(), 4096);
+    Sqe(s, 0x01, 3, 1, DATA, 0, 10, 0, 7); h2.Io(s, c);
+    CHECK(CqeSc(c) == 0, "nvme: CoW write succeeds");
+    CHECK(HashFile(base) == before, "nvme: CoW base image hash unchanged");
+}
+
+// ------------------------------------------------------------------ e1000
+static void TestE1000() {
+    std::printf("-- e1000 --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    std::array<uint8_t, 6> mac = {0x52, 0x54, 0x00, 0x4E, 0x57, 0x02};
+    std::vector<uint8_t> captured;
+    E1000Nic nic(mem, irq, 13, mac,
+        [&](const uint8_t* f, size_t len, std::vector<uint8_t>& reply) {
+            captured.assign(f, f + len);
+            // Reply: unicast back to guest MAC
+            reply.assign(60, 0);
+            std::memcpy(reply.data(), mac.data(), 6);
+            uint8_t gw[6] = {0x52, 0x55, 0x0A, 0x00, 0x02, 0x02};
+            std::memcpy(reply.data() + 6, gw, 6);
+            reply[12] = 0x08; reply[13] = 0x06;
+            return true;
+        });
+    CHECK(nic.ConfigRead(0x00, 2) == 0x8086 && nic.ConfigRead(0x02, 2) == 0x100E,
+          "e1000: PCI 8086:100E");
+    CHECK(nic.ConfigRead(0x0B, 1) == 0x02, "e1000: class 020000");
+    CHECK((nic.Read(0x08, 4) & 2) != 0, "e1000: STATUS link up");
+    CHECK(nic.Read(0x5400, 4) == 0x4E005452u, "e1000: RAL0 = MAC low");
+    CHECK((nic.Read(0x5404, 4) & 0x8000FFFFu) == (0x80000000u | 0x0257u),
+          "e1000: RAH0 = MAC high + AV");
+
+    // EEPROM MAC + checksum
+    nic.Write(0x14, 4, 1 | (0 << 8));
+    uint32_t eerd = (uint32_t)nic.Read(0x14, 4);
+    CHECK((eerd & 0x10) && ((eerd >> 16) & 0xFFFF) == 0x5452, "e1000: EERD MAC word0 done");
+    uint32_t sum = 0;
+    for (int a = 0; a <= 0x0D; ++a) {
+        nic.Write(0x14, 4, 1 | ((uint32_t)a << 8));
+        sum += (uint32_t)(nic.Read(0x14, 4) >> 16) & 0xFFFF;
+    }
+    CHECK((sum & 0xFFFF) == 0xBABA, "e1000: EEPROM checksum 0xBABA");
+
+    // MDIC PHY BMSR link
+    nic.Write(0x20, 4, (2u << 26) | (1u << 21) | (1u << 16));
+    uint32_t mdic = (uint32_t)nic.Read(0x20, 4);
+    CHECK((mdic & (1u << 28)) && (mdic & 4), "e1000: MDIC BMSR ready+link");
+
+    // RX ring: 8 descriptors, buffers 2048
+    const uint64_t RXR = 0x300000, RXB = 0x301000, TXR = 0x310000, TXB = 0x311000;
+    for (int i = 0; i < 8; ++i) Wr64(mem, RXR + i * 16, RXB + i * 2048);
+    nic.Write(0x2800, 4, (uint32_t)RXR); nic.Write(0x2804, 4, 0);
+    nic.Write(0x2808, 4, 8 * 16);
+    nic.Write(0x2810, 4, 0); nic.Write(0x2818, 4, 7);
+    nic.Write(0xD0, 4, 0xFFFFFFFFu); // IMS all
+    nic.Write(0x100, 4, (1u << 1) | (1u << 15)); // RCTL EN|BAM
+
+    std::vector<uint8_t> frame(60, 0xAB);
+    std::memcpy(frame.data(), mac.data(), 6);
+    CHECK(nic.InjectRx(frame.data(), frame.size()), "e1000: RX unicast accepted");
+    CHECK(Rd16(mem, RXR + 8) == 60 && (Rd8(mem, RXR + 12) & 3) == 3,
+          "e1000: RX desc len + DD|EOP");
+    CHECK(Rd8(mem, RXB + 20) == 0xAB, "e1000: RX payload in guest buffer");
+    CHECK(nic.Read(0x2810, 4) == 1, "e1000: RDH advanced");
+    CHECK(irq.level[13], "e1000: IRQ on RX (IMS set)");
+    uint32_t icr = (uint32_t)nic.Read(0xC0, 4);
+    CHECK((icr & (1u << 7)) != 0, "e1000: ICR RXT0");
+    CHECK(!irq.level[13], "e1000: ICR read clears IRQ");
+
+    std::vector<uint8_t> foreign(60, 0);
+    uint8_t other[6] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55};
+    std::memcpy(foreign.data(), other, 6);
+    CHECK(!nic.InjectRx(foreign.data(), foreign.size()), "e1000: foreign unicast filtered");
+    std::vector<uint8_t> bcast(60, 0);
+    std::memset(bcast.data(), 0xFF, 6);
+    CHECK(nic.InjectRx(bcast.data(), bcast.size()), "e1000: broadcast accepted with BAM");
+    nic.Read(0xC0, 4);
+
+    // TX one frame; backend reply lands in RX ring
+    std::vector<uint8_t> tx(64, 0xCD);
+    std::memset(tx.data(), 0xFF, 6);
+    std::memcpy(tx.data() + 6, mac.data(), 6);
+    mem.Write(TXB, tx.data(), tx.size());
+    Wr64(mem, TXR, TXB);
+    Wr32(mem, TXR + 8, (uint32_t)tx.size() | ((1u | 2u | 8u) << 24)); // len + cmd EOP|IFCS|RS
+    Wr32(mem, TXR + 12, 0);
+    nic.Write(0x3800, 4, (uint32_t)TXR); nic.Write(0x3804, 4, 0);
+    nic.Write(0x3808, 4, 8 * 16);
+    nic.Write(0x3810, 4, 0);
+    nic.Write(0x400, 4, (1u << 1) | (1u << 3)); // TCTL EN|PSP
+    uint32_t rdh_before = (uint32_t)nic.Read(0x2810, 4);
+    nic.Write(0x3818, 4, 1); // TDT
+    CHECK(captured == tx, "e1000: TX frame reached backend intact");
+    CHECK(nic.Read(0x3810, 4) == 1, "e1000: TDH advanced");
+    CHECK((Rd8(mem, TXR + 12) & 1) != 0, "e1000: TX desc DD writeback");
+    CHECK(nic.Read(0x2810, 4) == rdh_before + 1, "e1000: backend reply delivered to RX");
+    icr = (uint32_t)nic.Read(0xC0, 4);
+    CHECK((icr & 1) != 0, "e1000: ICR TXDW");
+
+    // No backend: dropped + counted, not faked
+    E1000Nic nic2(mem, irq, 13, mac, nullptr);
+    Wr64(mem, TXR, TXB);
+    Wr32(mem, TXR + 8, 60 | ((1u | 8u) << 24));
+    Wr32(mem, TXR + 12, 0);
+    nic2.Write(0x3800, 4, (uint32_t)TXR); nic2.Write(0x3808, 4, 8 * 16);
+    nic2.Write(0x400, 4, 2);
+    nic2.Write(0x3818, 4, 1);
+    CHECK(nic2.TxDroppedNoBackend() == 1, "e1000: no-backend TX dropped+counted");
+
+    // Reset retains MAC, clears RCTL, link stays up
+    nic.Write(0x00, 4, 1u << 26);
+    CHECK(nic.Read(0x100, 4) == 0 && (nic.Read(0x08, 4) & 2) != 0 &&
+          nic.Read(0x5400, 4) == 0x4E005452u, "e1000: reset clears RCTL, keeps MAC/link");
+}
+
+int main() {
+    std::printf("=== NoWare AHCI/NVMe/e1000 device tests ===\n");
+    fs::path dir = fs::temp_directory_path() / "noware-test-devices";
+    fs::create_directories(dir);
+    TestAhci(dir);
+    TestNvme(dir);
+    TestE1000();
+    std::printf("=== %d passed, %d failed ===\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

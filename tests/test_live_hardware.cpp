@@ -3,6 +3,7 @@
 // PhysicalDrive path parsing, CoW isolation (base hash unchanged), exit codes.
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
+#include "noware/firmware_boot.h"
 #include "noware/block.h"
 
 #include <cstdio>
@@ -163,10 +164,12 @@ int main() {
         CHECK(cfg.firmware == noware::FirmwareMode::Uefi, "strict: UEFI");
         CHECK(cfg.enable_tpm2 && cfg.enable_secure_boot, "strict: TPM2 + Secure Boot requested");
         CHECK(!cfg.enable_balloon && !cfg.enable_vsock && !cfg.enable_virtio_fs &&
+              !cfg.enable_virtio_scsi &&
               !cfg.enable_vbox_guest && !cfg.enable_vmware_backdoor,
               "strict: no virtio/backdoors/shared folders");
-        CHECK(!cfg.enable_net, "strict: no virtio-net (e1000 gap, net off)");
-        CHECK(cfg.disks[0].bus == "ide", "strict: storage on IDE, not virtio");
+        CHECK(cfg.enable_net && cfg.net_device == "e1000",
+              "strict: real e1000 NIC, never virtio-net");
+        CHECK(cfg.disks[0].bus == "ahci", "strict: storage on real AHCI, not virtio/IDE");
         CHECK(cfg.disks[0].read_only && cfg.disks[0].use_cow_overlay,
               "strict: disk forced read-only + CoW");
         CHECK(cfg.memory_mb >= 2048 && cfg.vcpus >= 2, "strict: RAM/vCPU floors raised");
@@ -176,8 +179,14 @@ int main() {
             if (g.find("e1000") != std::string::npos) gap_nic = true;
             if (g.find("ahci") != std::string::npos) gap_storage = true;
         }
-        CHECK(gap_sb && gap_nic && gap_storage,
-              "strict: secure-boot/e1000/ahci gaps recorded, not faked");
+        CHECK(gap_sb && !gap_nic && !gap_storage,
+              "strict: AHCI/e1000 implemented (no gap); Secure Boot limits recorded");
+        CHECK(cfg.secure_boot_mode == "enforce",
+              "strict: Secure Boot enforcement ON by default");
+        bool sb_actual = false;
+        for (auto& d : a.actual_devices)
+            if (d.find("ENFORCED") != std::string::npos) sb_actual = true;
+        CHECK(sb_actual, "strict: actual devices say Secure Boot ENFORCED");
         CHECK(!a.actual_devices.empty(), "strict: actual devices listed");
     }
     {
@@ -185,12 +194,17 @@ int main() {
         AppliedProfile a = ApplyProfile(cfg, HardwareProfile::LegacyBios);
         bool gap = false;
         for (auto& g : a.gaps) if (g.find("legacy BIOS") != std::string::npos) gap = true;
-        CHECK(gap, "bios profile: missing BIOS mode is a recorded gap");
+        CHECK(gap, "bios profile: BIOS limits are a recorded gap");
+        CHECK(cfg.firmware == noware::FirmwareMode::LegacyBios,
+              "bios profile: real legacy BIOS mode, no silent UEFI fallback");
     }
     {
         noware::VmConfig cfg{}; cfg.memory_mb = 1024;
+        noware::DiskAttachment da{}; da.bus = "virtio-blk"; cfg.disks.push_back(da);
         ApplyProfile(cfg, HardwareProfile::Win11Ready);
         CHECK(cfg.memory_mb >= 4096 && cfg.enable_tpm2, "win11: 4GB + TPM2 floor");
+        CHECK(cfg.disks[0].bus == "nvme" && cfg.net_device == "e1000" && cfg.enable_net,
+              "win11: real NVMe + e1000 presented");
     }
 
     // ---- PhysicalDrive path parsing ----
@@ -352,6 +366,7 @@ int main() {
             {Verdict::HungBlack, "Would hang on bare metal"},
             {Verdict::TimeoutStillLoading, "Inconclusive"},
             {Verdict::StartFailed, "Inconclusive"},
+            {Verdict::SecureBootViolation, "Secure Boot on"},
         };
         for (auto& c : cases) {
             LiveTestReport r; r.verdict = c.v; r.furthest_stage = BootStage::Kernel;
@@ -663,6 +678,280 @@ int main() {
               "report json carries P1 fields");
         CHECK(ReportToText(r).find("delete-bcd") != std::string::npos,
               "report txt carries fault line");
+    }
+
+
+    // =====================================================================
+    // v2.6.0: devices per profile, Secure Boot gate, legacy BIOS
+    // =====================================================================
+    std::printf("--- v2.6.0 devices + Secure Boot + BIOS ---\n");
+    {
+        // Per-profile device presentation (multi-disk included).
+        const struct { HardwareProfile p; const char* bus; const char* nic;
+                       bool sb; } rows[] = {
+            {HardwareProfile::StrictBareMetal, "ahci", "e1000", true},
+            {HardwareProfile::MirrorThisPC, "nvme", "e1000", true},
+            {HardwareProfile::GenericUefi, "ahci", "e1000", false},
+            {HardwareProfile::Win11Ready, "nvme", "e1000", true},
+            {HardwareProfile::WinPeRecovery, "ahci", "e1000", false},
+            {HardwareProfile::Linux, "ahci", "e1000", false},
+            {HardwareProfile::LegacyBios, "ide", "e1000", false},
+        };
+        for (auto& row : rows) {
+            noware::VmConfig cfg{};
+            noware::DiskAttachment d1{}; d1.bus = "virtio-blk";
+            noware::DiskAttachment d2{}; d2.bus = "virtio-blk";
+            cfg.disks = {d1, d2};
+            ApplyProfile(cfg, row.p);
+            CHECK(cfg.disks[0].bus == row.bus && cfg.disks[1].bus == row.bus,
+                  (std::string("profile ") + ProfileCliName(row.p) +
+                   ": both disks on " + row.bus + " (multi-disk)").c_str());
+            CHECK(cfg.net_device == row.nic && cfg.enable_net,
+                  (std::string("profile ") + ProfileCliName(row.p) +
+                   ": NIC " + row.nic).c_str());
+            CHECK(cfg.enable_secure_boot == row.sb,
+                  (std::string("profile ") + ProfileCliName(row.p) +
+                   ": secure-boot flag").c_str());
+            CHECK(cfg.disks[0].read_only && cfg.disks[0].use_cow_overlay &&
+                  cfg.disks[1].read_only && cfg.disks[1].use_cow_overlay,
+                  (std::string("profile ") + ProfileCliName(row.p) +
+                   ": safety invariant both disks").c_str());
+        }
+    }
+    {
+        using namespace noware::fwboot;
+        // SHA-256 known vector.
+        CHECK(Sha256Hex((const uint8_t*)"abc", 3) ==
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "sha256(abc) known vector");
+        CHECK(Sha256Hex(nullptr, 0) ==
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "sha256(empty) known vector");
+        std::vector<uint8_t> img(2048, 'E'); // synthetic unsigned bootx64.efi
+        SecureBootStore store; // enforce, empty db/dbx
+        auto d1 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, false);
+        CHECK(!d1.allowed && d1.kind == SbDecisionKind::RefusedUnenrolled,
+              "secure boot: unsigned unenrolled image REFUSED");
+        CHECK(store.EnrollImage(img), "secure boot: enroll image hash in db");
+        auto d2 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, false);
+        CHECK(d2.allowed && d2.kind == SbDecisionKind::AllowedDbHash,
+              "secure boot: enrolled hash allowed");
+        CHECK(store.EnrollImage(img, true), "secure boot: revoke hash in dbx");
+        auto d3 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, false);
+        CHECK(!d3.allowed && d3.kind == SbDecisionKind::RefusedRevoked,
+              "secure boot: dbx wins over db (revoked refused)");
+        store.mode = SecureBootMode::SetupMode;
+        auto d4 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, false);
+        CHECK(d4.allowed, "secure boot: Setup Mode observes, allows");
+        store.mode = SecureBootMode::Off;
+        auto d5 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, false);
+        CHECK(d5.allowed && d5.kind == SbDecisionKind::AllowedOff,
+              "secure boot: off allows");
+        store.Clear(); store.mode = SecureBootMode::Enforce;
+        auto d6 = EvaluateSecureBoot(store, "EFI/Boot/bootx64.efi", img, true);
+        CHECK(d6.allowed && d6.kind == SbDecisionKind::AllowedHostTrusted,
+              "secure boot: host-trusted signed image allowed");
+        auto d7 = EvaluateSecureBoot(store, "x.efi", {}, false);
+        CHECK(!d7.allowed, "secure boot: empty image refused");
+        // Store serialize/deserialize roundtrip + file.
+        store.EnrollImage(img);
+        std::string text = store.Serialize();
+        SecureBootStore back;
+        std::string serr;
+        CHECK(back.Deserialize(text, &serr) && back.InDb(Sha256Hex(img)) &&
+              back.mode == SecureBootMode::Enforce,
+              "secure boot: store serialize/deserialize roundtrip");
+        CHECK(!back.Deserialize("junk", &serr),
+              "secure boot: bad store text rejected");
+        fs::path store_file = fs::temp_directory_path() / "noware_sb_store.txt";
+        CHECK(store.SaveToFile(store_file.string(), &serr),
+              "secure boot: store save to file");
+        SecureBootStore loaded;
+        CHECK(loaded.LoadFromFile(store_file.string(), &serr) &&
+              loaded.InDb(Sha256Hex(img)),
+              "secure boot: store load from file");
+        CHECK(!PeHasAuthenticode(img), "pe: synthetic image has no Authenticode");
+        // Verdict plumbing.
+        CHECK(VerdictExitCode(Verdict::SecureBootViolation) == 20,
+              "secure-boot-violation exit code 20");
+        Verdict v;
+        CHECK(ParseVerdictName("secure-boot", &v) &&
+              v == Verdict::SecureBootViolation, "parse verdict secure-boot");
+        CHECK(ClassifyText("Secure Boot Violation: invalid signature detected") ==
+              Verdict::SecureBootViolation,
+              "firmware refusal text -> secure-boot-violation");
+        // Fault scenario now supported.
+        FaultScenario f;
+        CHECK(ParseFault("secure-boot-revoked-shim", &f) &&
+              FindFault(f)->supported,
+              "fault secure-boot-revoked-shim supported in v2.6.0");
+        CHECK(FaultVerdictMatches(f, Verdict::SecureBootViolation),
+              "revoked-shim expected verdict = secure-boot-violation");
+    }
+    {
+        // ESP gate over the synthetic ESP image built above: bootx64.efi
+        // is 4096 'E' bytes, unsigned.
+        fs::path esp = fs::temp_directory_path() / "noware_p1_esp.raw";
+        std::string err;
+        uint64_t base_hash = HashFile(esp);
+        auto open_view = [&]() {
+            auto base = noware::blk::OpenDisk(W(esp), true,
+                                              noware::blk::DiskFormat::Auto, &err);
+            return noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+        };
+        {
+            auto view = open_view();
+            auto images = ScanEspBootImages(*view);
+            CHECK(!images.empty() && images[0].primary,
+                  "sb gate: ESP scan finds primary bootx64.efi");
+            noware::fwboot::SecureBootStore store; // enforce, empty
+            auto gate = EvaluateEspSecureBoot(*view, store, nullptr);
+            CHECK(gate.evaluated && gate.refused,
+                  "sb gate: unsigned bootx64 REFUSED (enforce, empty db)");
+            store.EnrollImage(images[0].bytes);
+            auto gate2 = EvaluateEspSecureBoot(*view, store, nullptr);
+            CHECK(gate2.evaluated && !gate2.refused,
+                  "sb gate: enrolled bootx64 allowed");
+            store.EnrollImage(images[0].bytes, true);
+            auto gate3 = EvaluateEspSecureBoot(*view, store, nullptr);
+            CHECK(gate3.refused, "sb gate: revoked (dbx) bootx64 refused");
+            store.mode = noware::fwboot::SecureBootMode::SetupMode;
+            auto gate4 = EvaluateEspSecureBoot(*view, store, nullptr);
+            CHECK(!gate4.refused, "sb gate: Setup Mode allows revoked (observe)");
+        }
+        CHECK(HashFile(esp) == base_hash, "BASE HASH UNCHANGED after SB gate");
+    }
+    {
+        // Legacy BIOS: synthetic MBR that prints via INT 10h + COM1, reads
+        // sector 2 via INT 13h EDD, checks signature, halts.
+        // Boot code (hand-assembled):
+        //   xor ax,ax; mov ds,ax; mov es,ax; mov ss,ax; mov sp,0x7C00
+        //   mov si,msg; loop: lodsb; or al,al; jz read; mov ah,0x0E;
+        //   int 0x10; jmp loop
+        //   read: mov ah,0x42; mov dl,0x80; mov si,packet; int 0x13; jc fail
+        //   cmp byte [0x8000],'N'; jne fail; mov si,okmsg; print; hlt
+        //   fail: mov si,failmsg; print; hlt
+        std::vector<uint8_t> img(64 * 512, 0);
+        auto put = [&](size_t o, std::initializer_list<uint8_t> bs) {
+            for (uint8_t b : bs) img[o++] = b;
+            return o;
+        };
+        size_t o = 0;
+        o = put(o, {0x31,0xC0, 0x8E,0xD8, 0x8E,0xC0, 0x8E,0xD0,
+                    0xBC,0x00,0x7C});                    // setup, sp=7C00
+        size_t mov_si_msg = o; o = put(o, {0xBE,0,0});   // mov si,msg (patch)
+        size_t print_loop = o;
+        o = put(o, {0xAC, 0x08,0xC0, 0x74,0x06, 0xB4,0x0E, 0xCD,0x10,
+                    0xEB,0xF5});                         // lodsb/or/jz+6/teletype/jmp
+        // read sector 2 (LBA1) to 0000:8000 via EDD
+        o = put(o, {0xB4,0x42, 0xB2,0x80});              // mov ah,42; mov dl,80
+        size_t mov_si_pkt = o; o = put(o, {0xBE,0,0});   // mov si,packet
+        o = put(o, {0xCD,0x13, 0x72,0x0C});              // int13; jc fail
+        o = put(o, {0x80,0x3E,0x00,0x80,'N', 0x75,0x05});// cmp byte[8000],'N'; jne fail
+        size_t mov_si_ok = o; o = put(o, {0xBE,0,0});    // mov si,okmsg
+        o = put(o, {0xEB,0x00});                         // jmp print2 (patch)
+        size_t jmp_print2 = o - 1;
+        size_t fail_at = o;
+        size_t mov_si_fail = o; o = put(o, {0xBE,0,0});  // mov si,failmsg
+        size_t print2 = o;
+        o = put(o, {0xAC, 0x08,0xC0, 0x74,0x06, 0xB4,0x0E, 0xCD,0x10,
+                    0xEB,0xF5, 0xF4});                   // print loop + hlt
+        size_t msg_at = o;
+        const char* msg = "BIOS-MBR-OK ";
+        std::memcpy(&img[o], msg, std::strlen(msg) + 1); o += std::strlen(msg) + 1;
+        size_t ok_at = o;
+        const char* okmsg = "EDD-READ-OK";
+        std::memcpy(&img[o], okmsg, std::strlen(okmsg) + 1); o += std::strlen(okmsg) + 1;
+        size_t failmsg_at = o;
+        const char* failmsg = "BIOS-FAIL";
+        std::memcpy(&img[o], failmsg, std::strlen(failmsg) + 1); o += std::strlen(failmsg) + 1;
+        size_t pkt_at = o;
+        img[o] = 16; img[o + 2] = 1;                    // packet size, count=1
+        img[o + 4] = 0x00; img[o + 5] = 0x80;           // buffer 0000:8000
+        img[o + 8] = 1;                                 // LBA 1
+        o += 16;
+        auto patch16 = [&](size_t at, uint16_t v) {
+            img[at + 1] = v & 0xFF; img[at + 2] = v >> 8;
+        };
+        patch16(mov_si_msg, (uint16_t)(0x7C00 + msg_at));
+        patch16(mov_si_pkt, (uint16_t)(0x7C00 + pkt_at));
+        patch16(mov_si_ok, (uint16_t)(0x7C00 + ok_at));
+        patch16(mov_si_fail, (uint16_t)(0x7C00 + failmsg_at));
+        img[jmp_print2] = (uint8_t)(print2 - (jmp_print2 + 1));
+        (void)print_loop; (void)fail_at;
+        img[446] = 0x80; img[446 + 4] = 0x83;           // active Linux partition
+        img[510] = 0x55; img[511] = 0xAA;
+        std::memcpy(&img[512], "NOWARE-SECTOR2", 14);
+        fs::path bios_img = fs::temp_directory_path() / "noware_bios_mbr.raw";
+        { std::ofstream f(bios_img, std::ios::binary);
+          f.write((const char*)img.data(), (std::streamsize)img.size()); }
+        uint64_t base_hash = HashFile(bios_img);
+        std::string err;
+        auto base = noware::blk::OpenDisk(W(bios_img), true,
+                                          noware::blk::DiskFormat::Auto, &err);
+        auto cow = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+        BiosBootResult br = RunLegacyBiosBoot(*cow, false);
+        CHECK(br.started, "bios: MBR boot sector started");
+        CHECK(br.vga_text.find("BIOS-MBR-OK") != std::string::npos,
+              "bios: INT 10h teletype text captured");
+        CHECK(br.vga_text.find("EDD-READ-OK") != std::string::npos,
+              "bios: INT 13h EDD read of sector 2 verified by guest");
+        CHECK(br.disk_reads >= 1, "bios: INT 13h reads counted");
+        CHECK(HashFile(bios_img) == base_hash,
+              "BASE HASH UNCHANGED after BIOS boot");
+        // Non-bootable disk: honest no-signature result.
+        std::vector<uint8_t> blank(16 * 512, 0);
+        fs::path blank_img = fs::temp_directory_path() / "noware_bios_blank.raw";
+        { std::ofstream f(blank_img, std::ios::binary);
+          f.write((const char*)blank.data(), (std::streamsize)blank.size()); }
+        auto b2 = noware::blk::OpenDisk(W(blank_img), true,
+                                        noware::blk::DiskFormat::Auto, &err);
+        auto c2 = noware::blk::OpenCowOverlay(std::move(b2), L"", 65536, &err);
+        BiosBootResult br2 = RunLegacyBiosBoot(*c2, false);
+        CHECK(!br2.started &&
+              br2.detail.find("55 AA") != std::string::npos,
+              "bios: no boot signature reported honestly");
+    }
+    {
+        // El Torito parse + BIOS ISO boot (no-emulation).
+        std::vector<uint8_t> iso(32 * 2048, 0);
+        auto cd = [&](int lba) { return &iso[(size_t)lba * 2048]; };
+        uint8_t* brvd = cd(17);
+        brvd[0] = 0; std::memcpy(brvd + 1, "CD001", 5); brvd[6] = 1;
+        std::memcpy(brvd + 7, "EL TORITO SPECIFICATION", 23);
+        brvd[0x47] = 20; // catalog LBA 20
+        uint8_t* cat = cd(20);
+        cat[0] = 1; cat[1] = 0; // validation, x86
+        cat[30] = 0x55; cat[31] = 0xAA;
+        uint32_t sum = 0;
+        for (int i = 0; i < 16; ++i) sum += cat[i*2] | (cat[i*2+1] << 8);
+        uint16_t fix = (uint16_t)(0 - (sum & 0xFFFF));
+        cat[28] = fix & 0xFF; cat[29] = fix >> 8;
+        uint8_t* e = cat + 32;
+        e[0] = 0x88; e[1] = 0; // bootable, no-emulation
+        e[6] = 4;              // 4 virtual sectors
+        e[8] = 21;             // load LBA 21
+        // Boot image at LBA21: print "ISO-BIOS-OK" via INT10, hlt.
+        uint8_t* boot = cd(21);
+        const uint8_t code[] = {0x31,0xC0,0x8E,0xD8,0xBE,0x18,0x7C,
+                                0xAC,0x08,0xC0,0x74,0x06,0xB4,0x0E,0xCD,0x10,
+                                0xEB,0xF5,0xF4,0x90,0x90,0x90,0x90,0x90};
+        std::memcpy(boot, code, sizeof(code));
+        std::memcpy(boot + 0x18, "ISO-BIOS-OK", 12);
+        boot[510] = 0x55; boot[511] = 0xAA;
+        fs::path iso_path = fs::temp_directory_path() / "noware_bios.iso";
+        { std::ofstream f(iso_path, std::ios::binary);
+          f.write((const char*)iso.data(), (std::streamsize)iso.size()); }
+        std::string err;
+        auto base = noware::blk::OpenDisk(W(iso_path), true,
+                                          noware::blk::DiskFormat::Auto, &err);
+        auto cow = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+        BiosBootResult br = RunLegacyBiosBoot(*cow, true);
+        CHECK(br.started, "bios iso: El Torito boot image started");
+        CHECK(br.vga_text.find("ISO-BIOS-OK") != std::string::npos,
+              "bios iso: El Torito no-emulation text captured");
+        CHECK(br.detail.find("El Torito") != std::string::npos,
+              "bios iso: detail names El Torito path");
     }
 
     std::printf("=== live_hardware: %d pass, %d fail ===\n", g_pass, g_fail);
