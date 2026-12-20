@@ -230,3 +230,23 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+<!-- latest-release:start -->
+## Latest release: NoWare v2.6.1 — Driver compiled (x64/x86) + XP edition
+
+Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.6.1)
+
+Downloads:
+- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/6ec2921e50fd67dd231026e3169d7094/SHA256SUMS.txt)
+- [RELEASE-NOTES-v2.6.1.md](https://gitlab.com/-/project/90210031/uploads/9bc2b8ba41af7881417b49c3bd8cb23b/RELEASE-NOTES-v2.6.1.md)
+- [NoWare-v2.6.1-source.zip](https://gitlab.com/-/project/90210031/uploads/935b23f8f56f423c7a54fe73a2e8eac1/NoWare-v2.6.1-source.zip)
+- [NoWare-v2.6.1-XP.exe](https://gitlab.com/-/project/90210031/uploads/568e6d9c1e40b1968b961abab33ccd26/NoWare-v2.6.1-XP.exe)
+- [NoWare-v2.6.1-XP-Portable.zip](https://gitlab.com/-/project/90210031/uploads/5eed86d296ee8f554381d0cea3bfa948/NoWare-v2.6.1-XP-Portable.zip)
+- [NoWare-v2.6.1-x86.exe](https://gitlab.com/-/project/90210031/uploads/e076bb389d7956cc748bff280549978a/NoWare-v2.6.1-x86.exe)
+- [NoWare-v2.6.1-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/92e7fa251d0ff2e4edbd98eff125d478/NoWare-v2.6.1-x86-Portable.zip)
+- [NoWare-v2.6.1-x64.exe](https://gitlab.com/-/project/90210031/uploads/c5b66c4ce55590a4f3f2edbd1a85cd7d/NoWare-v2.6.1-x64.exe)
+- [NoWare-v2.6.1-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/3e38f7cf0ece86012c314ffb8ce31068/NoWare-v2.6.1-x64-Portable.zip)
+- [NoWare-v2.6.1-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/9a74d24073bbd491019bd3b72440dbb5/NoWare-v2.6.1-Setup-x86.exe)
+- [NoWare-v2.6.1-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/ee552b12b10d1b83e5511ef2d1bd7387/NoWare-v2.6.1-Setup-x64.exe)
+
+<!-- latest-release:end -->
