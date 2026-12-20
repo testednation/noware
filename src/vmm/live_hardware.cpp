@@ -666,6 +666,33 @@ std::string ReportToJson(const LiveTestReport& r) {
     }
     if (!r.errors.empty()) o += "\n  ";
     o += "],\n";
+    if (!r.second_target.empty()) {
+        o += "  \"second_target\": \"" + JsonEscape(r.second_target) + "\",\n";
+        o += "  \"second_target_detail\": \"" + JsonEscape(r.second_target_detail) + "\",\n";
+        o += std::string("  \"second_target_is_system_disk\": ") +
+             (r.second_target_is_system_disk ? "true" : "false") + ",\n";
+    }
+    if (!r.fault_scenario.empty()) {
+        o += "  \"fault_scenario\": \"" + JsonEscape(r.fault_scenario) + "\",\n";
+        o += "  \"fault_detail\": \"" + JsonEscape(r.fault_detail) + "\",\n";
+        o += "  \"fault_expected\": \"" + JsonEscape(r.fault_expected) + "\",\n";
+        o += std::string("  \"fault_unsupported\": ") + (r.fault_unsupported ? "true" : "false") + ",\n";
+        o += std::string("  \"fault_matches_expected\": ") + (r.fault_matches_expected ? "true" : "false") + ",\n";
+    }
+    if (r.golden_diff_percent >= 0) {
+        o += "  \"golden_path\": \"" + JsonEscape(r.golden_path) + "\",\n";
+        o += "  \"golden_diff_percent\": " + std::to_string(r.golden_diff_percent) + ",\n";
+        o += "  \"golden_threshold_percent\": " + std::to_string(r.golden_threshold_percent) + ",\n";
+        o += std::string("  \"golden_exceeded\": ") + (r.golden_exceeded ? "true" : "false") + ",\n";
+        o += "  \"golden_diff_bmp\": \"" + JsonEscape(r.golden_diff_bmp) + "\",\n";
+    }
+    if (!r.baseline_path.empty()) {
+        o += "  \"baseline_path\": \"" + JsonEscape(r.baseline_path) + "\",\n";
+        o += std::string("  \"baseline_regression\": ") + (r.baseline_regression ? "true" : "false") + ",\n";
+        o += "  \"baseline_lines\": " + JsonStrArray(r.baseline_lines, "  ") + ",\n";
+    }
+    if (!r.extracted_logs.empty())
+        o += "  \"extracted_logs\": " + JsonStrArray(r.extracted_logs, "  ") + ",\n";
     o += "  \"warnings\": " + JsonStrArray(r.warnings, "  ") + ",\n";
     o += "  \"recommendations\": " + JsonStrArray(r.recommendations, "  ") + ",\n";
     o += "  \"serial_tail\": \"" + JsonEscape(r.serial_tail) + "\"\n";
@@ -723,6 +750,34 @@ std::string ReportToText(const LiveTestReport& r) {
     if (!r.screenshots.empty()) {
         o += "\nScreenshots:\n";
         for (const auto& s : r.screenshots) o += "  - " + s + "\n";
+    }
+    if (!r.second_target.empty())
+        o += "Second target : " + r.second_target + " (" + r.second_target_detail + ")" +
+             (r.second_target_is_system_disk ? " [RUNNING SYSTEM DISK]" : "") + "\n";
+    if (!r.fault_scenario.empty()) {
+        o += "\nFault injection (overlay/config only, base never written):\n";
+        o += "  scenario: " + r.fault_scenario + (r.fault_unsupported ? " [UNSUPPORTED]" : "") + "\n";
+        o += "  applied : " + r.fault_detail + "\n";
+        o += "  expected: " + r.fault_expected + "\n";
+        o += std::string("  actual verdict matches expected: ") +
+             (r.fault_matches_expected ? "yes" : "NO") + "\n";
+    }
+    if (r.golden_diff_percent >= 0) {
+        std::snprintf(buf, sizeof buf,
+                      "\nGolden screenshot: %.3f%% pixels differ from %s (threshold %.3f%%)%s\n",
+                      r.golden_diff_percent, r.golden_path.c_str(),
+                      r.golden_threshold_percent,
+                      r.golden_exceeded ? "  <-- EXCEEDED" : "");
+        o += buf;
+        if (!r.golden_diff_bmp.empty()) o += "  diff image: " + r.golden_diff_bmp + "\n";
+    }
+    if (!r.baseline_path.empty()) {
+        o += "\nBoot-time baseline (" + r.baseline_path + "):\n";
+        for (const auto& l : r.baseline_lines) o += "  " + l + "\n";
+    }
+    if (!r.extracted_logs.empty()) {
+        o += "\nExtracted logs:\n";
+        for (const auto& l : r.extracted_logs) o += "  - " + l + "\n";
     }
     if (!r.warnings.empty()) {
         o += "\nWarnings:\n";
