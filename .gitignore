@@ -25,3 +25,4 @@ vms/
 hypercore/
 dr_replicas/
 build-mingw/
+build-test/

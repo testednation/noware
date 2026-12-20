@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.5.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,14 +19,31 @@ add_library(noware_blk STATIC
 target_include_directories(noware_blk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # Live Hardware Boot Test core (portable classifier/profiles/report; v2.4.0)
-add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp)
+add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/accel/soft_x86_accel.cpp)
 target_include_directories(noware_livehw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_livehw PUBLIC noware_blk)
+if(WIN32)
+    target_link_libraries(noware_livehw PUBLIC wintrust)
+endif()
+
+# Real PC-class devices: AHCI + NVMe + e1000 (portable register models)
+add_library(noware_devices STATIC
+    src/vmm/devices_ahci.cpp
+    src/vmm/devices_nvme.cpp
+    src/vmm/devices_e1000.cpp
+    src/vmm/memory_bus.cpp
+)
+target_include_directories(noware_devices PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(noware_devices PUBLIC noware_blk)
 
 enable_testing()
 add_executable(test_live_hardware tests/test_live_hardware.cpp)
 target_link_libraries(test_live_hardware PRIVATE noware_livehw)
 add_test(NAME live_hardware COMMAND test_live_hardware)
+
+add_executable(test_devices tests/test_devices.cpp)
+target_link_libraries(test_devices PRIVATE noware_devices noware_livehw)
+add_test(NAME devices COMMAND test_devices)
 
 if(APPLE)
     enable_language(OBJCXX)
