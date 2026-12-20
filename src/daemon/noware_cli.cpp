@@ -4,6 +4,7 @@
 #include "noware/ipc.h"
 #include "noware/v13_features.h"
 #include "noware/live_hardware.h"
+#include "noware/live_p1.h"
 #include "noware/block.h"
 #include <chrono>
 #include <mutex>
@@ -17,19 +18,34 @@ static void PrintUsage() {
         "  noware-cli status                   Show Ring-0 VT-x/EPT & WHPX status\n"
         "  noware-cli run [--mem MB] [--vcpus N] [--disk PATH] [--kernel BZIMAGE] [--initrd PATH] [--seconds N]\n"
         "  noware-cli ping                     Ping running nowared daemon\n"
-        "  noware-cli list-disks               List physical disks (\\.\PhysicalDriveN, read-only probe)\n"
-        "  noware-cli live-test (--disk \\.\PhysicalDriveN | --image PATH)\n"
+        "  noware-cli list-disks               List physical disks (\\\\.\\PhysicalDriveN, read-only probe)\n"
+        "  noware-cli bare-metal (--image PATH | --disk \\\\.\\PhysicalDriveN)\n"
+        "                       One-click: boot like a real PC (strict profile), plain verdict.\n"
+        "  noware-cli live-test (--disk \\\\.\\PhysicalDriveN | --image PATH)\n"
+        "                       [--disk2 \\\\.\\PhysicalDriveN | --image2 PATH]\n"
         "                       [--profile strict|mirror|uefi|bios|win11|winpe|linux]\n"
+        "                       [--profiles strict,mirror,uefi,win11]  (A/B matrix)\n"
         "                       [--seconds N] [--mem MB] [--vcpus N] [--report DIR]\n"
         "                       [--screenshot PATH] [--keep-overlay PATH]\n"
         "                       [--fail-on bsod,recovery,hang,panic,bootloader,no-boot,bitlocker,timeout]\n"
+        "                       [--fault NAME]  overlay/config-only fault injection\n"
+        "                                       (live-test --help lists scenarios)\n"
+        "                       [--golden BMP] [--golden-threshold PCT]\n"
+        "                       [--baseline report.json] [--max-slowdown 20%]\n"
+        "                       [--extract-logs DIR] [--json-stdout] [--quiet-serial]\n"
+        "                       [--junit FILE]\n"
         "                       Boot the target as bare-metal hardware would (read-only +\n"
         "                       CoW overlay, real disk never written), catch boot errors,\n"
-        "                       write JSON+txt report, exit code per verdict (0=pass).\n");
+        "                       write JSON+txt report, exit code per verdict (0=pass,\n"
+        "                       19=golden/regression, 2=usage).\n");
 }
 
 
-// ---- Live Hardware Boot Test (v2.4.0) -------------------------------------
+// ---- Live Hardware Boot Test (v2.4.0; P1 slices v2.5.0) ------------------
+// Safety invariant: targets are opened READ-ONLY, guest writes and fault
+// injection go only to the CoW overlay, and there is no flag to write the
+// real disk. Exit codes: verdict codes 0/10-18, 19 = golden-diff exceeded
+// or boot-time regression vs baseline (verdict itself passed), 2 = usage.
 static std::string WideToUtf8Cli(const std::wstring& s) {
     if (s.empty()) return "";
     int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
@@ -69,133 +85,225 @@ static int CmdListDisks() {
                         "               inconsistent. Prefer a USB/offline disk.\n");
     }
     std::printf("\nExample: noware-cli live-test --disk \\\\.\\PhysicalDrive1 --profile strict --seconds 120\n");
+    std::printf("Matrix : noware-cli live-test --disk \\\\.\\PhysicalDrive1 --profiles strict,mirror,uefi,win11\n");
     return 0;
 }
 
-static int CmdLiveTest(int argc, wchar_t** argv) {
-    using namespace noware::livehw;
-    std::wstring disk_path, image_path, report_dir, screenshot_path, keep_overlay;
-    HardwareProfile profile = HardwareProfile::StrictBareMetal;
+struct LiveTestOptions {
+    std::wstring disk_path, image_path;
+    std::wstring disk2_path, image2_path;
+    std::wstring report_dir, screenshot_path, keep_overlay;
+    std::wstring golden_path, baseline_path, extract_dir, junit_path;
     int seconds = 120;
-    uint64_t mem_mb = 0;   // 0 = profile floor
+    uint64_t mem_mb = 0;
     uint32_t vcpus = 0;
     std::string fail_on_csv;
-    for (int i = 2; i < argc; ++i) {
-        std::wstring a = argv[i];
-        auto next = [&]() -> std::wstring { return (i + 1 < argc) ? argv[++i] : L""; };
-        if (a == L"--disk") disk_path = next();
-        else if (a == L"--image") image_path = next();
-        else if (a == L"--profile") {
-            std::string p = WideToUtf8Cli(next());
-            if (!ParseProfile(p, &profile)) {
-                std::fprintf(stderr, "live-test: unknown --profile '%s' (strict|mirror|uefi|bios|win11|winpe|linux)\n", p.c_str());
-                return 2;
-            }
-        }
-        else if (a == L"--seconds") seconds = _wtoi(next().c_str());
-        else if (a == L"--mem") mem_mb = (uint64_t)_wtoi(next().c_str());
-        else if (a == L"--vcpus") vcpus = (uint32_t)_wtoi(next().c_str());
-        else if (a == L"--report") report_dir = next();
-        else if (a == L"--screenshot") screenshot_path = next();
-        else if (a == L"--keep-overlay") keep_overlay = next();
-        else if (a == L"--fail-on") fail_on_csv = WideToUtf8Cli(next());
-        else {
-            std::fprintf(stderr, "live-test: unknown option %ls\n", a.c_str());
-            return 2;
-        }
-    }
-    if (disk_path.empty() == image_path.empty()) {
-        std::fprintf(stderr,
-            "live-test: give exactly one of --disk \\\\.\\PhysicalDriveN or --image PATH\n"
-            "  noware-cli list-disks   (see physical disks)\n");
-        return 2;
-    }
-    if (seconds < 5) seconds = 5;
-    if (seconds > 3600) seconds = 3600;
-    bool fail_on_ok = true;
-    auto fail_on = ParseFailOn(fail_on_csv, &fail_on_ok);
-    if (!fail_on_ok) {
-        std::fprintf(stderr, "live-test: unknown verdict in --fail-on '%s' (bsod,recovery,hang,panic,bootloader,no-boot,bitlocker,timeout)\n",
-                     fail_on_csv.c_str());
-        return 2;
-    }
+    std::string fault_name;
+    double golden_threshold = 1.0;
+    double max_slowdown = 20.0;
+    bool json_stdout = false;
+    bool bare_metal = false;  // plain-language front-end (bare-metal cmd)
+    bool quiet_serial = false;
+};
 
-    LiveTestReport report;
-    report.profile = profile;
-    std::wstring target = disk_path.empty() ? image_path : disk_path;
-    report.target = WideToUtf8Cli(target);
-    report.target_kind = disk_path.empty() ? "image" : "physical-disk";
-
-    // Probe the target read-only first: detail + system-disk warning, and a
-    // clean start-failed verdict instead of a mysterious VM error.
-    std::string probe_err;
+static bool ProbeTarget(const std::wstring& disk_path, const std::wstring& image_path,
+                        std::string* detail, bool* is_system, std::string* err) {
+    *is_system = false;
     if (!disk_path.empty()) {
-        int n = ParsePhysicalDrivePath(disk_path);
-        if (n < 0) {
-            std::fprintf(stderr, "live-test: --disk must look like \\\\.\\PhysicalDrive1 (see list-disks)\n");
-            return 2;
-        }
-        PhysicalDiskInfo info;
-        if (!ProbePhysicalDisk(n, &info, &probe_err)) {
-            std::fprintf(stderr, "live-test: cannot probe %ls: %s\n", disk_path.c_str(), probe_err.c_str());
-            report.verdict = Verdict::StartFailed;
-            report.warnings.push_back(probe_err);
-            report.recommendations = RecommendationsFor(report.verdict, report.errors);
-            if (!report_dir.empty()) WriteReportFiles(WideToUtf8Cli(report_dir), report, nullptr);
-            return VerdictExitCode(report.verdict);
-        }
-        report.target_is_system_disk = info.is_system_disk || info.is_boot_disk;
-        char detail[512];
-        std::snprintf(detail, sizeof detail, "%s bus=%s%s %.1f GiB sector=%u serial=%s",
+        int n = noware::livehw::ParsePhysicalDrivePath(disk_path);
+        if (n < 0) { *err = "--disk must look like \\\\.\\PhysicalDrive1 (see list-disks)"; return false; }
+        noware::livehw::PhysicalDiskInfo info;
+        if (!noware::livehw::ProbePhysicalDisk(n, &info, err)) return false;
+        *is_system = info.is_system_disk || info.is_boot_disk;
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "%s bus=%s%s %.1f GiB sector=%u serial=%s",
                       info.model.c_str(), info.bus.c_str(),
                       info.removable ? " removable" : "",
                       info.size_bytes / 1073741824.0, info.sector_size,
                       info.serial.c_str());
-        report.target_detail = detail;
-        if (report.target_is_system_disk)
-            report.warnings.push_back(
-                "Target is the running system/boot disk: opened read-only and never written, "
-                "but the host OS keeps writing during the test so the snapshot can be "
-                "inconsistent; prefer a USB/offline disk for a trustworthy verdict.");
-    } else {
-        auto probe = noware::blk::OpenDisk(image_path, true, noware::blk::DiskFormat::Auto, &probe_err);
-        if (!probe) {
-            std::fprintf(stderr, "live-test: cannot open image %ls read-only: %s\n",
-                         image_path.c_str(), probe_err.c_str());
+        *detail = buf;
+        return true;
+    }
+    auto probe = noware::blk::OpenDisk(image_path, true, noware::blk::DiskFormat::Auto, err);
+    if (!probe) return false;
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "format=%s subtype=%s %.1f GiB sector=%u",
+                  noware::blk::FormatName(probe->Info().format),
+                  probe->Info().subtype.c_str(),
+                  probe->SizeBytes() / 1073741824.0, probe->SectorSize());
+    *detail = buf;
+    return true;
+}
+
+static bool IsIsoPath(const std::wstring& p) {
+    std::wstring low = p;
+    for (auto& c : low) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
+    return low.size() > 4 && low.substr(low.size() - 4) == L".iso";
+}
+
+static bool RunOneLiveTest(const LiveTestOptions& o,
+                           noware::livehw::HardwareProfile profile,
+                           noware::livehw::LiveTestReport* report_out,
+                           FILE* out) {
+    using namespace noware::livehw;
+    LiveTestReport& report = *report_out;
+    report = LiveTestReport{};
+    report.profile = profile;
+    std::wstring target = o.disk_path.empty() ? o.image_path : o.disk_path;
+    std::wstring target2 = o.disk2_path.empty() ? o.image2_path : o.disk2_path;
+    report.target = WideToUtf8Cli(target);
+    report.target_kind = o.disk_path.empty() ? "image" : "physical-disk";
+    if (!target2.empty()) report.second_target = WideToUtf8Cli(target2);
+
+    std::string probe_err;
+    if (!ProbeTarget(o.disk_path, o.image_path, &report.target_detail,
+                     &report.target_is_system_disk, &probe_err)) {
+        std::fprintf(stderr, "live-test: cannot probe target: %s\n", probe_err.c_str());
+        report.verdict = Verdict::StartFailed;
+        report.warnings.push_back(probe_err);
+        report.recommendations = RecommendationsFor(report.verdict, report.errors);
+        return false;
+    }
+    if (report.target_is_system_disk)
+        report.warnings.push_back(
+            "Target is the running system/boot disk: opened read-only and never written, "
+            "but the host OS keeps writing during the test so the snapshot can be "
+            "inconsistent; prefer a USB/offline disk for a trustworthy verdict.");
+    if (!target2.empty()) {
+        if (!ProbeTarget(o.disk2_path, o.image2_path, &report.second_target_detail,
+                         &report.second_target_is_system_disk, &probe_err)) {
+            std::fprintf(stderr, "live-test: cannot probe second target: %s\n", probe_err.c_str());
             report.verdict = Verdict::StartFailed;
-            report.warnings.push_back(probe_err);
+            report.warnings.push_back("second target: " + probe_err);
             report.recommendations = RecommendationsFor(report.verdict, report.errors);
-            if (!report_dir.empty()) WriteReportFiles(WideToUtf8Cli(report_dir), report, nullptr);
-            return VerdictExitCode(report.verdict);
+            return false;
         }
-        char detail[256];
-        std::snprintf(detail, sizeof detail, "format=%s subtype=%s %.1f GiB sector=%u",
-                      noware::blk::FormatName(probe->Info().format),
-                      probe->Info().subtype.c_str(),
-                      probe->SizeBytes() / 1073741824.0, probe->SectorSize());
-        report.target_detail = detail;
+        if (report.second_target_is_system_disk)
+            report.warnings.push_back(
+                "Second target is the running system/boot disk (read-only + CoW, "
+                "snapshot may be inconsistent).");
+    }
+
+    FaultScenario fault = FaultScenario::None;
+    const FaultInfo* fault_info = nullptr;
+    if (!o.fault_name.empty()) {
+        if (!ParseFault(o.fault_name, &fault) || fault == FaultScenario::None) {
+            std::fprintf(stderr, "live-test: unknown --fault '%s'\n%s",
+                         o.fault_name.c_str(), FaultHelpText().c_str());
+            report.verdict = Verdict::StartFailed;
+            return false;
+        }
+        fault_info = FindFault(fault);
+        report.fault_scenario = fault_info->cli_name;
+        report.fault_expected = fault_info->expected_text;
+        report.fault_unsupported = !fault_info->supported;
+        if (!fault_info->supported) {
+            report.fault_detail = std::string("unsupported: ") + fault_info->unsupported_reason;
+            std::fprintf(stderr, "live-test: --fault %s is unsupported: %s\n",
+                         fault_info->cli_name, fault_info->unsupported_reason);
+            report.verdict = Verdict::StartFailed;
+            report.warnings.push_back(report.fault_detail);
+            report.recommendations = RecommendationsFor(report.verdict, report.errors);
+            return false;
+        }
+        bool is_config_fault = fault == FaultScenario::LowRam ||
+                               fault == FaultScenario::SingleVcpu ||
+                               fault == FaultScenario::RtcSkew;
+        if (!is_config_fault) {
+            if (IsIsoPath(target)) {
+                report.fault_detail = "block fault needs a disk/image target, not ISO boot media";
+                std::fprintf(stderr, "live-test: %s\n", report.fault_detail.c_str());
+                report.verdict = Verdict::StartFailed;
+                return false;
+            }
+            std::string ferr;
+            auto base = noware::blk::OpenDisk(target, true, noware::blk::DiskFormat::Auto, &ferr);
+            auto overlay = base ? noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &ferr)
+                                : nullptr;
+            if (!overlay) {
+                report.fault_detail = "fault pre-check could not open target read-only: " + ferr;
+                std::fprintf(stderr, "live-test: %s\n", report.fault_detail.c_str());
+                report.verdict = Verdict::StartFailed;
+                return false;
+            }
+            FaultResult fr = ApplyFaultToOverlay(*overlay, fault);
+            report.fault_detail = fr.detail;
+            if (!fr.applied) {
+                std::fprintf(stderr, "live-test: --fault %s could not be applied: %s\n",
+                             fault_info->cli_name, fr.detail.c_str());
+                report.verdict = Verdict::StartFailed;
+                report.warnings.push_back(fr.detail);
+                report.recommendations = RecommendationsFor(report.verdict, report.errors);
+                return false;
+            }
+        }
+    }
+
+    BmpImage golden;
+    bool have_golden = false;
+    if (!o.golden_path.empty()) {
+        std::string gerr;
+        if (!LoadBmp(WideToUtf8Cli(o.golden_path), &golden, &gerr)) {
+            std::fprintf(stderr, "live-test: --golden: %s\n", gerr.c_str());
+            report.verdict = Verdict::StartFailed;
+            return false;
+        }
+        have_golden = true;
+        report.golden_path = WideToUtf8Cli(o.golden_path);
+        report.golden_threshold_percent = o.golden_threshold;
+    }
+    BaselineReport baseline;
+    bool have_baseline = false;
+    if (!o.baseline_path.empty()) {
+        std::string berr;
+        if (!LoadBaselineFile(WideToUtf8Cli(o.baseline_path), &baseline, &berr)) {
+            std::fprintf(stderr, "live-test: --baseline: %s\n", berr.c_str());
+            report.verdict = Verdict::StartFailed;
+            return false;
+        }
+        have_baseline = true;
+        report.baseline_path = WideToUtf8Cli(o.baseline_path);
+    }
+
+    std::wstring keep_overlay = o.keep_overlay;
+    if (!o.extract_dir.empty() && keep_overlay.empty() && !IsIsoPath(target)) {
+        keep_overlay = o.extract_dir + L"\\live-test-overlay.nwdiff";
+        report.warnings.push_back(
+            "--extract-logs without --keep-overlay: overlay auto-kept at " +
+            WideToUtf8Cli(keep_overlay) + " so guest-written logs can be read");
     }
 
     noware::VmConfig cfg{};
     cfg.name = L"Live Hardware Boot Test";
-    cfg.memory_mb = mem_mb ? mem_mb : 2048;
-    cfg.vcpus = vcpus ? vcpus : 2;
-    noware::DiskAttachment da{};
-    da.path = target;
-    da.read_only = true;
-    da.use_cow_overlay = true;             // always; no dangerous-write flag exists
-    da.cow_path = keep_overlay;            // empty = ephemeral RAM overlay
-    cfg.disks.push_back(da);
-    if (!image_path.empty()) {
-        std::wstring low = image_path;
-        for (auto& c : low) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
-        if (low.size() > 4 && low.substr(low.size() - 4) == L".iso") {
-            cfg.iso_path = image_path;     // boot ISO media as ATAPI CD
-            cfg.disks.clear();
-        }
+    cfg.memory_mb = o.mem_mb ? o.mem_mb : 2048;
+    cfg.vcpus = o.vcpus ? o.vcpus : 2;
+    auto add_disk = [&](const std::wstring& path, const std::wstring& cow) {
+        noware::DiskAttachment da{};
+        da.path = path;
+        da.read_only = true;
+        da.use_cow_overlay = true;
+        da.cow_path = cow;
+        cfg.disks.push_back(da);
+    };
+    if (IsIsoPath(target) && o.disk_path.empty()) {
+        cfg.iso_path = target;
+    } else {
+        add_disk(target, keep_overlay);
+    }
+    if (!target2.empty()) {
+        std::wstring cow2 = keep_overlay.empty() ? L"" : keep_overlay + L".disk2";
+        add_disk(target2, cow2);
     }
     AppliedProfile applied = ApplyProfile(cfg, profile, /*force_cow=*/true);
+    if (fault != FaultScenario::None) {
+        FaultResult fr = ApplyFaultToConfig(cfg, fault);
+        if (fr.applied) report.fault_detail = fr.detail;
+        cfg.live_fault = fault_info->cli_name;
+    }
     report.actual_devices = applied.actual_devices;
+    if (!target2.empty())
+        report.actual_devices.push_back(
+            "storage2: IDE secondary slot, read-only base + CoW overlay (multi-disk target)");
     report.profile_gaps = applied.gaps;
     report.memory_mb = cfg.memory_mb;
     report.vcpus = cfg.vcpus;
@@ -203,16 +311,23 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
         ? "ephemeral-ram"
         : "kept-file:" + WideToUtf8Cli(keep_overlay);
 
-    std::printf("Live Hardware Boot Test: %s\n", SpecFor(profile).plain_language.c_str());
-    std::printf("Target: %s (%s)\nProfile: %s | %llu MB | %u vCPU | up to %d s\n",
-                report.target.c_str(), report.target_detail.c_str(),
-                ProfileDisplayName(profile),
-                (unsigned long long)cfg.memory_mb, cfg.vcpus, seconds);
-    std::printf("Safety: real target opened READ-ONLY; guest writes go to %s overlay. "
-                "There is no option to write the real disk.\n", report.overlay_mode.c_str());
-    for (const auto& w : report.warnings) std::printf("WARNING: %s\n", w.c_str());
-    for (const auto& g : report.profile_gaps) std::printf("Gap: %s\n", g.c_str());
-    std::fflush(stdout);
+    std::fprintf(out, "Live Hardware Boot Test: %s\n", SpecFor(profile).plain_language.c_str());
+    std::fprintf(out, "Target: %s (%s)\n", report.target.c_str(), report.target_detail.c_str());
+    if (!target2.empty())
+        std::fprintf(out, "Second target: %s (%s)\n", report.second_target.c_str(),
+                     report.second_target_detail.c_str());
+    std::fprintf(out, "Profile: %s | %llu MB | %u vCPU | up to %d s\n",
+                 ProfileDisplayName(profile),
+                 (unsigned long long)cfg.memory_mb, cfg.vcpus, o.seconds);
+    if (fault_info)
+        std::fprintf(out, "Fault: %s — %s (expected: %s)\n", fault_info->cli_name,
+                     report.fault_detail.c_str(), report.fault_expected.c_str());
+    std::fprintf(out, "Safety: real target(s) opened READ-ONLY; guest writes and any fault "
+                      "go to %s overlay. There is no option to write the real disk.\n",
+                 report.overlay_mode.c_str());
+    for (const auto& w : report.warnings) std::fprintf(out, "WARNING: %s\n", w.c_str());
+    for (const auto& g : report.profile_gaps) std::fprintf(out, "Gap: %s\n", g.c_str());
+    std::fflush(out);
 
     uint64_t cow_writes_before = noware::blk::CowOverlayWriteCount();
     uint64_t cow_bytes_before = noware::blk::CowOverlayWriteBytes();
@@ -220,8 +335,9 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
     noware::vmm::VmMachine vm(cfg);
     std::mutex serial_mtx;
     std::string serial_pending;
+    bool echo_serial = !o.quiet_serial && !o.json_stdout;
     vm.SetSerialOutputCallback([&](char ch) {
-        std::putchar(ch); std::fflush(stdout);
+        if (echo_serial) { std::putchar(ch); std::fflush(stdout); }
         std::lock_guard<std::mutex> lk(serial_mtx);
         serial_pending.push_back(ch);
     });
@@ -232,14 +348,14 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
         report.verdict = Verdict::StartFailed;
         report.warnings.push_back("VM start failed: " + err);
         report.recommendations = RecommendationsFor(report.verdict, report.errors);
-        if (!report_dir.empty()) WriteReportFiles(WideToUtf8Cli(report_dir), report, nullptr);
-        return VerdictExitCode(report.verdict);
+        if (fault_info) report.fault_matches_expected =
+            FaultVerdictMatches(fault, report.verdict);
+        return true;
     }
 
     BootClassifier classifier(/*stall_seconds=*/20.0);
     bool timed_out = false;
     double elapsed = 0.0;
-    std::wstring verdict_shot = screenshot_path;
     while (true) {
         Sleep(500);
         elapsed = std::chrono::duration<double>(
@@ -261,18 +377,17 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
         obs.disk_writes = tel.disk_writes;
         obs.vm_exits = tel.vm_exits_total;
         classifier.Observe(obs);
-
         if (classifier.DefinitiveErrorSeen()) break;
         if (classifier.Stalled(elapsed) && elapsed > 25.0) break;
-        if (elapsed >= seconds) { timed_out = true; break; }
+        if (elapsed >= o.seconds) { timed_out = true; break; }
     }
 
-    // Auto-screenshot at verdict (plus the explicit --screenshot path).
     {
         noware::gpu::DisplaySurface surf{};
         if (vm.Display().Snapshot(surf, 0) && !surf.bgra_pixels.empty()) {
-            if (verdict_shot.empty() && !report_dir.empty())
-                verdict_shot = report_dir + L"\\live-test-verdict.bmp";
+            std::wstring verdict_shot = o.screenshot_path;
+            if (verdict_shot.empty() && !o.report_dir.empty())
+                verdict_shot = o.report_dir + L"\\live-test-verdict.bmp";
             if (!verdict_shot.empty()) {
                 std::string serr;
                 if (noware::v13::SaveFramebufferScreenshotBmp(
@@ -282,8 +397,23 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
                 else
                     report.warnings.push_back("screenshot failed: " + serr);
             }
+            if (have_golden) {
+                std::wstring diff_path = o.report_dir.empty()
+                    ? (o.screenshot_path.empty() ? std::wstring(L"live-test-golden-diff.bmp")
+                                                 : o.screenshot_path + L".diff.bmp")
+                    : o.report_dir + L"\\live-test-golden-diff.bmp";
+                GoldenResult gr = CompareGolden(surf.bgra_pixels.data(), surf.width,
+                                                surf.height, golden,
+                                                WideToUtf8Cli(diff_path));
+                report.golden_diff_percent = gr.diff_percent;
+                report.golden_exceeded = gr.compared &&
+                    gr.diff_percent > o.golden_threshold;
+                report.golden_diff_bmp = WideToUtf8Cli(diff_path);
+                report.warnings.push_back("golden screenshot: " + gr.detail);
+            }
         } else {
-            report.warnings.push_back("no framebuffer pixels captured for screenshot");
+            report.warnings.push_back("no framebuffer pixels captured for screenshot/golden diff");
+            if (have_golden) { report.golden_diff_percent = 100.0; report.golden_exceeded = true; }
         }
     }
     vm.Stop();
@@ -297,26 +427,202 @@ static int CmdLiveTest(int argc, wchar_t** argv) {
     report.overlay_writes = noware::blk::CowOverlayWriteCount() - cow_writes_before;
     report.overlay_write_bytes = noware::blk::CowOverlayWriteBytes() - cow_bytes_before;
     report.recommendations = RecommendationsFor(report.verdict, report.errors);
+    if (fault_info)
+        report.fault_matches_expected = FaultVerdictMatches(fault, report.verdict);
 
-    std::printf("\n\n=== Live Hardware Boot Test verdict: %s [%s, exit %d] ===\n",
-                VerdictDisplay(report.verdict), VerdictName(report.verdict),
-                VerdictExitCode(report.verdict));
-    std::printf("Furthest stage: %s | overlay absorbed %llu guest write(s)\n",
-                StageName(report.furthest_stage),
-                (unsigned long long)report.overlay_writes);
-    for (const auto& e : report.errors)
-        std::printf("Error: %s %s\n", e.code.c_str(), e.name.c_str());
-    for (const auto& r : report.recommendations)
-        std::printf("Next fix: %s\n", r.c_str());
-    if (!report_dir.empty()) {
-        std::string werr;
-        if (WriteReportFiles(WideToUtf8Cli(report_dir), report, &werr))
-            std::printf("Report: %ls\\live-test-report.json + .txt\n", report_dir.c_str());
-        else
-            std::fprintf(stderr, "live-test: report write failed: %s\n", werr.c_str());
+    if (have_baseline) {
+        RegressionResult rr = CompareBaseline(report, baseline, o.max_slowdown);
+        report.baseline_regression = rr.regression;
+        report.baseline_lines = rr.lines;
+        report.baseline_lines.push_back(rr.detail);
     }
-    if (ShouldFail(report.verdict, fail_on))
-        return VerdictExitCode(report.verdict) == 0 ? 1 : VerdictExitCode(report.verdict);
+
+    if (!o.extract_dir.empty()) {
+        std::string xerr;
+        auto base = noware::blk::OpenDisk(target, true, noware::blk::DiskFormat::Auto, &xerr);
+        std::unique_ptr<noware::blk::IBlockDevice> view;
+        if (base && !keep_overlay.empty())
+            view = noware::blk::OpenCowOverlay(std::move(base), keep_overlay, 65536, &xerr);
+        else
+            view = std::move(base);
+        if (!view) {
+            report.extracted_logs.push_back("extraction could not reopen target read-only: " + xerr);
+        } else {
+            ExtractResult xr = ExtractLogs(*view, WideToUtf8Cli(o.extract_dir));
+            for (auto& e : xr.entries) {
+                if (e.extracted)
+                    report.extracted_logs.push_back(
+                        e.guest_path + " -> " + e.host_path + " (" +
+                        std::to_string(e.size_bytes) + " bytes)");
+                else
+                    report.extracted_logs.push_back(e.guest_path + ": " + e.note);
+            }
+            for (auto& n : xr.notes) report.extracted_logs.push_back("note: " + n);
+        }
+    }
+
+    std::fprintf(out, "\n\n=== Live Hardware Boot Test verdict: %s [%s, exit %d] ===\n",
+                 VerdictDisplay(report.verdict), VerdictName(report.verdict),
+                 VerdictExitCode(report.verdict));
+    std::fprintf(out, "Furthest stage: %s | overlay absorbed %llu guest write(s)\n",
+                 StageName(report.furthest_stage),
+                 (unsigned long long)report.overlay_writes);
+    if (o.bare_metal)
+        std::fprintf(out, "%s\n", noware::livehw::BareMetalVerdictText(report).c_str());
+    if (fault_info)
+        std::fprintf(out, "Fault %s: expected %s — actual %s (%s)\n",
+                     fault_info->cli_name, report.fault_expected.c_str(),
+                     VerdictName(report.verdict),
+                     report.fault_matches_expected ? "matches" : "DOES NOT MATCH");
+    if (report.golden_diff_percent >= 0)
+        std::fprintf(out, "Golden diff: %.3f%% (threshold %.3f%%)%s\n",
+                     report.golden_diff_percent, o.golden_threshold,
+                     report.golden_exceeded ? " EXCEEDED" : "");
+    if (have_baseline)
+        std::fprintf(out, "Baseline: %s\n",
+                     report.baseline_regression ? "REGRESSION" : "within threshold");
+    for (const auto& e : report.errors)
+        std::fprintf(out, "Error: %s %s\n", e.code.c_str(), e.name.c_str());
+    for (const auto& r : report.recommendations)
+        std::fprintf(out, "Next fix: %s\n", r.c_str());
+    std::fflush(out);
+    return true;
+}
+
+static int CmdLiveTest(int argc, wchar_t** argv, bool bare_metal = false) {
+    using namespace noware::livehw;
+    LiveTestOptions o;
+    o.bare_metal = bare_metal;
+    HardwareProfile profile = HardwareProfile::StrictBareMetal;
+    std::string profiles_csv;
+    for (int i = 2; i < argc; ++i) {
+        std::wstring a = argv[i];
+        auto next = [&]() -> std::wstring { return (i + 1 < argc) ? argv[++i] : L""; };
+        if (a == L"--disk") o.disk_path = next();
+        else if (a == L"--image") o.image_path = next();
+        else if (a == L"--disk2") o.disk2_path = next();
+        else if (a == L"--image2") o.image2_path = next();
+        else if (a == L"--profile") {
+            std::string p = WideToUtf8Cli(next());
+            if (!ParseProfile(p, &profile)) {
+                std::fprintf(stderr, "live-test: unknown --profile '%s' (strict|mirror|uefi|bios|win11|winpe|linux)\n", p.c_str());
+                return 2;
+            }
+        }
+        else if (a == L"--profiles") profiles_csv = WideToUtf8Cli(next());
+        else if (a == L"--seconds") o.seconds = _wtoi(next().c_str());
+        else if (a == L"--mem") o.mem_mb = (uint64_t)_wtoi(next().c_str());
+        else if (a == L"--vcpus") o.vcpus = (uint32_t)_wtoi(next().c_str());
+        else if (a == L"--report") o.report_dir = next();
+        else if (a == L"--screenshot") o.screenshot_path = next();
+        else if (a == L"--keep-overlay") o.keep_overlay = next();
+        else if (a == L"--fail-on") o.fail_on_csv = WideToUtf8Cli(next());
+        else if (a == L"--fault") o.fault_name = WideToUtf8Cli(next());
+        else if (a == L"--golden") o.golden_path = next();
+        else if (a == L"--golden-threshold") o.golden_threshold = _wtof(next().c_str());
+        else if (a == L"--baseline") o.baseline_path = next();
+        else if (a == L"--max-slowdown") {
+            std::string v = WideToUtf8Cli(next());
+            if (!v.empty() && v.back() == '%') v.pop_back();
+            o.max_slowdown = std::atof(v.c_str());
+        }
+        else if (a == L"--extract-logs") o.extract_dir = next();
+        else if (a == L"--json-stdout") o.json_stdout = true;
+        else if (a == L"--quiet-serial") o.quiet_serial = true;
+        else if (a == L"--junit") o.junit_path = next();
+        else if (a == L"--help" || a == L"-h") {
+            std::printf("%s", FaultHelpText().c_str());
+            return 0;
+        }
+        else {
+            std::fprintf(stderr, "live-test: unknown option %ls\n", a.c_str());
+            return 2;
+        }
+    }
+    if (o.disk_path.empty() == o.image_path.empty()) {
+        std::fprintf(stderr,
+            "live-test: give exactly one of --disk \\\\.\\PhysicalDriveN or --image PATH\n"
+            "  noware-cli list-disks   (see physical disks)\n");
+        return 2;
+    }
+    if (!o.disk2_path.empty() && !o.image2_path.empty()) {
+        std::fprintf(stderr, "live-test: give only one of --disk2 / --image2\n");
+        return 2;
+    }
+    if (o.seconds < 5) o.seconds = 5;
+    if (o.seconds > 3600) o.seconds = 3600;
+    bool fail_on_ok = true;
+    auto fail_on = ParseFailOn(o.fail_on_csv, &fail_on_ok);
+    if (!fail_on_ok) {
+        std::fprintf(stderr, "live-test: unknown verdict in --fail-on '%s'\n", o.fail_on_csv.c_str());
+        return 2;
+    }
+    std::vector<HardwareProfile> profiles;
+    if (!profiles_csv.empty()) {
+        std::string bad;
+        if (!ParseProfilesCsv(profiles_csv, &profiles, &bad)) {
+            std::fprintf(stderr, "live-test: unknown profile in --profiles: '%s'\n", bad.c_str());
+            return 2;
+        }
+    } else {
+        profiles = {profile};
+    }
+    bool matrix = profiles.size() > 1;
+    FILE* out = o.json_stdout ? stderr : stdout;
+
+    std::vector<LiveTestReport> reports;
+    for (auto prof : profiles) {
+        LiveTestOptions run = o;
+        if (matrix) {
+            std::wstring suffix = L"-" + Utf8ToWideCli(ProfileCliName(prof));
+            if (!run.report_dir.empty()) run.report_dir += L"\\" + Utf8ToWideCli(ProfileCliName(prof));
+            if (!run.screenshot_path.empty()) run.screenshot_path += suffix + L".bmp";
+            if (!run.keep_overlay.empty()) run.keep_overlay += suffix;
+            if (!run.extract_dir.empty()) run.extract_dir += L"\\" + Utf8ToWideCli(ProfileCliName(prof));
+            std::fprintf(out, "\n===== A/B matrix run: %s =====\n", ProfileDisplayName(prof));
+        }
+        LiveTestReport report;
+        RunOneLiveTest(run, prof, &report, out);
+        if (!run.report_dir.empty()) {
+            std::string werr;
+            if (WriteReportFiles(WideToUtf8Cli(run.report_dir), report, &werr))
+                std::fprintf(out, "Report: %ls\\live-test-report.json + .txt\n",
+                             run.report_dir.c_str());
+            else
+                std::fprintf(stderr, "live-test: report write failed: %s\n", werr.c_str());
+        }
+        reports.push_back(report);
+    }
+
+    if (matrix) {
+        std::fprintf(out, "\n=== A/B profile matrix summary ===\n%s\n",
+                     MatrixSummary(reports).c_str());
+        if (!o.report_dir.empty()) {
+            std::string werr;
+            if (WriteMatrixReportFiles(WideToUtf8Cli(o.report_dir), reports, &werr))
+                std::fprintf(out, "Matrix report: %ls\\live-test-matrix.json + .txt\n",
+                             o.report_dir.c_str());
+            else
+                std::fprintf(stderr, "live-test: matrix report write failed: %s\n", werr.c_str());
+        }
+    }
+    if (!o.junit_path.empty()) {
+        std::string werr;
+        if (!WriteTextFile(WideToUtf8Cli(o.junit_path), ReportsToJUnit(reports, fail_on), &werr))
+            std::fprintf(stderr, "live-test: junit write failed: %s\n", werr.c_str());
+    }
+    if (o.json_stdout) {
+        std::string json = matrix ? MatrixReportToJson(reports)
+                                  : ReportToJson(reports[0]);
+        std::fwrite(json.data(), 1, json.size(), stdout);
+        std::fflush(stdout);
+    }
+    for (auto& r : reports) {
+        if (ShouldFail(r.verdict, fail_on))
+            return VerdictExitCode(r.verdict) == 0 ? 1 : VerdictExitCode(r.verdict);
+    }
+    for (auto& r : reports)
+        if (r.golden_exceeded || r.baseline_regression) return 19;
     return 0;
 }
 
@@ -344,6 +650,25 @@ int wmain(int argc, wchar_t** argv) {
 
     if (cmd == L"list-disks") return CmdListDisks();
     if (cmd == L"live-test") return CmdLiveTest(argc, argv);
+    if (cmd == L"bare-metal") {
+        // Beginner front-end over live-test strict: inject --profile strict
+        // unless the user picked a profile/matrix themselves.
+        bool has_profile = false;
+        for (int i = 2; i < argc; ++i) {
+            std::wstring a = argv[i];
+            if (a == L"--profile" || a == L"--profiles") has_profile = true;
+        }
+        std::vector<std::wstring> store;
+        std::vector<wchar_t*> av;
+        store.emplace_back(argv[0]);
+        store.emplace_back(L"live-test");
+        if (!has_profile) { store.emplace_back(L"--profile"); store.emplace_back(L"strict"); }
+        for (int i = 2; i < argc; ++i) store.emplace_back(argv[i]);
+        for (auto& w : store) av.push_back(w.data());
+        std::printf("Bare Metal Boot: booting this target the way a real PC would "
+                    "(standard hardware, read-only + overlay, real disk never written)...\n");
+        return CmdLiveTest((int)av.size(), av.data(), true);
+    }
 
     if (cmd == L"ping") {
         HANDLE h = CreateFileW(noware::ipc::kControlPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
