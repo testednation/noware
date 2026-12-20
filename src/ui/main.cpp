@@ -24,6 +24,7 @@
 #include "noware/hypercore_vmpal.h"
 #include "noware/shared_bridge.h"
 #include "noware/live_hardware.h"
+#include "noware/live_p1.h"
 #include <atomic>
 #include <thread>
 
@@ -193,6 +194,10 @@ enum BtnId {
     // v2.4.0 Live Hardware Boot Test
     BTN_LIVE_TEST_RUN = 150,
     BTN_LIVE_TEST_PROFILE,
+    // v2.5.0 Bare Metal Boot + physical-disk picker
+    BTN_BARE_METAL_BOOT,
+    BTN_LIVE_DISK_PICK,
+    BTN_LIVE_USB_TEST,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -307,6 +312,10 @@ struct AppState {
     std::atomic<bool> live_test_running{false};
     std::mutex live_test_mtx;
     std::wstring live_test_toast;
+    // v2.5.0 physical-disk picker (-1 = selected VM disk/ISO)
+    std::vector<noware::livehw::PhysicalDiskInfo> live_disks;
+    int live_disk_sel = -1;
+    std::wstring pending_bare_metal; // --bare-metal <path> from context menu
 };
 
 AppState g_app;
@@ -1233,6 +1242,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
     // v2.4.0 Live Hardware Boot Test bar
     {
         float ly = vp.bottom - 126.0f;
+        float ly2 = ly + 38.0f; // v2.5.0 bare-metal / picker row
         float lw = vp.right - vp.left - 40.0f;
         auto profiles = noware::livehw::AllProfiles();
         auto prof = profiles[g_app.live_profile_idx % (int)profiles.size()];
@@ -1249,16 +1259,54 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
             L"Hardware Profile",
             Utf8ToW(noware::livehw::SpecFor(prof).plain_language),
             BTN_LIVE_TEST_PROFILE, 0, false, false, true });
+        // v2.5.0: Bare Metal Boot (strict, plain verdict) + disk picker + USB
+        std::wstring disk_lbl = L"\U0001F4BD Target: this VM's disk/ISO (click: physical disk)";
+        std::wstring disk_tip = L"Click to enumerate physical disks and cycle the live-test target. "
+            L"The system/boot disk is flagged inline. Every target is opened read-only + CoW overlay; "
+            L"the real disk is never written. Enumeration may need Administrator.";
+        if (g_app.live_disk_sel >= 0 && g_app.live_disk_sel < (int)g_app.live_disks.size()) {
+            const auto& d = g_app.live_disks[g_app.live_disk_sel];
+            disk_lbl = L"\U0001F4BD PhysicalDrive" + std::to_wstring(d.number) + L" " +
+                       Utf8ToW(d.model) + L" (" + Utf8ToW(d.bus) + L", " +
+                       std::to_wstring(d.size_bytes / 1000000000ull) + L" GB)" +
+                       (d.is_system_disk || d.is_boot_disk
+                            ? L" \u26A0 SYSTEM DISK (read-only + overlay)"
+                            : L" (read-only + overlay)");
+            if (d.is_system_disk || d.is_boot_disk)
+                disk_tip = L"\u26A0 This is the SYSTEM/BOOT disk of this PC. It is still only opened "
+                           L"READ-ONLY with a throwaway overlay, so the test cannot write it - but "
+                           L"expect a BitLocker recovery prompt if the volume is TPM-sealed.";
+        }
+        AddAndDrawButton({ D2D1::RectF(vp.left + 20, ly2, vp.left + 20 + lw * 0.34f, ly2 + 32),
+            g_app.live_test_running ? L"\U0001F5A5 Bare Metal Boot RUNNING\u2026"
+                                    : L"\U0001F5A5 Bare Metal Boot",
+            L"Bare Metal Boot",
+            L"One click: boot the target the way a real PC would - standard hardware only (strict "
+            L"profile), no virtual-machine shortcuts - and get a plain-language verdict: 'Booted like "
+            L"bare metal' or 'Would fail on bare metal: <reason> + next fix'. Read-only + overlay; "
+            L"the real disk is never written. Bare-metal-LIKE, not identical: IDE not AHCI/NVMe, no "
+            L"e1000 NIC, Secure Boot requested-not-enforced, fresh vTPM (BitLocker may ask for its key).",
+            BTN_BARE_METAL_BOOT, 0, !g_app.live_test_running, false, true });
+        AddAndDrawButton({ D2D1::RectF(vp.left + 26 + lw * 0.34f, ly2, vp.left + 20 + lw * 0.80f, ly2 + 32),
+            disk_lbl, L"Physical Disk Picker", disk_tip,
+            BTN_LIVE_DISK_PICK, 0, false, false, true });
+        AddAndDrawButton({ D2D1::RectF(vp.left + 26 + lw * 0.80f, ly2, vp.right - 20, ly2 + 32),
+            L"\U0001F50C Test this USB",
+            L"Test this USB (Bare Metal)",
+            L"Finds the first removable/USB physical disk and Bare-Metal-Boots it (strict profile, "
+            L"read-only + overlay, plain verdict). Great for checking a bootable USB stick before "
+            L"rebooting a real PC from it.",
+            BTN_LIVE_USB_TEST, 0, !g_app.live_test_running, false, true });
     }
 
     // Performance Advisor Bar
-    D2D1_RECT_F adv = D2D1::RectF(vp.left + 20, vp.bottom - 82, vp.right - 20, vp.bottom - 16);
+    D2D1_RECT_F adv = D2D1::RectF(vp.left + 20, vp.bottom - 50, vp.right - 20, vp.bottom - 16);
     DrawPanel(adv, 10.0f, D2D1::ColorF(0x13221A, 1.0f), D2D1::ColorF(0x2EA043, 0.7f));
     std::wstring tip_msg = L"💡 Performance Advisor: ";
     if (!g_app.ring0_ok) tip_msg += L"Ring-0 driver is stopped — click 'Start Ring-0 Driver' in the sidebar for bare-metal VT-x/EPT speed!";
     else if (cur->config.memory_mb < 512 && cur->config.firmware == noware::FirmwareMode::Uefi) tip_msg += L"Increase RAM to 512 MB+ for smoother 64-bit UEFI & OS installer boot.";
     else tip_msg += L"Optimal! Ring-0 VT-x/EPT active, VMware 0x5658 & VBoxGuest 80EE:CAFE PCI ready, vTPM 2.0 ON, and CoW safe.";
-    DrawTextBox(tip_msg, g_app.font_body.Get(), D2D1::RectF(adv.left + 16, adv.top + 18, adv.right - 16, adv.bottom - 12), D2D1::ColorF(0x7EE787, 1.0f));
+    DrawTextBox(tip_msg, g_app.font_body.Get(), D2D1::RectF(adv.left + 16, adv.top + 8, adv.right - 16, adv.bottom - 6), D2D1::ColorF(0x7EE787, 1.0f));
 }
 
 void RenderWslView(const D2D1_RECT_F& vp) {
@@ -1880,13 +1928,14 @@ void HandleDroppedPath(const std::wstring& path);
 // ---- Live Hardware Boot Test (v2.4.0) ------------------------------------
 // Boots the selected VM's disk as bare-metal hardware would (strict profile
 // by default), read-only + CoW overlay, watchdog + verdict toast + report.
-// Full physical-disk picker lives in noware-cli (list-disks / live-test);
-// the GUI targets the currently selected VM disk/ISO.
+// v2.5.0: GUI physical-disk picker + Bare Metal Boot button + USB test;
+// CLI adds matrix/fault/golden/baseline/extract/CI on the same engine.
 void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
-                              noware::livehw::HardwareProfile profile) {
+                              noware::livehw::HardwareProfile profile,
+                              bool bare_metal = false) {
     using namespace noware::livehw;
     g_app.live_test_running = true;
-    std::thread([cfg, target, profile]() mutable {
+    std::thread([cfg, target, profile, bare_metal]() mutable {
         auto finish = [](const std::wstring& msg) {
             std::lock_guard<std::mutex> lk(g_app.live_test_mtx);
             g_app.live_test_toast = msg;
@@ -1895,6 +1944,16 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
         LiveTestReport report;
         report.profile = profile;
         report.target_kind = IsPhysicalDrivePath(target) ? "physical-disk" : "image";
+        if (IsPhysicalDrivePath(target)) {
+            PhysicalDiskInfo info; std::string perr;
+            if (ProbePhysicalDisk(ParsePhysicalDrivePath(target), &info, &perr)) {
+                report.target_is_system_disk = info.is_system_disk || info.is_boot_disk;
+                report.target_detail = info.model + " (" + info.bus + ")";
+                if (report.target_is_system_disk)
+                    report.warnings.push_back(
+                        "SYSTEM/BOOT DISK selected: opened read-only + CoW overlay, never written");
+            }
+        }
         {
             int n = target.size();
             std::string t;
@@ -1960,9 +2019,13 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
             if (classifier.Stalled(elapsed) && elapsed > 25.0) break;
             if (elapsed >= kSeconds) { timed_out = true; break; }
         }
-        std::wstring report_dir =
-            L"C:\\Users\\Administrator\\Documents\\NoWare\\live-test";
-        CreateDirectoryW(L"C:\\Users\\Administrator\\Documents\\NoWare", nullptr);
+        wchar_t docs[MAX_PATH] = {};
+        std::wstring report_dir;
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, docs)))
+            report_dir = std::wstring(docs) + L"\\NoWare\\live-test";
+        else
+            report_dir = L"C:\\Users\\Administrator\\Documents\\NoWare\\live-test";
+        CreateDirectoryW((report_dir.substr(0, report_dir.rfind(L'\\'))).c_str(), nullptr);
         CreateDirectoryW(report_dir.c_str(), nullptr);
         {
             noware::gpu::DisplaySurface surf{};
@@ -1972,8 +2035,7 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
                 if (noware::v13::SaveFramebufferScreenshotBmp(
                         shot, surf.bgra_pixels.data(), surf.width, surf.height,
                         false, &serr))
-                    report.screenshots.push_back(
-                        "C:\\Users\\Administrator\\Documents\\NoWare\\live-test\\live-test-verdict.bmp");
+                    report.screenshots.push_back("live-test-verdict.bmp (in report dir)");
             }
         }
         vm.Stop();
@@ -1986,9 +2048,14 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
         report.overlay_writes = noware::blk::CowOverlayWriteCount() - writes_before;
         report.overlay_write_bytes = noware::blk::CowOverlayWriteBytes() - bytes_before;
         report.recommendations = RecommendationsFor(report.verdict, report.errors);
-        WriteReportFiles(
-            "C:\\Users\\Administrator\\Documents\\NoWare\\live-test", report, nullptr);
-        std::wstring msg = L"Live Hardware Boot Test: " +
+        {
+            std::string rd;
+            for (wchar_t ch : report_dir) rd += (ch < 128) ? (char)ch : '?';
+            WriteReportFiles(rd, report, nullptr);
+        }
+        std::wstring msg = bare_metal
+            ? Utf8ToW(BareMetalVerdictText(report)) + L" Report: Documents\\NoWare\\live-test\\"
+            : L"Live Hardware Boot Test: " +
             Utf8ToW(VerdictDisplay(report.verdict)) + L" (stage: " +
             Utf8ToW(StageName(report.furthest_stage)) + L"). Real disk was NOT written. "
             L"Report + screenshot: Documents\\NoWare\\live-test\\";
@@ -2445,7 +2512,10 @@ void HandleButtonClick(int id, int tag = 0) {
             g_app.toast = L"Power off this VM first, then run the Live Hardware Boot Test on its disk.";
         } else {
             std::wstring target;
-            if (!cur->config.disks.empty()) target = cur->config.disks[0].path;
+            if (g_app.live_disk_sel >= 0 &&
+                g_app.live_disk_sel < (int)g_app.live_disks.size())
+                target = g_app.live_disks[g_app.live_disk_sel].path;
+            else if (!cur->config.disks.empty()) target = cur->config.disks[0].path;
             else if (!cur->config.iso_path.empty()) target = cur->config.iso_path;
             if (target.empty()) {
                 g_app.toast = L"Attach a disk or mount an ISO first \u2014 the Live Hardware Boot Test boots that target like a real PC (read-only, real disk never written). For a physical disk: noware-cli list-disks + live-test --disk.";
@@ -2456,6 +2526,63 @@ void HandleButtonClick(int id, int tag = 0) {
                     Utf8ToW(noware::livehw::ProfileDisplayName(prof)) +
                     L"): booting like a real PC, real disk read-only + throwaway overlay, watchdog catching errors\u2026";
                 RunLiveHardwareTestAsync(cur->config, target, prof);
+            }
+        }
+    } else if (id == BTN_LIVE_DISK_PICK) {
+        std::string err;
+        auto disks = noware::livehw::EnumeratePhysicalDisks(&err);
+        if (disks.empty()) {
+            g_app.live_disks.clear(); g_app.live_disk_sel = -1;
+            g_app.toast = L"No physical disks enumerated" +
+                (err.empty() ? std::wstring(L" - try running NoWare as Administrator.")
+                             : L": " + Utf8ToW(err) + L" (try Administrator)");
+        } else {
+            g_app.live_disks = disks;
+            // cycle: VM target -> disk0 -> disk1 -> ... -> VM target
+            g_app.live_disk_sel++;
+            if (g_app.live_disk_sel >= (int)g_app.live_disks.size()) g_app.live_disk_sel = -1;
+            if (g_app.live_disk_sel < 0) {
+                g_app.toast = L"Live-test target: this VM's disk/ISO again.";
+            } else {
+                const auto& d = g_app.live_disks[g_app.live_disk_sel];
+                g_app.toast = L"Live-test target: PhysicalDrive" + std::to_wstring(d.number) +
+                    L" " + Utf8ToW(d.model) + L" (" + Utf8ToW(d.bus) + L")" +
+                    ((d.is_system_disk || d.is_boot_disk)
+                         ? L" \u26A0 SYSTEM/BOOT DISK - still read-only + overlay, never written."
+                         : L" - read-only + overlay, never written.");
+            }
+        }
+    } else if (id == BTN_BARE_METAL_BOOT || id == BTN_LIVE_USB_TEST) {
+        if (g_app.live_test_running) {
+            g_app.toast = L"Bare Metal Boot is already running (watchdog up to 120 s)\u2026";
+        } else if (cur->machine && cur->machine->GetTelemetry().running) {
+            g_app.toast = L"Power off this VM first, then Bare Metal Boot its disk.";
+        } else {
+            std::wstring target;
+            if (id == BTN_LIVE_USB_TEST) {
+                std::string err;
+                auto disks = noware::livehw::EnumeratePhysicalDisks(&err);
+                for (auto& d : disks)
+                    if (d.removable || d.bus == "USB") { target = d.path; break; }
+                if (target.empty()) {
+                    g_app.toast = L"No removable/USB disk found - plug in the USB stick "
+                                  L"(enumeration may need Administrator), or pick a disk with the picker.";
+                }
+            } else if (g_app.live_disk_sel >= 0 &&
+                       g_app.live_disk_sel < (int)g_app.live_disks.size()) {
+                target = g_app.live_disks[g_app.live_disk_sel].path;
+            } else if (!cur->config.disks.empty()) target = cur->config.disks[0].path;
+            else if (!cur->config.iso_path.empty()) target = cur->config.iso_path;
+            if (!target.empty()) {
+                g_app.live_profile_idx = 1; // strict preselected
+                g_app.toast = L"\U0001F5A5 Bare Metal Boot: booting like a real PC (strict, "
+                              L"read-only + overlay, real disk never written)\u2026";
+                RunLiveHardwareTestAsync(cur->config, target,
+                                         noware::livehw::HardwareProfile::StrictBareMetal,
+                                         true);
+            } else if (id == BTN_BARE_METAL_BOOT) {
+                g_app.toast = L"Attach a disk, mount an ISO, or pick a physical disk first - "
+                              L"then Bare Metal Boot it like a real PC.";
             }
         }
     } else if (id == BTN_SF_PACK_DMG) {
@@ -3305,6 +3432,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
             for (int i = 1; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--boot") == 0) {
                     auto_boot = true;
+                } else if (_wcsicmp(argv[i], L"--bare-metal") == 0 && i + 1 < argc) {
+                    g_app.pending_bare_metal = argv[++i];
                 } else if (_wcsicmp(argv[i], L"--scale") == 0 && i + 1 < argc) {
                     int pct = _wtoi(argv[++i]);
                     if (pct >= 75 && pct <= 175) g_app.ui.ui_scale = (float)pct / 100.0f;
@@ -3346,6 +3475,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     SetTimer(hwnd, 1, 16, nullptr);
     if (auto_boot) {
         HandleButtonClick(BTN_POWER_TOGGLE);
+    }
+    if (!g_app.pending_bare_metal.empty() && !g_app.vms.empty()) {
+        // "Boot as Bare Metal with NoWare" context menu: strict, read-only.
+        g_app.toast = L"\U0001F5A5 Bare Metal Boot: booting like a real PC (strict, "
+                      L"read-only + overlay, real disk never written)\u2026";
+        RunLiveHardwareTestAsync(g_app.vms[0]->config, g_app.pending_bare_metal,
+                                 noware::livehw::HardwareProfile::StrictBareMetal, true);
     }
 
     MSG msg{};
