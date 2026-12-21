@@ -252,3 +252,25 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+<!-- latest-release:start -->
+## Latest release: NoWare v2.8.0 — Secure Boot X.509, MSI-X, NVMe BAR64, boot-proof
+
+Released 2026-12-21. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.8.0)
+
+Downloads:
+- [RELEASE-NOTES-v2.8.0.md](https://gitlab.com/-/project/90210031/uploads/5006b6fdd1980c848e36b41503e78c12/RELEASE-NOTES-v2.8.0.md)
+- [NoWare-v2.8.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/de512880199a5ea6696f9ba5201d2102/NoWare-v2.8.0-Setup-x86.exe)
+- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/451dfeba01e0f847bbc1cd7dd74b8773/SHA256SUMS.txt)
+- [NoWare-v2.8.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/7b87002c74550ee1dfb6b1e83f65d4fa/NoWare-v2.8.0-Setup-x64.exe)
+- [NoWare-v2.8.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/fcfb1bf7180ad66f167f72867403ef36/NoWare-v2.8.0-x64-Portable.zip)
+- [NoWare-v2.8.0-XP.exe](https://gitlab.com/-/project/90210031/uploads/7811b8adab252d166dc169f3e3aef3df/NoWare-v2.8.0-XP.exe)
+- [NoWare-v2.8.0-Setup-x86-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/593c685aa94e1f1ce143e915cf407076/NoWare-v2.8.0-Setup-x86-PerUser.exe)
+- [NoWare-v2.8.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/59e4a1eef7f1579c3f2254597fc829b2/NoWare-v2.8.0-x86.exe)
+- [NoWare-v2.8.0-Setup-x64-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/458feddff118e19685d9b41bab2e2093/NoWare-v2.8.0-Setup-x64-PerUser.exe)
+- [NoWare-v2.8.0-XP-Portable.zip](https://gitlab.com/-/project/90210031/uploads/8aa154a256ede7531b6a1848239efb75/NoWare-v2.8.0-XP-Portable.zip)
+- [NoWare-v2.8.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/a2aa45f1c319441121ae4e511bdf31fa/NoWare-v2.8.0-x64.exe)
+- [NoWare-v2.8.0-source.zip](https://gitlab.com/-/project/90210031/uploads/b68f5a017dfd333670a8de568e8ee9e8/NoWare-v2.8.0-source.zip)
+- [NoWare-v2.8.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/415a5f2012eddbd0a7a719f645422798/NoWare-v2.8.0-x86-Portable.zip)
+
+<!-- latest-release:end -->
