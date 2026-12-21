@@ -6,6 +6,7 @@
 #include "noware/firmware_boot.h"
 #include "noware/beginner.h"
 #include "noware/block.h"
+#include "secure_boot_fixtures.h"
 
 #include <cstdio>
 #include <cstring>
@@ -788,6 +789,102 @@ int main() {
               "fault secure-boot-revoked-shim supported in v2.6.1");
         CHECK(FaultVerdictMatches(f, Verdict::SecureBootViolation),
               "revoked-shim expected verdict = secure-boot-violation");
+    }
+    {
+        // ---- v2.8.0 X.509/Authenticode chain verification ----
+        using namespace noware::fwboot;
+        auto ca = sbtest::kTestCaDer();
+        auto ca_info = ParseX509(ca);
+        CHECK(ca_info.parsed && ca_info.is_ca &&
+              ca_info.subject_cn == "NoWare Test Root CA" &&
+              ca_info.key_alg.rfind("RSA-", 0) == 0,
+              "x509: test CA parses (CN/CA/RSA)");
+        CHECK(Sha1Hex((const uint8_t*)"abc", 3) ==
+              "a9993e364706816aba3e25717850c26c9cd0d89d",
+              "sha1(abc) known vector");
+        auto leaf_info = ParseX509(sbtest::kTestLeafDer());
+        std::string why;
+        CHECK(VerifyCertSignature(leaf_info, ca_info, &why),
+              "x509: leaf signature verifies under CA");
+        SecureBootStore store;
+        CHECK(store.EnrollCert(ca), "x509: enroll CA cert in db");
+        CHECK(store.EnrollCert(sbtest::kTestEcCaDer()),
+              "x509: enroll EC CA cert in db");
+        auto signed_img = sbtest::kSignedBootEfi();
+        CHECK(PeHasAuthenticode(signed_img) && PeIsEfiApplication(signed_img.data(), signed_img.size()),
+              "authenticode: signed fixture is EFI app with cert table");
+        auto d = EvaluateSecureBoot(store, "bootx64.efi", signed_img, false);
+        CHECK(d.allowed && d.kind == SbDecisionKind::AllowedDbCert &&
+              d.signer_cn == "NoWare Test Boot Signer",
+              "authenticode: valid RSA chain to db cert ALLOWED");
+        auto d_ec = EvaluateSecureBoot(store, "bootx64.efi",
+                                       sbtest::kEcSignedBootEfi(), false);
+        CHECK(d_ec.allowed && d_ec.kind == SbDecisionKind::AllowedDbCert,
+              "authenticode: valid ECDSA P-256 chain ALLOWED");
+        auto d_wrong = EvaluateSecureBoot(store, "bootx64.efi",
+                                          sbtest::kWrongCaBootEfi(), false);
+        CHECK(!d_wrong.allowed &&
+              d_wrong.kind == SbDecisionKind::RefusedCertChain,
+              "authenticode: wrong-CA chain REFUSED");
+        auto d_exp = EvaluateSecureBoot(store, "bootx64.efi",
+                                        sbtest::kExpiredBootEfi(), false);
+        CHECK(!d_exp.allowed &&
+              d_exp.kind == SbDecisionKind::RefusedCertChain,
+              "authenticode: expired signer REFUSED");
+        auto tampered = signed_img;
+        tampered[0x210] ^= 0xFF; // inside .text, covered by signed digest
+        auto d_tam = EvaluateSecureBoot(store, "bootx64.efi", tampered, false);
+        CHECK(!d_tam.allowed &&
+              d_tam.kind == SbDecisionKind::RefusedCertChain,
+              "authenticode: tampered image REFUSED (digest mismatch)");
+        SecureBootStore rev;
+        rev.EnrollCert(ca);
+        rev.EnrollCert(sbtest::kTestLeafDer(), true);
+        auto d_rev = EvaluateSecureBoot(rev, "bootx64.efi", signed_img, false);
+        CHECK(!d_rev.allowed && d_rev.kind == SbDecisionKind::RefusedRevoked,
+              "authenticode: dbx-revoked signer cert REFUSED");
+        // Microsoft preset: fingerprint-only anchors.
+        SecureBootStore ms;
+        int added = ms.ApplyMicrosoftPreset();
+        CHECK(added == 5 && ms.HasMicrosoftPreset() &&
+              ms.ApplyMicrosoftPreset() == 0,
+              "preset: microsoft anchors applied idempotently (5)");
+        auto d_ms = EvaluateSecureBoot(ms, "bootx64.efi", signed_img, false);
+        CHECK(!d_ms.allowed,
+              "preset: non-Microsoft chain not trusted by preset alone");
+        SecureBootStore anchor_store;
+        anchor_store.preset_anchors.push_back(
+            {"Test Fingerprint Anchor", ca_info.sha1, "db"});
+        auto d_anchor = EvaluateSecureBoot(anchor_store, "bootx64.efi",
+                                           signed_img, false);
+        CHECK(d_anchor.allowed &&
+              d_anchor.anchor_name == "Test Fingerprint Anchor",
+              "preset: fingerprint anchor in PKCS#7 trusts chain");
+        // Store round-trip with certs + preset + dbxcert.
+        store.ApplyMicrosoftPreset();
+        store.RevokeCertFingerprint(Sha256Hex(sbtest::kTestLeafDer()));
+        SecureBootStore back;
+        std::string serr;
+        CHECK(back.Deserialize(store.Serialize(), &serr) &&
+              back.db_certs.size() == 2 &&
+              back.preset_anchors.size() == 5 &&
+              back.dbx_cert_sha256.size() == 1,
+              "x509: store round-trip certs/preset/dbxcert");
+        // OVMF vars export/parse round-trip.
+        auto vars = BuildOvmfVars(store);
+        SecureBootStore vback;
+        CHECK(ParseOvmfVars(vars, &vback, &serr) &&
+              vback.mode == SecureBootMode::Enforce &&
+              vback.db_certs.size() == 2 &&
+              vback.preset_anchors.size() == 5 &&
+              vback.dbx_cert_sha256.size() == 1,
+              "ovmf: vars sidecar round-trip (mode/certs/preset/dbxcert)");
+        std::string args = OvmfLaunchArgs("OVMF_CODE.fd", "vars.bin", true);
+        CHECK(args.find("if=pflash") != std::string::npos &&
+              args.find("secure,value=on") != std::string::npos,
+              "ovmf: pflash launch args with secure property");
+        CHECK(!ParseOvmfVars({1, 2, 3}, &vback, &serr),
+              "ovmf: bad vars blob rejected");
     }
     {
         // ESP gate over the synthetic ESP image built above: bootx64.efi

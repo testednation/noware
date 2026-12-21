@@ -4,6 +4,8 @@
 // rings, and CoW base-image isolation through the new controllers.
 #include "noware/devices.h"
 #include "noware/block.h"
+#include "noware/boot_proof.h"
+#include "noware/msix.h"
 
 #include <cstdio>
 #include <cstring>
@@ -23,9 +25,43 @@ static int g_pass = 0, g_fail = 0;
 struct FakeIrq : IIrqSink {
     bool level[32]{};
     int msi_count = 0;
+    uint64_t last_msi_addr = 0;
+    uint32_t last_msi_data = 0;
+    std::vector<std::pair<uint64_t, uint32_t>> msi_log;
     void SetIrqLine(uint32_t gsi, bool l) override { if (gsi < 32) level[gsi] = l; }
-    void TriggerMsi(uint64_t, uint32_t) override { msi_count++; }
+    void TriggerMsi(uint64_t addr, uint32_t data) override {
+        msi_count++;
+        last_msi_addr = addr;
+        last_msi_data = data;
+        msi_log.emplace_back(addr, data);
+    }
 };
+
+// ------------------------------------------------------------- MSI-X helpers
+// Walk the PCI capability list from the pointer at 0x34; return the
+// config offset of the MSI-X capability (ID 0x11) or -1.
+static int FindMsixCap(IPciDevice& dev) {
+    uint32_t ptr = dev.ConfigRead(0x34, 1) & 0xFC;
+    for (int hops = 0; ptr != 0 && hops < 48; ++hops) {
+        uint32_t id = dev.ConfigRead((uint16_t)ptr, 1);
+        if (id == 0x11) return (int)ptr;
+        ptr = dev.ConfigRead((uint16_t)(ptr + 1), 1) & 0xFC;
+    }
+    return -1;
+}
+// Program one MSI-X table entry through the device BAR window.
+static void ProgramMsixVector(IIoDevice& dev, uint64_t table_off, int vector,
+                              uint64_t addr, uint32_t data, bool masked) {
+    uint64_t entry = table_off + (uint64_t)vector * 16;
+    dev.Write(entry + 0, 4, (uint32_t)addr);
+    dev.Write(entry + 4, 4, (uint32_t)(addr >> 32));
+    dev.Write(entry + 8, 4, data);
+    dev.Write(entry + 12, 4, masked ? 1 : 0);
+}
+static void SetMsixControl(IPciDevice& dev, int cap, bool enable, bool fmask) {
+    dev.ConfigWrite((uint16_t)(cap + 2), 2,
+                    (enable ? 0x8000u : 0u) | (fmask ? 0x4000u : 0u));
+}
 
 static uint64_t HashFile(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -502,6 +538,315 @@ static void TestE1000() {
           nic.Read(0x5400, 4) == 0x4E005452u, "e1000: reset clears RCTL, keeps MAC/link");
 }
 
+// ------------------------------------------------------------------ MSI-X
+static void TestMsixNvme(const fs::path& dir) {
+    std::printf("-- NVMe MSI-X --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    auto img = dir / "nvme-msix.raw";
+    std::string err;
+    noware::blk::CreateDisk(W(img), noware::blk::DiskFormat::Raw, 16ull << 20, false, &err);
+    auto disk = noware::blk::OpenDisk(W(img), false, noware::blk::DiskFormat::Raw, &err);
+    NvmeController nv(mem, irq, 11, std::move(disk));
+
+    int cap = FindMsixCap(nv);
+    CHECK(cap >= 0x40, "nvme-msix: capability walk finds MSI-X (0x11)");
+    CHECK((nv.ConfigRead((uint16_t)(cap + 2), 2) & 0x7FF) == 4,
+          "nvme-msix: table size field = 5 vectors - 1");
+    CHECK(nv.ConfigRead((uint16_t)(cap + 4), 4) == 0x2000,
+          "nvme-msix: table offset 0x2000 BIR 0");
+    CHECK(nv.ConfigRead((uint16_t)(cap + 8), 4) == 0x2100,
+          "nvme-msix: PBA offset 0x2100 BIR 0");
+
+    const uint64_t ASQ = 0x200000, ACQ = 0x201000, IOSQ = 0x202000, IOCQ = 0x203000;
+    nv.Write(0x24, 4, (15u << 16) | 15u);
+    nv.Write(0x28, 4, (uint32_t)ASQ); nv.Write(0x30, 4, (uint32_t)ACQ);
+    nv.Write(0x14, 4, (6u << 16) | (4u << 20) | 1u);
+    NvmeHarness h{mem, nv, ASQ, ACQ, IOSQ, IOCQ};
+    uint32_t s[16], c[4];
+    Sqe(s, 0x05, 1, 0, IOCQ, 0, 1 | (15u << 16), 1 | 2 | (1u << 16)); h.Admin(s, c);
+    Sqe(s, 0x01, 2, 0, IOSQ, 0, 1 | (15u << 16), 1 | (1u << 16)); h.Admin(s, c);
+
+    // INTx fallback while MSI-X disabled: admin completion asserts line.
+    Sqe(s, 0x06, 3, 0, 0x210000, 0, 1);
+    h.Submit(h.asq, h.a_tail, NvmeHarness::kAdminSize, 0x1000, s);
+    CHECK(irq.level[11] && irq.msi_count == 0,
+          "nvme-msix: INTx fallback when MSI-X disabled");
+    h.Cqe(h.acq, h.a_cq, NvmeHarness::kAdminSize, c);
+    nv.Write(0x1004, 4, (uint32_t)h.a_cq);
+    CHECK(!irq.level[11], "nvme-msix: INTx cleared after CQ head doorbell");
+
+    // Program admin vector 0 and IO vector 1, then enable MSI-X.
+    ProgramMsixVector(nv, 0x2000, 0, 0xFEE00000ull, 0x40, false);
+    ProgramMsixVector(nv, 0x2000, 1, 0xFEE00000ull, 0x41, false);
+    CHECK(nv.Read(0x2000 + 16 + 8, 4) == 0x41, "nvme-msix: table entry readback");
+    SetMsixControl(nv, cap, true, false);
+    CHECK((nv.ConfigRead((uint16_t)(cap + 2), 2) & 0x8000) != 0,
+          "nvme-msix: enable bit readback");
+    CHECK(!irq.level[11], "nvme-msix: INTx deasserted in MSI-X mode");
+
+    // Admin completion -> vector 0; IO completion -> vector 1 (IV).
+    Sqe(s, 0x06, 4, 0, 0x210000, 0, 1); h.Admin(s, c);
+    CHECK(irq.msi_count == 1 && irq.last_msi_addr == 0xFEE00000ull &&
+          irq.last_msi_data == 0x40, "nvme-msix: admin completion raises vector 0");
+    Sqe(s, 0x00, 5, 1, 0, 0); h.Io(s, c); // IO flush
+    CHECK(irq.msi_count == 2 && irq.last_msi_addr == 0xFEE00000ull &&
+          irq.last_msi_data == 0x41, "nvme-msix: IO completion raises IV vector 1");
+    CHECK(!irq.level[11], "nvme-msix: no INTx alongside MSI-X");
+
+    // Masked vector: completion sets PBA pending, unmask delivers.
+    ProgramMsixVector(nv, 0x2000, 1, 0xFEE00000ull, 0x41, true);
+    Sqe(s, 0x00, 6, 1, 0, 0); h.Io(s, c);
+    CHECK(irq.msi_count == 2 && (nv.Read(0x2100, 4) & 2) != 0,
+          "nvme-msix: masked vector sets PBA pending bit");
+    nv.Write(0x2000 + 16 + 12, 4, 0); // unmask vector 1
+    CHECK(irq.msi_count == 3 && irq.last_msi_data == 0x41 &&
+          (nv.Read(0x2100, 4) & 2) == 0,
+          "nvme-msix: unmask delivers pending, PBA cleared");
+
+    // Function mask: same pending/deliver cycle at function level.
+    SetMsixControl(nv, cap, true, true);
+    Sqe(s, 0x00, 7, 1, 0, 0); h.Io(s, c);
+    CHECK(irq.msi_count == 3 && (nv.Read(0x2100, 4) & 2) != 0,
+          "nvme-msix: function mask sets PBA pending bit");
+    SetMsixControl(nv, cap, true, false);
+    CHECK(irq.msi_count == 4 && irq.last_msi_data == 0x41,
+          "nvme-msix: function unmask delivers pending");
+
+    // Disable: back to INTx fallback.
+    SetMsixControl(nv, cap, false, false);
+    Sqe(s, 0x00, 8, 1, 0, 0);
+    h.Submit(h.iosq, h.io_tail, NvmeHarness::kIoSize, 0x1000 + 2 * 4, s);
+    CHECK(irq.level[11] && irq.msi_count == 4,
+          "nvme-msix: INTx fallback after MSI-X disabled");
+    h.Cqe(h.iocq, h.io_cq, NvmeHarness::kIoSize, c);
+    nv.Write(0x1000 + 3 * 4, 4, (uint32_t)h.io_cq);
+    CHECK(!irq.level[11], "nvme-msix: INTx cleared after drain");
+}
+
+static void TestMsixAhci(const fs::path& dir) {
+    std::printf("-- AHCI MSI-X --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    auto img = dir / "ahci-msix.raw";
+    std::string err;
+    noware::blk::CreateDisk(W(img), noware::blk::DiskFormat::Raw, 16ull << 20, false, &err);
+    auto disk = noware::blk::OpenDisk(W(img), false, noware::blk::DiskFormat::Raw, &err);
+    AhciController ahci(mem, irq, 11);
+    ahci.AttachDisk(0, std::move(disk));
+
+    int cap = FindMsixCap(ahci);
+    CHECK(cap >= 0x40, "ahci-msix: capability walk finds MSI-X (0x11)");
+    CHECK((ahci.ConfigRead((uint16_t)(cap + 2), 2) & 0x7FF) == 6,
+          "ahci-msix: table size field = 7 vectors - 1");
+    CHECK(ahci.ConfigRead((uint16_t)(cap + 4), 4) == (0x800 | 5),
+          "ahci-msix: table offset 0x800 BIR 5");
+    CHECK(ahci.ConfigRead((uint16_t)(cap + 8), 4) == (0x900 | 5),
+          "ahci-msix: PBA offset 0x900 BIR 5");
+
+    const uint64_t CLB = 0x100000, FB = 0x101000, CT = 0x102000, DATA = 0x110000;
+    const uint64_t P0 = 0x100;
+    ahci.Write(0x04, 4, (1u << 31) | 2);
+    ahci.Write(P0 + 0x00, 4, (uint32_t)CLB);
+    ahci.Write(P0 + 0x08, 4, (uint32_t)FB);
+    ahci.Write(P0 + 0x14, 4, 0xFFFFFFFFu);
+    ahci.Write(P0 + 0x18, 4, 0x11);
+    auto identify = [&]() {
+        uint8_t cfis[64]{}; cfis[0] = 0x27; cfis[1] = 0x80; cfis[2] = 0xEC;
+        mem.Write(CT, cfis, 64);
+        Wr64(mem, CT + 0x80, DATA); Wr32(mem, CT + 0x88, 0);
+        Wr32(mem, CT + 0x8C, (512 - 1) | (1u << 31));
+        Wr32(mem, CLB + 0, 5 | (1u << 16)); Wr32(mem, CLB + 4, 0);
+        Wr32(mem, CLB + 8, (uint32_t)CT); Wr32(mem, CLB + 12, 0);
+        ahci.Write(P0 + 0x38, 4, 1); // CI slot 0
+    };
+    auto clear_is = [&]() {
+        ahci.Write(P0 + 0x10, 4, 0xFFFFFFFFu);
+        ahci.Write(0x08, 4, 0xFFFFFFFFu);
+    };
+
+    identify();
+    CHECK(irq.level[11] && irq.msi_count == 0,
+          "ahci-msix: INTx fallback when MSI-X disabled");
+    clear_is();
+    CHECK(!irq.level[11], "ahci-msix: INTx cleared after IS W1C");
+
+    // Port 0 completes on vector 1 (0 = global, 1..6 = ports).
+    ProgramMsixVector(ahci, 0x800, 1, 0xFEE01000ull, 0x51, false);
+    SetMsixControl(ahci, cap, true, false);
+    identify();
+    CHECK(irq.msi_count == 1 && irq.last_msi_addr == 0xFEE01000ull &&
+          irq.last_msi_data == 0x51 && !irq.level[11],
+          "ahci-msix: port 0 completion raises vector 1, no INTx");
+    clear_is();
+
+    ProgramMsixVector(ahci, 0x800, 1, 0xFEE01000ull, 0x51, true);
+    identify();
+    CHECK(irq.msi_count == 1 && (ahci.Read(0x900, 4) & 2) != 0,
+          "ahci-msix: masked vector sets PBA pending bit");
+    clear_is(); // pending bit survives IS clear, as on hardware
+    ahci.Write(0x800 + 16 + 12, 4, 0); // unmask
+    CHECK(irq.msi_count == 2 && irq.last_msi_data == 0x51 &&
+          (ahci.Read(0x900, 4) & 2) == 0,
+          "ahci-msix: unmask delivers pending, PBA cleared");
+
+    SetMsixControl(ahci, cap, false, false);
+    identify();
+    CHECK(irq.level[11] && irq.msi_count == 2,
+          "ahci-msix: INTx fallback after MSI-X disabled");
+    clear_is();
+}
+
+static void TestMsixE1000() {
+    std::printf("-- e1000 MSI-X --\n");
+    GuestMemory mem; mem.Allocate(32ull << 20);
+    FakeIrq irq;
+    std::array<uint8_t, 6> mac = {0x52, 0x54, 0x00, 0x4E, 0x57, 0x02};
+    E1000Nic nic(mem, irq, 13, mac, nullptr);
+
+    int cap = FindMsixCap(nic);
+    CHECK(cap >= 0x40, "e1000-msix: capability walk finds MSI-X (0x11)");
+    CHECK((nic.ConfigRead((uint16_t)(cap + 2), 2) & 0x7FF) == 2,
+          "e1000-msix: table size field = 3 vectors - 1");
+    CHECK(nic.ConfigRead((uint16_t)(cap + 4), 4) == 0x10000,
+          "e1000-msix: table offset 0x10000 BIR 0");
+    CHECK(nic.ConfigRead((uint16_t)(cap + 8), 4) == 0x10100,
+          "e1000-msix: PBA offset 0x10100 BIR 0");
+
+    const uint64_t RXR = 0x300000, RXB = 0x301000, TXR = 0x310000, TXB = 0x311000;
+    for (int i = 0; i < 16; ++i) Wr64(mem, RXR + i * 16, RXB + i * 2048);
+    nic.Write(0x2800, 4, (uint32_t)RXR); nic.Write(0x2808, 4, 16 * 16);
+    nic.Write(0x2810, 4, 0); nic.Write(0x2818, 4, 15);
+    nic.Write(0xD0, 4, 0xFFFFFFFFu); // IMS all
+    nic.Write(0x100, 4, (1u << 1) | (1u << 15)); // RCTL EN|BAM
+    std::vector<uint8_t> frame(60, 0xAB);
+    std::memcpy(frame.data(), mac.data(), 6);
+
+    CHECK(nic.InjectRx(frame.data(), frame.size()) && irq.level[13] &&
+          irq.msi_count == 0, "e1000-msix: INTx fallback when MSI-X disabled");
+    nic.Read(0xC0, 4); // clear ICR
+    CHECK(!irq.level[13], "e1000-msix: ICR read clears INTx");
+
+    ProgramMsixVector(nic, 0x10000, 0, 0xFEE02000ull, 0x61, false); // RX
+    ProgramMsixVector(nic, 0x10000, 1, 0xFEE02000ull, 0x62, false); // TX
+    SetMsixControl(nic, cap, true, false);
+    CHECK(nic.InjectRx(frame.data(), frame.size()) && irq.msi_count == 1 &&
+          irq.last_msi_addr == 0xFEE02000ull && irq.last_msi_data == 0x61 &&
+          !irq.level[13], "e1000-msix: RX cause raises vector 0, no INTx");
+    nic.Read(0xC0, 4);
+
+    std::vector<uint8_t> tx(64, 0xCD);
+    std::memset(tx.data(), 0xFF, 6);
+    std::memcpy(tx.data() + 6, mac.data(), 6);
+    mem.Write(TXB, tx.data(), tx.size());
+    Wr64(mem, TXR, TXB);
+    Wr32(mem, TXR + 8, (uint32_t)tx.size() | ((1u | 8u) << 24));
+    Wr32(mem, TXR + 12, 0);
+    nic.Write(0x3800, 4, (uint32_t)TXR); nic.Write(0x3808, 4, 16 * 16);
+    nic.Write(0x3810, 4, 0);
+    nic.Write(0x400, 4, (1u << 1) | (1u << 3)); // TCTL EN|PSP
+    nic.Write(0x3818, 4, 1); // TDT
+    CHECK(irq.msi_count == 2 && irq.last_msi_data == 0x62,
+          "e1000-msix: TX cause raises vector 1");
+    nic.Read(0xC0, 4);
+
+    ProgramMsixVector(nic, 0x10000, 0, 0xFEE02000ull, 0x61, true);
+    CHECK(nic.InjectRx(frame.data(), frame.size()) && irq.msi_count == 2 &&
+          (nic.Read(0x10100, 4) & 1) != 0,
+          "e1000-msix: masked RX vector sets PBA pending bit");
+    nic.Read(0xC0, 4);
+    nic.Write(0x10000 + 12, 4, 0); // unmask vector 0
+    CHECK(irq.msi_count == 3 && irq.last_msi_data == 0x61 &&
+          (nic.Read(0x10100, 4) & 1) == 0,
+          "e1000-msix: unmask delivers pending, PBA cleared");
+
+    SetMsixControl(nic, cap, false, false);
+    CHECK(nic.InjectRx(frame.data(), frame.size()) && irq.level[13] &&
+          irq.msi_count == 3, "e1000-msix: INTx fallback after MSI-X disabled");
+    nic.Read(0xC0, 4);
+}
+
+// ------------------------------------------------------------------ BAR64
+static void TestNvmeBar64() {
+    std::printf("-- NVMe BAR64 --\n");
+    GuestMemory mem; mem.Allocate(16ull << 20);
+    FakeIrq irq;
+    NvmeController nv(mem, irq, 11);
+
+    int callbacks = 0;
+    int last_bar = -1;
+    uint64_t last_addr = 0, last_size = 0;
+    AddressSpace as;
+    uint64_t registered = 0;
+    nv.SetBarMapCallback([&](int bar, uint64_t addr, uint64_t size, bool is_io) {
+        callbacks++;
+        last_bar = bar; last_addr = addr; last_size = size;
+        if (registered) as.Unregister(registered);
+        if (!is_io && as.Register(addr, size, &nv)) registered = addr;
+    });
+
+    nv.ConfigWrite(0x10, 4, 0xFFFFFFFFu); // BAR0 sizing probe
+    CHECK(nv.ConfigRead(0x10, 4) == 0xFFFFC004u,
+          "nvme-bar64: BAR0 probe mask = 16KB mask | 64-bit type bits");
+    nv.ConfigWrite(0x14, 4, 0xFFFFFFFFu); // BAR1 (upper) sizing probe
+    CHECK(nv.ConfigRead(0x14, 4) == 0xFFFFFFFFu,
+          "nvme-bar64: BAR1 probe mask all-ones (16KB BAR)");
+    CHECK(callbacks == 0, "nvme-bar64: sizing probes do not map the BAR");
+
+    // Place BAR0 above 4 GiB: upper dword first, then low.
+    nv.ConfigWrite(0x14, 4, 0x00000002u);
+    nv.ConfigWrite(0x10, 4, 0xE0000000u);
+    CHECK(last_bar == 0 && last_addr == 0x2E0000000ull && last_size == 0x4000,
+          "nvme-bar64: OnBarMapped gets full 64-bit address >4GB");
+    CHECK(nv.ConfigRead(0x10, 4) == 0xE0000004u &&
+          nv.ConfigRead(0x14, 4) == 0x00000002u,
+          "nvme-bar64: config readback low|type and upper");
+
+    uint64_t val = 0;
+    CHECK(as.Read(0x2E0000000ull + 0x08, 4, val) && val == 0x00010400,
+          "nvme-bar64: VS read decodes at >4GB BAR address");
+    CHECK(as.Read(0x2E0000000ull + 0x00, 4, val) && (val & 0xFFFF) == 1023,
+          "nvme-bar64: CAP read decodes at >4GB BAR address");
+    CHECK(as.Write(0x2E0000000ull + 0x1000, 4, 0),
+          "nvme-bar64: doorbell write decodes at BAR+0x1000");
+
+    // Rewriting the low dword preserves the high half.
+    nv.ConfigWrite(0x10, 4, 0xD0000000u);
+    CHECK(last_addr == 0x2D0000000ull,
+          "nvme-bar64: low rewrite preserves upper dword");
+    CHECK(as.Read(0x2D0000000ull + 0x08, 4, val) && val == 0x00010400,
+          "nvme-bar64: decode follows relocated BAR");
+    CHECK(!as.Read(0x2E0000000ull + 0x08, 4, val),
+          "nvme-bar64: old BAR address no longer decodes");
+}
+
+// -------------------------------------------------------------- boot proof
+static void TestBootProof() {
+    std::printf("-- boot proof --\n");
+    BootProofResult r = RunBootProof();
+    std::printf("%s\n", r.json.c_str());
+    CHECK(r.bios_boot_sector_executed, "boot: BIOS boot sector executed on soft-x86");
+    CHECK(r.bios_int10_marker, "boot: BIOS INT10h marker on VGA text");
+    CHECK(r.bios_int13_sector_read, "boot: BIOS INT13h marker sector read+verified");
+    CHECK(r.uefi_pe_valid, "boot: UEFI PE32+ EFI app structure valid");
+    CHECK(r.uefi_entry_marker_simulated, "boot: UEFI entry serial marker (simulated)");
+    CHECK(r.ahci_disk_read, "boot: AHCI marker sector read");
+    CHECK(r.nvme_disk_read, "boot: NVMe marker sector read");
+    CHECK(r.e1000_link_up, "boot: e1000 link up");
+    CHECK(r.e1000_loopback, "boot: e1000 TX/RX loopback frame");
+    CHECK(r.all_passed, "boot: all checks passed");
+    CHECK(r.json.find("synthetic guest only") != std::string::npos &&
+          r.json.find("not Windows/Linux") != std::string::npos,
+          "boot: JSON states synthetic guest only, not Windows/Linux");
+    CHECK(r.json.find("NOWARE BIOS BOOT") != std::string::npos &&
+          r.json.find("NOWARE UEFI BOOT") != std::string::npos &&
+          r.json.find("\"all_passed\": true") != std::string::npos,
+          "boot: JSON carries markers and verdict");
+    CHECK(r.json.find("simulated") != std::string::npos &&
+          r.json.find("executed on soft-x86") != std::string::npos,
+          "boot: JSON distinguishes executed vs simulated");
+}
+
 int main() {
     std::printf("=== NoWare AHCI/NVMe/e1000 device tests ===\n");
     fs::path dir = fs::temp_directory_path() / "noware-test-devices";
@@ -509,6 +854,11 @@ int main() {
     TestAhci(dir);
     TestNvme(dir);
     TestE1000();
+    TestMsixNvme(dir);
+    TestMsixAhci(dir);
+    TestMsixE1000();
+    TestNvmeBar64();
+    TestBootProof();
     std::printf("=== %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
