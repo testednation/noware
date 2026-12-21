@@ -26,6 +26,7 @@
 #include "noware/live_hardware.h"
 #include "noware/live_p1.h"
 #include "noware/firmware_boot.h"
+#include "noware/beginner.h"
 #include <atomic>
 #include <thread>
 
@@ -199,6 +200,9 @@ enum BtnId {
     BTN_BARE_METAL_BOOT,
     BTN_LIVE_DISK_PICK,
     BTN_LIVE_USB_TEST,
+    // v2.7.0 beginner polish
+    BTN_UPDATE_CHECK,
+    BTN_FIRST_RUN_WIZARD,
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -1242,7 +1246,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
 
     // v2.4.0 Live Hardware Boot Test bar
     {
-        float ly = vp.bottom - 126.0f;
+        float ly = vp.bottom - 164.0f;
         float ly2 = ly + 38.0f; // v2.5.0 bare-metal / picker row
         float lw = vp.right - vp.left - 40.0f;
         auto profiles = noware::livehw::AllProfiles();
@@ -1299,6 +1303,22 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
             L"read-only + overlay, plain verdict). Great for checking a bootable USB stick before "
             L"rebooting a real PC from it.",
             BTN_LIVE_USB_TEST, 0, !g_app.live_test_running, false, true });
+        // v2.7.0: update checker + first-run wizard reopen
+        float ly3 = ly2 + 38.0f;
+        AddAndDrawButton({ D2D1::RectF(vp.left + 20, ly3, vp.left + 20 + lw * 0.50f, ly3 + 32),
+            L"\U0001F504 Check for updates",
+            L"Check for updates",
+            L"Asks GitLab whether a newer NoWare release exists and shows the download link. "
+            L"It never downloads or installs anything by itself. Background checks at startup "
+            L"happen only if you opted in during first-run setup.",
+            BTN_UPDATE_CHECK, 0, false, false, true });
+        AddAndDrawButton({ D2D1::RectF(vp.left + 26 + lw * 0.50f, ly3, vp.right - 20, ly3 + 32),
+            L"\U0001F9ED First-run wizard",
+            L"First-run wizard",
+            L"Reopens the plain-language setup: what NoWare is, Bare Metal Boot, optional "
+            L"ring-0 driver (unsigned warning), right-click menus, and update-check opt-in. "
+            L"It normally shows only once and never re-nags.",
+            BTN_FIRST_RUN_WIZARD, 0, false, false, true });
     }
 
     // Performance Advisor Bar
@@ -2119,6 +2139,105 @@ void RunLiveHardwareTestAsync(noware::VmConfig cfg, std::wstring target,
     }).detach();
 }
 
+// ---- First-run wizard + update checker (v2.7.0) -------------------------
+std::wstring ExeDirW() {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring p = self;
+    size_t sl = p.find_last_of(L"\\/");
+    return sl != std::wstring::npos ? p.substr(0, sl) : L".";
+}
+
+void RunUpdateCheckAsync(bool only_if_available) {
+    std::thread([only_if_available]() {
+        auto u = noware::beginner::CheckForUpdates(NOWARE_VERSION_STR);
+        if (only_if_available && !u.update_available) return;
+        std::wstring msg = Utf8ToW(u.detail);
+        UINT type = MB_ICONINFORMATION;
+        if (u.update_available) {
+            msg += L"\n\nOpen the download page now? (Nothing is "
+                   L"downloaded or installed automatically.)";
+            type = MB_YESNO | MB_ICONINFORMATION;
+        } else if (!u.ok) {
+            type = MB_ICONWARNING;
+        }
+        int r = MessageBoxW(g_app.hwnd, msg.c_str(),
+                            L"NoWare update check", type);
+        if (u.update_available && r == IDYES)
+            ShellExecuteW(g_app.hwnd, L"open",
+                          Utf8ToW(u.download_url).c_str(), nullptr,
+                          nullptr, SW_SHOWNORMAL);
+    }).detach();
+}
+
+// Plain-language first-run wizard: welcome -> Bare Metal Boot -> driver
+// (optional, unsigned warning) -> context menus (optional, per-user) ->
+// update opt-in. Skip/finish both mark completed: never re-nags.
+void RunFirstRunWizard(bool force) {
+    using namespace noware::beginner;
+    std::string path = DefaultWizardStatePath();
+    if (!force && !WizardShouldRun(path)) return;
+    WizardState st;
+    LoadWizardState(path, &st);
+    auto& steps = WizardSteps();
+    auto ask = [&](size_t i, UINT type) {
+        std::wstring body = Utf8ToW(steps[i].body);
+        if (i == 2) // driver step: live status first
+            body = Utf8ToW(DriverStatusText(g_app.ring0_ok)) + L"\n\n" + body;
+        std::wstring title = L"NoWare setup (" +
+                             std::to_wstring(i + 1) + L"/" +
+                             std::to_wstring(steps.size()) + L") - " +
+                             Utf8ToW(steps[i].title);
+        return MessageBoxW(g_app.hwnd, body.c_str(), title.c_str(), type);
+    };
+    bool skipped = false;
+    if (ask(0, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) {
+        skipped = true;
+    } else {
+        ask(1, MB_OK | MB_ICONINFORMATION);
+        st.driver_offered = true;
+        if (!g_app.ring0_ok &&
+            ask(2, MB_YESNO | MB_ICONWARNING) == IDYES) {
+            std::wstring script = ExeDirW() + L"\\driver\\install_driver.cmd";
+            if (GetFileAttributesW(script.c_str()) !=
+                INVALID_FILE_ATTRIBUTES) {
+                // Driver service install needs admin: explicit UAC prompt
+                // via runas; the script itself never changes signing
+                // settings and warns about the unsigned driver.
+                std::wstring args = L"/c \"" + script + L"\"";
+                ShellExecuteW(g_app.hwnd, L"runas", L"cmd.exe",
+                              args.c_str(), ExeDirW().c_str(),
+                              SW_SHOWNORMAL);
+            } else {
+                MessageBoxW(g_app.hwnd,
+                            L"driver\\install_driver.cmd was not found "
+                            L"next to NoWare.exe. The driver always ships "
+                            L"in the portable/installer driver folder.",
+                            L"NoWare setup", MB_ICONWARNING);
+            }
+        }
+        if (ask(3, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            st.context_menu = true;
+            std::wstring script = ExeDirW() + L"\\register_context_menu.cmd";
+            std::wstring args = L"/c \"" + script + L"\"";
+            ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", args.c_str(),
+                          ExeDirW().c_str(), SW_HIDE);
+        }
+        st.update_opt_in =
+            ask(4, MB_YESNO | MB_ICONQUESTION) == IDYES;
+    }
+    st.completed = true;
+    st.skipped = skipped;
+    st.completed_version = NOWARE_VERSION_STR;
+    std::string err;
+    SaveWizardState(path, st, &err);
+    g_app.toast = skipped
+        ? L"Setup skipped - reopen it any time with the 'First-run wizard' "
+          L"button on the Hardware tab."
+        : L"Setup done. Bare Metal Boot is on the Hardware tab; "
+          L"'Check for updates' is next to it.";
+}
+
 void HandleButtonClick(int id, int tag = 0) {
     if (id != BTN_RAM_CUSTOM && g_app.editing_ram) CommitRamEdit();
     g_app.vm_input_focused = false;
@@ -2638,6 +2757,11 @@ void HandleButtonClick(int id, int tag = 0) {
                               L"then Bare Metal Boot it like a real PC.";
             }
         }
+    } else if (id == BTN_UPDATE_CHECK) {
+        g_app.toast = L"Checking GitLab for a newer NoWare release...";
+        RunUpdateCheckAsync(false);
+    } else if (id == BTN_FIRST_RUN_WIZARD) {
+        RunFirstRunWizard(true);
     } else if (id == BTN_SF_PACK_DMG) {
         std::wstring outDmg;
         if (PickSaveFile(L"Apple macOS Disk Image (*.dmg)\0*.dmg\0", L"dmg", (cur->config.id + L"_share.dmg").c_str(), outDmg)) {
@@ -3525,6 +3649,16 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
 
     ShowWindow(hwnd, show);
     UpdateWindow(hwnd);
+    if (!auto_boot && g_app.pending_bare_metal.empty()) {
+        // v2.7.0: first-run wizard once (skip = never re-nag), then the
+        // opt-in background update check (only if user enabled it).
+        RunFirstRunWizard(false);
+        noware::beginner::WizardState wst;
+        if (noware::beginner::LoadWizardState(
+                noware::beginner::DefaultWizardStatePath(), &wst) &&
+            wst.update_opt_in)
+            RunUpdateCheckAsync(true);
+    }
     SetTimer(hwnd, 1, 16, nullptr);
     if (auto_boot) {
         HandleButtonClick(BTN_POWER_TOGGLE);
