@@ -8,13 +8,16 @@
 // fails here exactly as it would on real hardware (see docs/devices.md).
 //
 // Portable C++20: no OS headers. DMA goes through GuestMemory, interrupts
-// through IIrqSink as level INTx (the PCI layer has no MSI/MSI-X capability
-// infrastructure yet; all three device classes work with INTx in inbox
-// drivers). Register files are accessed via IIoDevice::Read/Write with
-// BAR-relative offsets, same pattern as VirtioPciDevice.
+// through IIrqSink: MSI-X (capability ID 0x11, see msix.h) when the guest
+// enables it, level INTx otherwise — while MSI-X is enabled the INTx line
+// is held deasserted, as the PCI spec requires. Register files are
+// accessed via IIoDevice::Read/Write with BAR-relative offsets, same
+// pattern as VirtioPciDevice; the MSI-X table/PBA windows inside each
+// BAR are intercepted by the shared MsiXCapability.
 
 #include "block.h"
 #include "bus.h"
+#include "msix.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -33,6 +36,10 @@ using BarMapCallback = std::function<void(int bar_index, uint64_t addr, uint64_t
 // ---------------------------------------------------------------- AHCI
 // Intel ICH9-class AHCI HBA (8086:2922, class 010601), ABAR on BAR5.
 // 6 ports; each port takes an ATA disk or ATAPI (ISO) device.
+// MSI-X: 7 vectors in BAR5 (table 0x800, PBA 0x900; ports occupy
+// 0x100..0x400). Vector 0 is the global/HBA vector, vectors 1..6 are
+// per-port (port p completes on vector 1+p). BAR5 stays a 32-bit 4 KiB
+// BAR, as on ICH9 hardware.
 class AhciController final : public IPciDevice, public IIoDevice {
 public:
     static constexpr int kPorts = 6;
@@ -55,6 +62,7 @@ public:
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
 
     uint64_t CommandsExecuted() const { return cmds_done_; }
+    MsiXCapability& Msix() { return msix_; }
 
 private:
     struct Port {
@@ -63,12 +71,14 @@ private:
         uint32_t clb_lo = 0, clb_hi = 0, fb_lo = 0, fb_hi = 0;
         uint32_t is = 0, ie = 0, cmd = 0, sctl = 0, serr = 0;
         uint32_t sact = 0, ci = 0;
+        bool msix_signalled = false; // MSI-X raised for current IS assertion
         uint8_t tfd_status = 0x40, tfd_error = 0; // DRDY
         uint8_t sense_key = 0, sense_asc = 0, sense_ascq = 0;
     };
     GuestMemory& mem_;
     IIrqSink& irq_;
     uint32_t gsi_;
+    MsiXCapability msix_;
     BarMapCallback bar_cb_;
     std::mutex mtx_;
     uint32_t ghc_ = 0;        // AE/IE/HR
@@ -76,6 +86,7 @@ private:
     Port ports_[kPorts];
     uint64_t cmds_done_ = 0;
 
+    void OnMsiXChanged() override;
     uint32_t PortRead(int p, uint32_t reg);
     void PortWrite(int p, uint32_t reg, uint32_t value);
     void ResetHba();
@@ -88,7 +99,13 @@ private:
 
 // ---------------------------------------------------------------- NVMe
 // QEMU-class NVMe controller (1B36:0010, class 010802), BAR0 MMIO,
-// admin queue + up to 4 I/O queue pairs, 1 namespace, PRP DMA, INTx.
+// admin queue + up to 4 I/O queue pairs, 1 namespace, PRP DMA.
+// BAR0 is a 64-bit 16 KiB BAR (BAR1 = upper dword), so firmware/OS may
+// place it above 4 GiB. MSI-X: 5 vectors in BAR0 (table 0x2000, PBA
+// 0x2100; doorbells at 0x1000). Vector 0 serves the admin CQ; each I/O
+// CQ completes on the interrupt vector (IV) the guest programmed in
+// Create I/O CQ (expected 1..4; an out-of-range IV delivers nothing
+// while MSI-X is enabled).
 class NvmeController final : public IPciDevice, public IIoDevice {
 public:
     static constexpr int kMaxIoQueues = 4;
@@ -109,6 +126,7 @@ public:
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
 
     uint64_t CommandsExecuted() const { return cmds_done_; }
+    MsiXCapability& Msix() { return msix_; }
 
 private:
     struct Queue {
@@ -127,6 +145,7 @@ private:
     GuestMemory& mem_;
     IIrqSink& irq_;
     uint32_t gsi_;
+    MsiXCapability msix_;
     BarMapCallback bar_cb_;
     std::mutex mtx_;
     std::unique_ptr<blk::IBlockDevice> disk_;
@@ -142,6 +161,8 @@ private:
     bool feature_set_[256]{};
     uint64_t cmds_done_ = 0;
 
+    void OnMsiXChanged() override;
+    void RaiseMsixForCqLocked(const Queue& cq);
     uint32_t PageSize() const;
     void SetEnabled(bool en);
     void ProcessSq(Queue& sq);
@@ -166,6 +187,10 @@ private:
 // (SLIRP NAT in the VM; loopback in tests); replies / injected frames
 // are delivered through the RX ring. No backend => frames are dropped
 // and counted, never faked as delivered.
+// MSI-X: 3 vectors in BAR0 (table 0x10000, PBA 0x10100, within the
+// 128 KiB BAR): vector 0 = RX causes (RXT0/RXO), vector 1 = TX causes
+// (TXDW/TXQE), vector 2 = other causes (link status etc.). BAR0 stays
+// a 32-bit 128 KiB BAR and BAR2 a 32-bit I/O BAR, as before.
 class E1000Nic final : public IPciDevice, public IIoDevice {
 public:
     // Returns true and fills reply when the backend answers the frame.
@@ -192,6 +217,7 @@ public:
     uint64_t Read(uint64_t offset, uint32_t size) override;
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
 
+    MsiXCapability& Msix() { return msix_; }
     uint64_t TxFrames() const { return tx_frames_; }
     uint64_t RxFrames() const { return rx_frames_; }
     uint64_t TxDroppedNoBackend() const { return tx_dropped_; }
@@ -200,6 +226,7 @@ private:
     GuestMemory& mem_;
     IIrqSink& irq_;
     uint32_t gsi_;
+    MsiXCapability msix_;
     BarMapCallback bar_cb_;
     TxBackend backend_;
     std::array<uint8_t, 6> mac_;
@@ -216,6 +243,8 @@ private:
     uint32_t regs_fallback_[0x1000]{}; // unhandled regs < 0x4000, dword-indexed
     uint64_t tx_frames_ = 0, rx_frames_ = 0, tx_dropped_ = 0;
 
+    void OnMsiXChanged() override;
+    void RaiseMsixForCauseLocked(uint32_t cause);
     void ResetLocked();
     void UpdateIrqLocked();
     void RaiseCauseLocked(uint32_t bits);
