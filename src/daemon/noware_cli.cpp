@@ -7,6 +7,7 @@
 #include "noware/live_p1.h"
 #include "noware/firmware_boot.h"
 #include "noware/beginner.h"
+#include "noware/boot_proof.h"
 #include "noware/version.h"
 #include <fstream>
 #include "noware/block.h"
@@ -29,9 +30,16 @@ static void PrintUsage() {
         "  noware-cli update-check [--json]    Check GitLab for a newer release\n"
         "                       (explicit only; never downloads/installs).\n"
         "                       Exit 0=up to date, 3=update available, 1=offline/error.\n"
-        "  noware-cli secure-boot show|enroll|revoke|clear|mode --store FILE\n"
-        "                       [--efi PATH | --hash SHA256] [--mode enforce|off|setup]\n"
-        "                       Manage the Secure Boot hash db/dbx store (v2.6.1).\n"
+        "  noware-cli secure-boot show|enroll|revoke|clear|mode|preset|nvram\n"
+        "                       --store FILE [--efi PATH | --hash SHA256 |\n"
+        "                       --cert CA.der] [--mode enforce|off|setup]\n"
+        "                       [preset microsoft] [nvram --out vars.bin\n"
+        "                       [--ovmf-code OVMF_CODE.fd]]\n"
+        "                       Manage the Secure Boot db/dbx store: hashes,\n"
+        "                       X.509 certs, Microsoft preset anchors, OVMF vars.\n"
+        "  noware-cli boot-proof [--json]   Synthetic guest-boot proof harness\n"
+        "                       (BIOS+UEFI markers, AHCI/NVMe read, e1000 link;\n"
+        "                       synthetic guest only, not Windows/Linux).\n"
         "  noware-cli bare-metal (--image PATH | --disk \\\\.\\PhysicalDriveN)\n"
         "                       One-click: boot like a real PC (strict profile), plain verdict.\n"
         "  noware-cli live-test (--disk \\\\.\\PhysicalDriveN | --image PATH)\n"
@@ -849,14 +857,16 @@ static int CmdLiveTest(int argc, wchar_t** argv, bool bare_metal = false) {
 static int CmdSecureBoot(int argc, wchar_t** argv) {
     using namespace noware::fwboot;
     if (argc < 3) {
-        std::printf("Usage: noware-cli secure-boot show|enroll|revoke|clear|mode "
-                    "--store FILE [--efi PATH | --hash SHA256] "
-                    "[--mode enforce|off|setup]\n");
+        std::printf("Usage: noware-cli secure-boot show|enroll|revoke|clear|mode|"
+                    "preset|nvram --store FILE [--efi PATH | --hash SHA256 | "
+                    "--cert CA.der] [--mode enforce|off|setup] "
+                    "[preset microsoft] [nvram --out vars.bin "
+                    "[--ovmf-code OVMF_CODE.fd]]\n");
         return 2;
     }
     std::wstring action = argv[2];
-    std::wstring store_path, efi_path;
-    std::string hash, mode_name;
+    std::wstring store_path, efi_path, cert_path, out_path, ovmf_code;
+    std::string hash, mode_name, preset_name;
     for (int i = 3; i < argc; ++i) {
         std::wstring a = argv[i];
         auto next = [&]() -> std::wstring { return (i + 1 < argc) ? argv[++i] : L""; };
@@ -864,6 +874,10 @@ static int CmdSecureBoot(int argc, wchar_t** argv) {
         else if (a == L"--efi") efi_path = next();
         else if (a == L"--hash") hash = WideToUtf8Cli(next());
         else if (a == L"--mode") mode_name = WideToUtf8Cli(next());
+        else if (a == L"--cert") cert_path = next();
+        else if (a == L"--out") out_path = next();
+        else if (a == L"--ovmf-code") ovmf_code = next();
+        else if (a == L"microsoft") preset_name = "microsoft";
         else {
             std::fprintf(stderr, "secure-boot: unknown option %ls\n", a.c_str());
             return 2;
@@ -898,12 +912,94 @@ static int CmdSecureBoot(int argc, wchar_t** argv) {
         for (auto& h : store.db_hashes) std::printf("    %s\n", h.c_str());
         std::printf("  dbx (%zu revoked):\n", store.dbx_hashes.size());
         for (auto& h : store.dbx_hashes) std::printf("    %s\n", h.c_str());
-        std::printf("Hash-based db/dbx only; Windows hosts also allow "
-                    "WinVerifyTrust-trusted signed images at the gate.\n");
+        std::printf("  db certificates (%zu enrolled):\n", store.db_certs.size());
+        for (auto& c : store.db_certs) {
+            auto info = ParseX509(c);
+            std::printf("    %s (%s, sha256 %s)\n", info.subject_cn.c_str(),
+                        info.key_alg.c_str(), info.sha256.c_str());
+        }
+        std::printf("  dbx certificate fingerprints (%zu revoked):\n",
+                    store.dbx_cert_sha256.size());
+        for (auto& h : store.dbx_cert_sha256) std::printf("    %s\n", h.c_str());
+        std::printf("  preset anchors (%zu):\n", store.preset_anchors.size());
+        for (auto& a : store.preset_anchors)
+            std::printf("    %s (sha1 %s, %s)\n", a.name.c_str(),
+                        a.sha1.c_str(), a.role.c_str());
+        std::printf("X.509/Authenticode chains verify in the portable core; "
+                    "preset anchors are fingerprint-only (anchor cert must "
+                    "be present in the image signature). Windows hosts also "
+                    "allow WinVerifyTrust-trusted images at the gate.\n");
+        return 0;
+    }
+    if (action == L"preset") {
+        if (preset_name != "microsoft") {
+            std::fprintf(stderr, "secure-boot: only 'preset microsoft' is "
+                                 "available\n");
+            return 2;
+        }
+        int added = store.ApplyMicrosoftPreset();
+        if (!save()) return 1;
+        std::printf("Microsoft preset applied to %ls: %d anchor(s) added, "
+                    "%zu total (fingerprint-only; no cert bytes bundled).\n",
+                    store_path.c_str(), added, store.preset_anchors.size());
+        for (auto& a : store.preset_anchors)
+            std::printf("  %s (sha1 %s)\n", a.name.c_str(), a.sha1.c_str());
+        return 0;
+    }
+    if (action == L"nvram") {
+        if (out_path.empty()) {
+            std::fprintf(stderr, "secure-boot nvram: --out vars.bin is "
+                                 "required\n");
+            return 2;
+        }
+        auto vars = BuildOvmfVars(store);
+        std::ofstream f(out_path.c_str(), std::ios::binary);
+        if (!f) {
+            std::fprintf(stderr, "secure-boot nvram: cannot write %ls\n",
+                         out_path.c_str());
+            return 1;
+        }
+        f.write((const char*)vars.data(), (std::streamsize)vars.size());
+        f.close();
+        std::printf("OVMF vars written: %ls (%zu bytes; SecureBoot=%d, "
+                    "db certs=%zu, db hashes=%zu, dbx entries=%zu)\n",
+                    out_path.c_str(), vars.size(),
+                    store.mode == SecureBootMode::Enforce ? 1 : 0,
+                    store.db_certs.size(), store.db_hashes.size(),
+                    store.dbx_hashes.size() + store.dbx_cert_sha256.size());
+        std::printf("QEMU/OVMF launch args: %s\n",
+                    OvmfLaunchArgs(
+                        ovmf_code.empty() ? "OVMF_CODE.fd"
+                                          : WideToUtf8Cli(ovmf_code),
+                        WideToUtf8Cli(out_path),
+                        store.mode == SecureBootMode::Enforce).c_str());
+        std::printf("Note: preset anchors are fingerprint-only records in "
+                    "the sidecar; OVMF itself needs the real Microsoft "
+                    "certificates in db to enforce them in-firmware.\n");
         return 0;
     }
     if (action == L"enroll" || action == L"revoke") {
         bool revoked = action == L"revoke";
+        if (!cert_path.empty()) {
+            std::ifstream f(cert_path.c_str(), std::ios::binary);
+            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                                       std::istreambuf_iterator<char>());
+            std::vector<uint8_t> der;
+            if (bytes.empty() || !CertBytesFromPemOrDer(bytes, &der)) {
+                std::fprintf(stderr, "secure-boot: %ls is not a DER/PEM "
+                                     "X.509 certificate\n", cert_path.c_str());
+                return 1;
+            }
+            auto info = ParseX509(der);
+            if (!store.EnrollCert(der, revoked)) return 1;
+            if (!save()) return 1;
+            std::printf("%s certificate %s (%s, CA=%s, sha256 %s) in %ls\n",
+                        revoked ? "Revoked (dbx)" : "Enrolled (db)",
+                        info.subject_cn.c_str(), info.key_alg.c_str(),
+                        info.is_ca ? "yes" : "no", info.sha256.c_str(),
+                        store_path.c_str());
+            return 0;
+        }
         std::string h = hash;
         if (!efi_path.empty()) {
             std::ifstream f(efi_path.c_str(), std::ios::binary);
@@ -919,7 +1015,8 @@ static int CmdSecureBoot(int argc, wchar_t** argv) {
                         PeHasAuthenticode(bytes) ? "present" : "absent/unsigned");
         }
         if (!store.EnrollHash(h, revoked)) {
-            std::fprintf(stderr, "secure-boot: give --efi PATH or --hash <64 hex>\n");
+            std::fprintf(stderr, "secure-boot: give --efi PATH, --cert CA.der "
+                                 "or --hash <64 hex>\n");
             return 2;
         }
         if (!save()) return 1;
@@ -1084,6 +1181,33 @@ int wmain(int argc, wchar_t** argv) {
     if (cmd == L"wizard") return CmdWizard(argc, argv);
     if (cmd == L"update-check") return CmdUpdateCheck(argc, argv);
     if (cmd == L"secure-boot") return CmdSecureBoot(argc, argv);
+    if (cmd == L"boot-proof") {
+        bool json = false;
+        for (int i = 2; i < argc; ++i)
+            if (std::wstring(argv[i]) == L"--json") json = true;
+        auto proof = noware::vmm::RunBootProof();
+        if (json) {
+            std::printf("%s\n", proof.json.c_str());
+        } else {
+            std::printf("NoWare synthetic guest-boot proof (synthetic guest "
+                        "only; not a Windows/Linux boot)\n");
+            auto line = [](const char* name, bool ok) {
+                std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", name);
+            };
+            line("BIOS boot sector executed (soft-x86)", proof.bios_boot_sector_executed);
+            line("BIOS INT 10h marker", proof.bios_int10_marker);
+            line("BIOS INT 13h marker sector read", proof.bios_int13_sector_read);
+            line("UEFI PE32+ EFI application valid", proof.uefi_pe_valid);
+            line("UEFI entry marker (simulated, not executed)",
+                 proof.uefi_entry_marker_simulated);
+            line("AHCI marker sector read", proof.ahci_disk_read);
+            line("NVMe marker sector read", proof.nvme_disk_read);
+            line("e1000 link up", proof.e1000_link_up);
+            line("e1000 TX/RX loopback", proof.e1000_loopback);
+            std::printf("Verdict: %s\n", proof.all_passed ? "ALL PASS" : "FAILURES");
+        }
+        return proof.all_passed ? 0 : 1;
+    }
     if (cmd == L"live-test") return CmdLiveTest(argc, argv);
     if (cmd == L"bare-metal") {
         // Beginner front-end over live-test strict: inject --profile strict
