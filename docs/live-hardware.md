@@ -259,8 +259,12 @@ guest-boot proof yet.
 
 ### 🔐 Secure Boot enforcement — pre-boot gate
 Strict/mirror/win11 enforce by default. Before the VM starts, every
-`*.efi` under `EFI/` on the ESP is SHA-256 hashed and checked against
-the enrolled db/dbx store; a refused primary image
+`*.efi` under `EFI/` on the ESP is checked against the enrolled db/dbx
+store — SHA-256 hash entries **and** (v2.8.0) full X.509/Authenticode
+chain verification in the portable core (clean-room DER/PKCS#7 parser,
+RSA PKCS#1 v1.5 + ECDSA P-256/P-384, SpcIndirectData digest vs the
+Authenticode PE hash, signer validity at signing time, dbx certificate
+revocation); a refused primary image
 (`EFI/Boot/bootx64.efi`, `bootmgfw.efi`, shim/grub/systemd-boot paths)
 never executes — verdict `secure-boot-violation`, exit **20**, decisions
 listed in the report (`secure_boot_decisions`).
@@ -271,6 +275,9 @@ noware-cli secure-boot enroll --store C:\sb-store.txt --efi D:\EFI\Boot\bootx64.
 noware-cli secure-boot show   --store C:\sb-store.txt
 noware-cli secure-boot revoke --store C:\sb-store.txt --hash <sha256>
 noware-cli secure-boot mode   --store C:\sb-store.txt --mode setup
+noware-cli secure-boot enroll --store C:\sb-store.txt --cert my-ca.der
+noware-cli secure-boot preset microsoft --store C:\sb-store.txt
+noware-cli secure-boot nvram  --store C:\sb-store.txt --out vars.bin
 
 :: Per-run control
 noware-cli live-test --image clone.vhdx --profile strict ^
@@ -281,12 +288,23 @@ noware-cli live-test --image clone.vhdx --secure-boot off
 ```
 
 On a Windows host, images whose Authenticode chain `WinVerifyTrust`
-trusts are allowed without a db hash (so signed Windows bootmgfw passes
-on a real Windows host). Honest limits: the portable core verifies
-**hashes only** — no X.509 chain verification, no bundled Microsoft UEFI
-CA preset (not derivable in-tree), and OVMF NVRAM db/dbx is not wired, so
-a passed bootloader chain-loading a second unsigned image is not stopped
-by this gate. Setup Mode observes and reports without refusing.
+trusts are also allowed without a db entry. The **Microsoft preset**
+(`secure-boot preset microsoft`) enrolls fingerprint-only anchors for
+the Microsoft Corporation UEFI CA 2011, Microsoft Windows Production
+PCA 2011, Microsoft UEFI CA 2023, Windows UEFI CA 2023 and Microsoft
+Option ROM UEFI CA 2023 (published SHA-1 thumbprints; certificate bytes
+are not redistributed). A chain is trusted only when the anchor
+certificate is present in the image's PKCS#7 and its thumbprint
+matches — never by name alone. `secure-boot nvram --out vars.bin`
+exports an OVMF vars sidecar (SecureBoot/SetupMode variables plus db/dbx
+as genuine `EFI_SIGNATURE_LIST` blobs) and prints QEMU/OVMF pflash
+launch args; no OVMF binary is bundled, so in-firmware enforcement
+needs user-supplied OVMF, and preset anchors stay fingerprint records
+OVMF itself cannot enforce without the real certificates. Honest
+limits: no CRL/OCSP (dbx revocation, as in UEFI), no RSASSA-PSS/Ed25519,
+timestamp countersignatures are not verified (PKCS#9 signingTime is
+used for leaf validity). Setup Mode observes and reports without
+refusing.
 
 ### 🖥 Legacy BIOS boot — `--profile bios`
 CSM-style real-mode boot on the soft-x86 engine: MBR/boot-sector
@@ -304,7 +322,7 @@ missing `55 AA` boot signature instead of pretending.
 
 ## Still brainstormed (P3+)
 
-- MSI/MSI-X for AHCI/NVMe/e1000, guest-boot verification of the device
-  models on real Windows, OVMF NVRAM Secure Boot (in-firmware db/dbx).
+- Guest-boot verification of the device models on real Windows,
+  bundled OVMF with in-firmware db/dbx enforcement.
 - Registry-hive fault injection (SYSTEM hive edits) — NTFS extraction
   and rename faults shipped in v2.7.0; hive parsing is not done.
