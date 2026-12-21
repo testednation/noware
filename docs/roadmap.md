@@ -1,4 +1,4 @@
-# NoWare Roadmap — brainstormed features & fixes (updated for v2.6.1)
+# NoWare Roadmap — brainstormed features & fixes (updated for v2.7.0)
 
 Status key: items marked **Done** shipped in the named release; everything
 else is not implemented yet. Effort/impact are honest rough guesses (S/M/L), meant
@@ -21,10 +21,10 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
 | Item | Effort | Impact | Status / Notes |
 |---|:---:|:---:|---|
 | A/B profile matrix | M | High | **Done v2.5.0** (`--profiles`). Run strict/mirror/uefi/win11 back-to-back on the same target, one combined report. "Boots on generic UEFI, BSODs strict" is exactly the missing-inbox-driver signal. Reuses the existing watchdog/classifier per run. |
-| Overlay-only fault injection | M | High | **Done v2.5.0, partial by design** (`--fault`): 13 scenarios implemented (config, block, FAT ESP file); `storage-driver-removal`, `cipolicy-active`, `bitlocker-pcr`, `secure-boot-revoked-shim` listed unsupported with reasons, never faked. Scenarios applied to the CoW overlay copy only (original never touched), each with an expected verdict: delete/corrupt `boot.stl` or a `CiPolicies\Active` policy → expect `0xc0430001`; corrupt/truncate the BCD or point it at a missing device GUID → BCD verdict; fill the ESP to 100%; remove the storage boot driver / flip AHCI↔RAID class → `0x7B`; BitLocker volume without its TPM / PCR changes → recovery prompt; duplicate disk signatures after cloning; missing ESP; wrong `bootx64.efi`; low RAM (512 MB Win11); single vCPU; RTC clock skew years off. |
+| Overlay-only fault injection | M | High | **Done v2.5.0 + v2.7.0** (`--fault`): config, block, FAT ESP and NTFS rename scenarios implemented (`storage-driver-removal` + `cipolicy-active` landed v2.7.0 as overlay NTFS renames; `secure-boot-revoked-shim` v2.6.0); only `bitlocker-pcr` remains unsupported (TPM-sealed), never faked. Scenarios applied to the CoW overlay copy only (original never touched), each with an expected verdict: delete/corrupt `boot.stl` or a `CiPolicies\Active` policy → expect `0xc0430001`; corrupt/truncate the BCD or point it at a missing device GUID → BCD verdict; fill the ESP to 100%; remove the storage boot driver / flip AHCI↔RAID class → `0x7B`; BitLocker volume without its TPM / PCR changes → recovery prompt; duplicate disk signatures after cloning; missing ESP; wrong `bootx64.efi`; low RAM (512 MB Win11); single vCPU; RTC clock skew years off. |
 | Golden-screenshot diff | S–M | Med | **Done v2.5.0** (`--golden`, `--golden-threshold`, diff BMP). Store a known-good verdict frame per target; flag pixel-diff regressions (new recovery screen, changed logon, OEM logo change) with a diff image in the report. |
 | Boot-time regression vs baseline | S | Med | **Done v2.5.0** (exit 19 on regression). Stage timestamps vs a baseline report, `%` threshold for CI: `--baseline report.json --max-slowdown 20%`. |
-| Log/minidump extraction from kept overlay | M | High | **Done v2.5.0, FAT volumes only** (`--extract-logs`); NTFS/ext/APFS reported unsupported. Pull `SrtTrail.txt`, `setupact.log`, minidumps, `ntbtlog.txt`, journald out of the `--keep-overlay` file without ever mounting the real disk read-write. Turns a verdict into a diagnosis. |
+| Log/minidump extraction from kept overlay | M | High | **Done v2.5.0 FAT + v2.7.0 NTFS** (`--extract-logs`, read-only MFT parser); exFAT/ext/APFS reported unsupported. Pull `SrtTrail.txt`, `setupact.log`, minidumps, `ntbtlog.txt`, journald out of the `--keep-overlay` file without ever mounting the real disk read-write. Turns a verdict into a diagnosis. |
 | Headless CI mode | S–M | Med | **Done v2.5.0**: `--json-stdout`, quiet serial, deterministic timeouts, JUnit XML emitter so pipelines can gate on live-test verdicts. |
 | GUI physical-disk picker + multi-disk targets | M | Med | **Done v2.5.0** (compile-verified only; not run on real Windows yet): Hardware-tab picker with inline system-disk warning, "Test this USB", CLI `--disk2`/`--image2`. Was: disk picker CLI-only. Add it to the Hardware tab with the system-disk warning inline, ESP-on-one-disk/Windows-on-another targets, and a one-click "test this USB stick" from the Disks tab. |
 
@@ -42,10 +42,10 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
 
 | Item | Effort | Impact | Notes |
 |---|:---:|:---:|---|
-| First-run wizard | M | Med | Detect accelerator (ring-0/WHPX/none), explain in plain language what works without a driver, offer the context-menu/Docker registrations the installer already has as tasks. |
+| First-run wizard | M | Med | **Done v2.7.0** — 5-step plain-language wizard (welcome, Bare Metal Boot, driver status/optional install with unsigned warning, per-user context menus, update opt-in), once only, skip never re-nags; `noware-cli wizard --status|--reset`. |
 | One-click "test this drive before I swap it in" | S | Med | **Done v2.5.0 as 🖥 Bare Metal Boot** (CLI `bare-metal`, GUI button, "Boot as Bare Metal with NoWare" context menu). Beginner wording over the existing live-test: pick drive → strict profile → plain-language verdict + report. |
-| Update checker polish | S | Low | `latest.txt` exists; make the in-app check compare against the release manifest (P0) so it can also warn about missing/broken assets. |
-| Installer: per-user option + silent-install docs | S | Low | v2.4.1 Setup installs to Program Files (admin). A per-user mode and documented `/VERYSILENT` switches help scripted setups. |
+| Update checker polish | S | Low | **Done v2.7.0** — GUI button + `noware-cli update-check [--json]`, GitLab latest release + `latest.txt` fallback, semver verdict + link, never auto-downloads; background check only with wizard opt-in. |
+| Installer: per-user option + silent-install docs | S | Low | **Done v2.7.0** — `Setup-x64-PerUser`/`Setup-x86-PerUser` (`%LocalAppData%`, no admin, driver files bundled, service install explains+skips). Silent-install docs still open. |
 
 ## Explicitly not planned / by design
 
@@ -66,3 +66,15 @@ and installers (unchecked task). XP SP3 portable edition ships
 (subsystem 5.01, zero Vista+ imports, portable-only). Remaining driver
 work: real-Windows load test, attestation signing, x86 VM-entry or
 explicit removal, WHPX in cross-build.
+
+## v2.7.0 — beginner polish + NTFS logs/faults; driver always bundled
+
+First-run wizard, update checker (opt-in background), per-user
+installers, NTFS read-only log extraction, and the
+`storage-driver-removal` / `cipolicy-active` overlay NTFS rename
+faults shipped. Standing rule: **every release bundles the compiled
+driver** (x64+x86 `.sys` + INF/scripts in all portables and installers,
+unchecked task, unsigned warnings). Remaining: real-Windows smoke/load
+tests, driver attestation signing, WHPX in cross-build, X.509/OVMF
+Secure Boot, MSI/MSI-X, registry-hive faults, `bitlocker-pcr`
+(TPM-sealed, by design unsupported).
