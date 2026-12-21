@@ -31,11 +31,11 @@ src/blk/blk_factory.cpp src/blk/blk_inspect.cpp src/blk/blk_fs_explorer.cpp src/
 ACCEL="src/accel/noware_hv_accel.cpp src/accel/accel_factory.cpp src/accel/soft_x86_accel.cpp src/accel/whpx_stub.cpp"
 VMM="src/vmm/memory_bus.cpp src/vmm/x86_decode.cpp src/vmm/legacy_pc.cpp src/vmm/uefi_platform.cpp
 src/vmm/storage_ide.cpp src/vmm/devices_ahci.cpp src/vmm/devices_nvme.cpp
-src/vmm/devices_e1000.cpp src/vmm/tpm2.cpp src/vmm/virtio_core.cpp src/vmm/virtio_devices.cpp
+src/vmm/devices_e1000.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp src/vmm/tpm2.cpp src/vmm/virtio_core.cpp src/vmm/virtio_devices.cpp
 src/vmm/virtio_fs_balloon.cpp src/vmm/audio_usb.cpp src/vmm/snapshot.cpp src/vmm/vm_importer.cpp
 src/vmm/file_transfer.cpp src/vmm/docker_compose.cpp src/vmm/vm_profiles.cpp src/vmm/ova_clone.cpp
 src/vmm/vmware_parity.cpp src/vmm/virtualbox_parity.cpp src/vmm/hypercore_vmpal.cpp
-src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/beginner.cpp src/vmm/vm_machine.cpp"
+src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/secure_boot_x509.cpp src/vmm/beginner.cpp src/vmm/vm_machine.cpp"
 GPU="src/gpu/framebuffer_hub.cpp src/gpu/svga3d.cpp src/gpu/virtio_gpu.cpp src/gpu/media_capture.cpp"
 NET="src/net/slirp_nat.cpp src/net/vnc_web_server.cpp src/net/serial_tcp_update.cpp"
 CORE="$BLK $ACCEL $VMM $GPU $NET"

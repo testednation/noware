@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.7.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ add_library(noware_blk STATIC
 target_include_directories(noware_blk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # Live Hardware Boot Test core (portable classifier/profiles/report; v2.4.0)
-add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/beginner.cpp src/accel/soft_x86_accel.cpp)
+add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/secure_boot_x509.cpp src/vmm/beginner.cpp src/accel/soft_x86_accel.cpp)
 target_include_directories(noware_livehw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_livehw PUBLIC noware_blk)
 if(WIN32)
@@ -28,7 +28,7 @@ endif()
 
 # Real PC-class devices: AHCI + NVMe + e1000 (portable register models)
 add_library(noware_devices STATIC
-    src/vmm/devices_ahci.cpp
+    src/vmm/devices_ahci.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp
     src/vmm/devices_nvme.cpp
     src/vmm/devices_e1000.cpp
     src/vmm/memory_bus.cpp

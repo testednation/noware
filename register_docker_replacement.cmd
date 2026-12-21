@@ -1,7 +1,7 @@
 @echo off
 setlocal
-set "NOWARE_EXE=%~dp0NoWare-v2.7.0-x64.exe"
-if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v2.7.0-x86.exe"
+set "NOWARE_EXE=%~dp0NoWare-v2.8.0-x64.exe"
+if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0NoWare-v2.8.0-x86.exe"
 if not exist "%NOWARE_EXE%" set "NOWARE_EXE=%~dp0build\NoWare.exe"
 set "NOWARED_EXE=%~dp0nowared.exe"
 if not exist "%NOWARED_EXE%" set "NOWARED_EXE=%~dp0build\nowared.exe"

@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.7.0</h1>
+<h1 align="center">NoWare Workstation v2.8.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,7 +13,7 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.7.0-x64.exe`) | 32-bit x86 (`NoWare-v2.7.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.7.0-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.8.0-x64.exe`) | 32-bit x86 (`NoWare-v2.8.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.8.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
 | **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **unsigned**) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
@@ -28,7 +28,18 @@
 
 ---
 
-## What's New in `v2.7.0` — Beginner Wizard, Update Checker, Per-User Installers + NTFS Logs/Faults
+## What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
+
+- **🔐 Real X.509/Authenticode chain verification**: the Secure Boot pre-boot gate now verifies PE Authenticode signatures itself in the portable core — clean-room ASN.1/DER + PKCS#7 SignedData parser, SpcIndirectData digest vs the Authenticode PE hash, RSA PKCS#1 v1.5 and ECDSA P-256/P-384 signature checks, chain building to enrolled db certificates, signer validity at signing time, and dbx certificate revocation (exit 20 on refusal). Enroll a CA with `noware-cli secure-boot enroll --store FILE --cert ca.der` (DER or PEM); hash db/dbx entries keep working exactly as before.
+- **🪟 Microsoft preset**: `noware-cli secure-boot preset microsoft --store FILE` enrolls fingerprint-only anchors for the Microsoft Corporation UEFI CA 2011, Microsoft Windows Production PCA 2011, Microsoft UEFI CA 2023, Windows UEFI CA 2023 and Microsoft Option ROM UEFI CA 2023 (published SHA-1 thumbprints — certificate bytes are **not** redistributed). A chain is trusted only when the anchor certificate is present in the image's PKCS#7 and its thumbprint matches; name-only trust never happens. `secure-boot show` lists preset state.
+- **💾 OVMF NVRAM export**: `noware-cli secure-boot nvram --store FILE --out vars.bin [--ovmf-code OVMF_CODE.fd]` writes a vars sidecar (SecureBoot/SetupMode variables, db/dbx as genuine `EFI_SIGNATURE_LIST` blobs) and prints QEMU/OVMF pflash launch args. Enroll/revoke/clear/mode update the store the export is generated from, and the sidecar round-trips back into a store. No OVMF binary is bundled — in-firmware enforcement needs user-supplied OVMF, and preset anchors remain fingerprint records OVMF cannot enforce without the real certificates.
+- **⚡ MSI-X interrupts**: AHCI (7 vectors), NVMe (5) and e1000 (3) now expose a real PCI MSI-X capability (table/PBA in BAR space, per-vector masking, pending-bit delivery on unmask) with **INTx fallback** retained when MSI-X is disabled. Completions raise their programmed vector (AHCI per-port, NVMe per-queue, e1000 by cause).
+- **💽 NVMe 64-bit BAR**: BAR0/BAR1 form a 64-bit MMIO pair — firmware/OS can place the controller above 4 GB, doorbells included (register-tested with a >4 GB BAR). AHCI/e1000 BARs are unchanged and documented as-is.
+- **🧪 Synthetic guest-boot proof**: `noware-cli boot-proof [--json]` **executes** a hand-assembled 16-bit boot sector on the soft-x86 BIOS engine (INT 10h marker, INT 13h marker-sector read verified in guest code), validates a hand-built PE32+ EFI application and **simulates** its serial-marker entry sequence (the engine is 16-bit only — no 64-bit UEFI execution claimed), reads planted markers via AHCI and NVMe register programming, checks e1000 link + frame loopback, and prints a JSON verdict. **Synthetic guest only** — this is not a Windows/Linux guest-boot claim.
+- **🧩 Driver always bundled (standing rule)**: every portable ZIP (x64/x86/XP) and every installer (admin + per-user) ships the compiled `driver/noware_hv.sys` (x64 + x86, version 2.8.0) + INF + install/uninstall scripts. Driver task remains **unchecked by default**, unsigned warnings everywhere, installer never changes signing settings.
+- **Honest limits**: no CRL/OCSP (dbx revocation, as in UEFI), no RSASSA-PSS/Ed25519 chain verification, timestamp countersignatures not verified (signingTime used for leaf validity); mingw cross-build — **WHPX disabled**, installers + driver unsigned/not load-tested, devices register-tested + synthetic-guest proof only, **not yet run on real Windows or a physical disk**.
+
+### Earlier: What's New in `v2.7.0` — Beginner Wizard, Update Checker, Per-User Installers + NTFS Logs/Faults
 
 - **🧭 First-run wizard**: on first GUI launch, a plain-language 5-step setup (what NoWare is, Bare Metal Boot explainer, ring-0 driver status + optional install with the unsigned warning, per-user Explorer context menus, update-check opt-in). Skip or finish — it **never re-nags**; reopen any time with the **🧭 First-run wizard** button on the Hardware tab, or inspect/reset with `noware-cli wizard --status|--reset|--complete`.
 - **🔄 Update checker**: **🔄 Check for updates** button (Hardware tab) and `noware-cli update-check [--json]` (exit 0 = up to date, 3 = update available, 1 = offline/error) query the GitLab latest release for `ibay770/noware` with a `latest.txt` fallback, compare versions, and show a plain verdict + download link. It **never downloads or installs** anything; background checks at startup happen only if you opted in during the wizard.
@@ -189,14 +200,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.7.0` Releases
+### 1. Run Prebuilt `v2.8.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.7.0-Setup-x64.exe`** / **`NoWare-v2.7.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
-- **`NoWare-v2.7.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.7.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; driver service install explains + skips (needs admin).
-- **`NoWare-v2.7.0-x64-Portable.zip`** / **`NoWare-v2.7.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
-- **`NoWare-v2.7.0-x86-Portable.zip`** / **`NoWare-v2.7.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
-- **`NoWare-v2.7.0-XP-Portable.zip`** / **`NoWare-v2.7.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.7.0-source.zip`** + **`RELEASE-NOTES-v2.7.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.7.0 tag, release notes, and hashes of every asset. (13 assets total.)
+- **`NoWare-v2.8.0-Setup-x64.exe`** / **`NoWare-v2.8.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
+- **`NoWare-v2.8.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.8.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; driver service install explains + skips (needs admin).
+- **`NoWare-v2.8.0-x64-Portable.zip`** / **`NoWare-v2.8.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
+- **`NoWare-v2.8.0-x86-Portable.zip`** / **`NoWare-v2.8.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
+- **`NoWare-v2.8.0-XP-Portable.zip`** / **`NoWare-v2.8.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.8.0-source.zip`** + **`RELEASE-NOTES-v2.8.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.8.0 tag, release notes, and hashes of every asset. (13 assets total.)
 
 **Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 
