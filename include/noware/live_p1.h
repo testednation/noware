@@ -50,11 +50,11 @@ enum class FaultScenario {
     MissingBootx64,     // EFI/Boot/bootx64.efi deleted on ESP (FAT)
     CorruptBootx64,
     FillEsp,            // allocate every free ESP cluster to a filler file
+    StorageDriverRemoval, // rename storage .sys on overlay NTFS (v2.7.0)
     // Unsupported on purpose (reported, never faked).
-    StorageDriverRemoval, // needs NTFS registry-hive edit
     BitLockerPcr,         // needs TPM-sealed PCR state
     SecureBootRevokedShim,// boot image hash added to dbx at the SB gate (v2.6.1)
-    CiPolicyActive,       // CiPolicies\Active lives on NTFS Windows volume
+    CiPolicyActive,       // rename CiPolicies\Active .cip on overlay NTFS (v2.7.0)
 };
 
 struct FaultInfo {
@@ -152,11 +152,13 @@ struct ExtractResult {
     std::vector<std::string> notes; // per-volume FS notes (NTFS unsupported…)
     int found = 0;
 };
-// Walk FAT12/16/32 volumes (GPT/MBR partitions or superfloppy) on `dev`
-// (base+overlay view; read-only use) and copy known boot logs/dumps to
-// out_dir_utf8: SrtTrail.txt, setupact.log, setuperr.log, ntbtlog.txt,
-// BCD-Template.log, *.dmp under Minidump/, journal files, Panther logs.
-// NTFS/ext4/APFS volumes are reported as unsupported, not silently skipped.
+// Walk FAT12/16/32 and NTFS volumes (GPT/MBR partitions or superfloppy)
+// on `dev` (base+overlay view; read-only use) and copy known boot
+// logs/dumps to out_dir_utf8: SrtTrail.txt, setupact.log, setuperr.log,
+// ntbtlog.txt, BCD-Template.log, *.dmp under Minidump/, journal files,
+// Panther logs. NTFS: read-only MFT parser (resident/non-resident data,
+// directory indexes, attribute lists; compressed/encrypted/reparse
+// reported per file). exFAT/ext4/APFS reported unsupported, not skipped.
 ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf8);
 
 // ------------------------------------------------- Bare Metal Boot verdict
