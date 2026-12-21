@@ -241,3 +241,25 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+<!-- latest-release:start -->
+## Latest release: NoWare v2.7.0 — Wizard, update checker, per-user installers, NTFS logs
+
+Released 2026-12-21. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.7.0)
+
+Downloads:
+- [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/40b0092c9c0e397db88d245cb473d84c/SHA256SUMS.txt)
+- [RELEASE-NOTES-v2.7.0.md](https://gitlab.com/-/project/90210031/uploads/ec24426ed5aa5f8ff847ef2e1cfb2660/RELEASE-NOTES-v2.7.0.md)
+- [NoWare-v2.7.0-source.zip](https://gitlab.com/-/project/90210031/uploads/50b8e9d494ac0c8043a44eb30bcfaea8/NoWare-v2.7.0-source.zip)
+- [NoWare-v2.7.0-XP.exe](https://gitlab.com/-/project/90210031/uploads/ce7e119eb67ac8e43ab409b3893454d8/NoWare-v2.7.0-XP.exe)
+- [NoWare-v2.7.0-XP-Portable.zip](https://gitlab.com/-/project/90210031/uploads/b4e099c5e342ecca00ad518d5f36b42b/NoWare-v2.7.0-XP-Portable.zip)
+- [NoWare-v2.7.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/086d04aa6fbaa6e8f2302069b0fb360d/NoWare-v2.7.0-x86.exe)
+- [NoWare-v2.7.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/c3cf95254a5a47887697859f91bcf62b/NoWare-v2.7.0-x86-Portable.zip)
+- [NoWare-v2.7.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/b30481124cd03f1f34981e78a749ae79/NoWare-v2.7.0-x64.exe)
+- [NoWare-v2.7.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/b4683f99fb5a1f93f9dc2230aa0d594e/NoWare-v2.7.0-x64-Portable.zip)
+- [NoWare-v2.7.0-Setup-x86-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/2ec231dbe27f3cba6008b664ab444c52/NoWare-v2.7.0-Setup-x86-PerUser.exe)
+- [NoWare-v2.7.0-Setup-x64-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/a6bed1e10cf257d98c65ef0ffa73e376/NoWare-v2.7.0-Setup-x64-PerUser.exe)
+- [NoWare-v2.7.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/4bc69f71181900816e32b2899c2dd455/NoWare-v2.7.0-Setup-x86.exe)
+- [NoWare-v2.7.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/d318ac29223c2288f5a9f001103069b3/NoWare-v2.7.0-Setup-x64.exe)
+
+<!-- latest-release:end -->
