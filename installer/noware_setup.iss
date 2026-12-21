@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.7.0)
+; NoWare Workstation Inno Setup script (v2.8.0)
 ;
 ; Packages the REAL portable-suite payload produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86), including the cross-compiled ring-0
@@ -20,7 +20,7 @@
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
