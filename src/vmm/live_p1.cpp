@@ -427,6 +427,597 @@ FaultResult CorruptEspFile(blk::IBlockDevice& dev, const std::string& path,
             " in the overlay only (base disk untouched)"};
 }
 
+
+// ---------------------------------------------------------------- NTFS vols
+// Read-only NTFS parser (v2.7.0) for log extraction, plus same-length
+// rename edits through the CoW overlay for the storage-driver / CiPolicy
+// faults. Parses: boot sector/BPB, $MFT (incl. fragmented $MFT data runs),
+// MFT records with fixup, resident + non-resident $DATA (data runs, sparse
+// holes, $ATTRIBUTE_LIST extension records), $FILE_NAME, and directory
+// indexes ($INDEX_ROOT resident + $INDEX_ALLOCATION INDX blocks).
+// Compressed/encrypted/reparse files are reported, never guessed at.
+// Nothing here mounts a volume read-write: extraction only reads, and
+// fault renames write only through the overlay device handed in.
+struct NtfsVol {
+    Partition part;
+    uint32_t bps = 512;
+    uint64_t cluster_bytes = 4096;
+    uint64_t mft_off = 0;          // absolute offset of MFT record 0
+    uint32_t record_size = 1024;
+    uint32_t index_record_size = 4096;
+    // $MFT's own $DATA runs: (start cluster, length clusters) in VCN order.
+    std::vector<std::pair<int64_t, uint64_t>> mft_runs;
+    bool valid = false;
+};
+
+bool ParseNtfs(blk::IBlockDevice& dev, const Partition& part, NtfsVol* out) {
+    uint8_t b[512]{};
+    if (!ReadAt(dev, part.off, b, 512)) return false;
+    if (std::memcmp(b + 3, "NTFS    ", 8) != 0) return false;
+    NtfsVol v;
+    v.part = part;
+    v.bps = R16(b + 11);
+    if (v.bps != 512 && v.bps != 1024 && v.bps != 2048 && v.bps != 4096)
+        return false;
+    uint8_t spc = b[13];
+    if (spc == 0) return false;
+    if (spc > 0x80) v.cluster_bytes = 1ull << (256 - spc);
+    else v.cluster_bytes = (uint64_t)v.bps * spc;
+    if (v.cluster_bytes < 512 || v.cluster_bytes > 64ull * 1024 * 1024)
+        return false;
+    uint64_t mft_lcn = R64(b + 48);
+    v.mft_off = part.off + mft_lcn * v.cluster_bytes;
+    int8_t cpr = (int8_t)b[64]; // clusters per MFT record (signed)
+    v.record_size = cpr < 0 ? (1u << (-cpr))
+                            : (uint32_t)(cpr * v.cluster_bytes);
+    int8_t cpi = (int8_t)b[68]; // clusters per index record
+    v.index_record_size = cpi < 0 ? (1u << (-cpi))
+                                  : (uint32_t)(cpi * v.cluster_bytes);
+    if (v.record_size < 512 || v.record_size > 65536) return false;
+    v.valid = true;
+    *out = v;
+    return true;
+}
+
+// Decode an NTFS runlist into (start cluster or -1 for sparse hole,
+// length clusters) pairs in VCN order.
+std::vector<std::pair<int64_t, uint64_t>> DecodeRuns(const uint8_t* p,
+                                                     size_t avail) {
+    std::vector<std::pair<int64_t, uint64_t>> runs;
+    int64_t cur = 0;
+    size_t i = 0;
+    while (i < avail && p[i] != 0) {
+        uint8_t hdr = p[i++];
+        int len_sz = hdr & 0x0F, off_sz = hdr >> 4;
+        if (len_sz == 0 || i + len_sz + off_sz > avail) break;
+        uint64_t len = 0;
+        for (int k = 0; k < len_sz; ++k) len |= (uint64_t)p[i + k] << (8 * k);
+        i += len_sz;
+        if (off_sz == 0) {
+            runs.push_back({-1, len}); // sparse hole
+        } else {
+            int64_t delta = 0;
+            for (int k = 0; k < off_sz; ++k)
+                delta |= (int64_t)p[i + k] << (8 * k);
+            if (p[i + off_sz - 1] & 0x80)
+                delta -= (int64_t)1 << (8 * off_sz);
+            i += off_sz;
+            cur += delta;
+            runs.push_back({cur, len});
+        }
+    }
+    return runs;
+}
+
+// Read bytes at a VCN-mapped position through decoded runs.
+bool ReadViaRuns(blk::IBlockDevice& dev, const NtfsVol& v,
+                 const std::vector<std::pair<int64_t, uint64_t>>& runs,
+                 uint64_t byte_off, uint8_t* buf, size_t len) {
+    size_t done = 0;
+    uint64_t vcn_base = 0; // clusters covered before current run
+    for (auto& [lcn, clen] : runs) {
+        uint64_t run_bytes = clen * v.cluster_bytes;
+        uint64_t run_start = vcn_base * v.cluster_bytes;
+        vcn_base += clen;
+        if (byte_off + len <= run_start || byte_off >= run_start + run_bytes)
+            continue;
+        uint64_t within = byte_off > run_start ? byte_off - run_start : 0;
+        size_t skip = (size_t)(run_start + within - byte_off);
+        size_t n = (size_t)std::min<uint64_t>(run_bytes - within,
+                                              len - skip);
+        if (lcn < 0) {
+            std::memset(buf + skip, 0, n); // sparse hole reads as zeros
+        } else {
+            uint64_t abs = v.part.off + (uint64_t)lcn * v.cluster_bytes + within;
+            if (!ReadAt(dev, abs, buf + skip, n)) return false;
+        }
+        done += n;
+        if (done >= len) return true;
+    }
+    return done >= len;
+}
+
+struct NtfsAttr {
+    uint32_t type = 0;
+    bool nonresident = false;
+    uint16_t flags = 0; // 0x0001 compressed, 0x4000 encrypted, 0x8000 sparse
+    uint16_t id = 0;
+    std::string name;   // attribute name ("" = unnamed)
+    // resident
+    uint32_t value_len = 0;
+    uint32_t value_off = 0; // within record
+    // nonresident
+    uint64_t lowest_vcn = 0, highest_vcn = 0;
+    uint64_t real_size = 0, init_size = 0;
+    std::vector<std::pair<int64_t, uint64_t>> runs;
+    uint32_t hdr_off = 0; // attribute header offset within record
+};
+
+struct NtfsRecord {
+    uint64_t number = 0;
+    uint64_t abs_off = 0; // absolute offset of record start (overlay view)
+    bool in_use = false, is_dir = false;
+    std::vector<uint8_t> raw; // fixup-applied copy
+    std::vector<NtfsAttr> attrs;
+    bool valid = false;
+};
+
+// Apply NTFS fixup (update sequence array) in-place on a record/block.
+bool ApplyFixup(uint8_t* rec, size_t len, uint32_t bps) {
+    if (len < 8) return false;
+    uint16_t usa_off = R16(rec + 4);
+    uint16_t usa_count = R16(rec + 6);
+    if (usa_off + usa_count * 2 > len || usa_count == 0) return false;
+    uint16_t usn = R16(rec + usa_off);
+    for (uint32_t i = 1; i < usa_count; ++i) {
+        size_t pos = (size_t)i * bps - 2;
+        if (pos + 2 > len) break;
+        if (R16(rec + pos) != usn) return false; // torn/corrupt record
+        W16(rec + pos, R16(rec + usa_off + i * 2));
+    }
+    return true;
+}
+
+std::vector<NtfsAttr> ParseNtfsAttrs(const uint8_t* rec, size_t len) {
+    std::vector<NtfsAttr> out;
+    if (len < 0x38) return out;
+    uint32_t off = R16(rec + 20); // first attribute offset
+    while (off + 16 <= len) {
+        uint32_t type = R32(rec + off);
+        if (type == 0xFFFFFFFF) break;
+        uint32_t alen = R32(rec + off + 4);
+        if (alen < 16 || off + alen > len) break;
+        NtfsAttr a;
+        a.type = type;
+        a.nonresident = rec[off + 8] != 0;
+        uint8_t name_len = rec[off + 9];
+        uint16_t name_off = R16(rec + off + 10);
+        a.flags = R16(rec + off + 12);
+        a.id = R16(rec + off + 14);
+        a.hdr_off = off;
+        for (int k = 0; k < name_len; ++k) {
+            uint32_t p = off + name_off + k * 2;
+            if (p + 2 > off + alen) break;
+            uint16_t ch = R16(rec + p);
+            a.name += ch < 128 ? (char)ch : '?';
+        }
+        if (!a.nonresident && alen >= 24) {
+            a.value_len = R32(rec + off + 16);
+            a.value_off = R16(rec + off + 20);
+            a.real_size = a.value_len;
+            a.init_size = a.value_len;
+        } else if (a.nonresident && alen >= 64) {
+            a.lowest_vcn = R64(rec + off + 16);
+            a.highest_vcn = R64(rec + off + 24);
+            uint16_t runs_off = R16(rec + off + 32);
+            a.real_size = R64(rec + off + 48);
+            a.init_size = R64(rec + off + 56);
+            if (runs_off < alen)
+                a.runs = DecodeRuns(rec + off + runs_off, alen - runs_off);
+        }
+        out.push_back(std::move(a));
+        off += alen;
+    }
+    return out;
+}
+
+// Absolute offset of MFT record N via $MFT runs (record 0 bootstraps).
+uint64_t NtfsRecordOff(const NtfsVol& v, uint64_t number) {
+    uint64_t byte_off = number * v.record_size;
+    if (v.mft_runs.empty()) return v.mft_off + byte_off;
+    uint64_t vcn_base = 0;
+    for (auto& [lcn, clen] : v.mft_runs) {
+        uint64_t run_bytes = clen * v.cluster_bytes;
+        uint64_t run_start = vcn_base * v.cluster_bytes;
+        vcn_base += clen;
+        if (byte_off >= run_start && byte_off < run_start + run_bytes) {
+            if (lcn < 0) return 0;
+            return v.part.off + (uint64_t)lcn * v.cluster_bytes +
+                   (byte_off - run_start);
+        }
+    }
+    return 0;
+}
+
+bool ReadNtfsRecord(blk::IBlockDevice& dev, const NtfsVol& v,
+                    uint64_t number, NtfsRecord* out) {
+    uint64_t off = NtfsRecordOff(v, number);
+    if (!off && number != 0) return false;
+    if (number == 0) off = v.mft_off;
+    NtfsRecord r;
+    r.number = number;
+    r.abs_off = off;
+    r.raw.assign(v.record_size, 0);
+    if (!ReadAt(dev, off, r.raw.data(), r.raw.size())) return false;
+    if (std::memcmp(r.raw.data(), "FILE", 4) != 0) return false;
+    if (!ApplyFixup(r.raw.data(), r.raw.size(), v.bps)) return false;
+    uint16_t rec_flags = R16(r.raw.data() + 22);
+    r.in_use = (rec_flags & 1) != 0;
+    r.is_dir = (rec_flags & 2) != 0;
+    r.attrs = ParseNtfsAttrs(r.raw.data(), r.raw.size());
+    r.valid = true;
+    *out = std::move(r);
+    return true;
+}
+
+// Bootstrap $MFT runs from record 0 so fragmented MFTs resolve.
+bool NtfsBootstrap(blk::IBlockDevice& dev, NtfsVol* v) {
+    NtfsRecord r0;
+    if (!ReadNtfsRecord(dev, *v, 0, &r0)) return false;
+    for (auto& a : r0.attrs)
+        if (a.type == 0x80 && a.name.empty() && a.nonresident) {
+            v->mft_runs = a.runs;
+            return true;
+        }
+    return false;
+}
+
+std::string Utf16ToUtf8Lossy(const uint8_t* p, size_t chars) {
+    std::string o;
+    for (size_t i = 0; i < chars; ++i) {
+        uint16_t ch = R16(p + i * 2);
+        if (ch == 0) break;
+        if (ch < 0x80) o += (char)ch;
+        else if (ch < 0x800) {
+            o += (char)(0xC0 | (ch >> 6));
+            o += (char)(0x80 | (ch & 0x3F));
+        } else {
+            o += (char)(0xE0 | (ch >> 12));
+            o += (char)(0x80 | ((ch >> 6) & 0x3F));
+            o += (char)(0x80 | (ch & 0x3F));
+        }
+    }
+    return o;
+}
+
+struct NtfsEntry {
+    std::string path; // "Windows/System32/drivers/storahci.sys"
+    std::string name;
+    uint64_t record = 0;
+    bool is_dir = false;
+    // Rename-edit locations (overlay faults): absolute offset of the
+    // UTF-16 name inside the directory index entry, and inside the
+    // file's own $FILE_NAME attribute. 0 = unknown.
+    uint64_t index_name_abs = 0;
+    uint32_t index_name_chars = 0;
+};
+
+// Parse one index-entry block (entries area) appending child entries.
+// `abs_base` = absolute offset corresponding to buf[0] in overlay view,
+// used to record rename-edit locations (0 when unknown).
+void ParseNtfsIndexEntries(const uint8_t* buf, size_t len, uint64_t abs_base,
+                           const std::string& prefix,
+                           std::vector<NtfsEntry>* children,
+                           std::vector<uint64_t>* subnode_vcns) {
+    size_t off = 0;
+    while (off + 16 <= len) {
+        uint64_t ref = R64(buf + off) & 0xFFFFFFFFFFFFull;
+        uint16_t elen = R16(buf + off + 8);
+        uint16_t slen = R16(buf + off + 10);
+        uint16_t eflags = R16(buf + off + 12);
+        if (elen < 16 || off + elen > len) break;
+        if ((eflags & 1) && elen >= 24)
+            subnode_vcns->push_back(R64(buf + off + elen - 8));
+        if (eflags & 2) break; // last entry marker (may carry a subnode)
+        // Stream is a $FILE_NAME: parent(8) times(32) alloc(8) real(8)
+        // flags(4) reparse(4) name_len(1) namespace(1) name...
+        if (slen >= 66 && off + 16 + slen <= len) {
+            const uint8_t* fn = buf + off + 16;
+            uint8_t nlen = fn[64];
+            uint8_t ns = fn[65];
+            if (66 + (size_t)nlen * 2 <= slen && ns != 2 /*not DOS-only*/) {
+                std::string name = Utf16ToUtf8Lossy(fn + 66, nlen);
+                if (name != "." && name != ".." && !name.empty()) {
+                    NtfsEntry e;
+                    e.name = name;
+                    e.path = prefix.empty() ? name : prefix + "/" + name;
+                    e.record = ref;
+                    e.is_dir = (R32(fn + 56) & 0x10000000) != 0;
+                    if (abs_base)
+                        e.index_name_abs = abs_base + off + 16 + 66;
+                    e.index_name_chars = nlen;
+                    children->push_back(e);
+                }
+            }
+        }
+        off += elen;
+    }
+}
+
+// List a directory's children via $INDEX_ROOT + $INDEX_ALLOCATION.
+std::vector<NtfsEntry> ListNtfsDir(blk::IBlockDevice& dev, const NtfsVol& v,
+                                   const NtfsRecord& dir,
+                                   const std::string& prefix) {
+    std::vector<NtfsEntry> children;
+    std::vector<uint64_t> subnodes;
+    const NtfsAttr* alloc = nullptr;
+    for (auto& a : dir.attrs) {
+        if (a.type == 0x90 && Lower(a.name) == "$i30" && !a.nonresident) {
+            const uint8_t* val = dir.raw.data() + a.hdr_off + a.value_off;
+            if (a.value_len >= 32 && R32(val) == 0x30) {
+                uint32_t entries_off = R32(val + 16);
+                uint32_t entries_len = R32(val + 20);
+                size_t start = 16 + entries_off;
+                if (start < a.value_len) {
+                    size_t n = std::min<size_t>(entries_len,
+                                                a.value_len - start);
+                    uint64_t abs = dir.abs_off + a.hdr_off + a.value_off + start;
+                    ParseNtfsIndexEntries(val + start, n, abs, prefix,
+                                          &children, &subnodes);
+                }
+            }
+        }
+        if (a.type == 0xA0 && Lower(a.name) == "$i30" && a.nonresident)
+            alloc = &a;
+    }
+    if (alloc && !subnodes.empty()) {
+        std::set<uint64_t> seen;
+        std::vector<uint64_t> queue = subnodes;
+        while (!queue.empty() && seen.size() < 4096) {
+            uint64_t vcn = queue.back();
+            queue.pop_back();
+            if (!seen.insert(vcn).second) continue;
+            std::vector<uint8_t> blk(v.index_record_size, 0);
+            uint64_t byte_off = vcn * v.cluster_bytes;
+            if (!ReadViaRuns(dev, v, alloc->runs, byte_off, blk.data(),
+                             blk.size()))
+                continue;
+            if (std::memcmp(blk.data(), "INDX", 4) != 0) continue;
+            // Absolute offset of this INDX block (for rename edits):
+            // resolve through runs when contiguous in one run.
+            uint64_t abs_base = 0;
+            {
+                uint64_t vb = 0;
+                for (auto& [lcn, clen] : alloc->runs) {
+                    uint64_t rb = clen * v.cluster_bytes;
+                    if (byte_off >= vb * v.cluster_bytes &&
+                        byte_off < vb * v.cluster_bytes + rb && lcn >= 0)
+                        abs_base = v.part.off +
+                                   (uint64_t)lcn * v.cluster_bytes +
+                                   (byte_off - vb * v.cluster_bytes);
+                    vb += clen;
+                }
+            }
+            if (!ApplyFixup(blk.data(), blk.size(), v.bps)) continue;
+            uint32_t entries_off = R32(blk.data() + 24);
+            uint32_t entries_len = R32(blk.data() + 28);
+            size_t start = 24 + entries_off;
+            if (start >= blk.size()) continue;
+            size_t n = std::min<size_t>(entries_len, blk.size() - start);
+            std::vector<uint64_t> more;
+            ParseNtfsIndexEntries(blk.data() + start, n,
+                                  abs_base ? abs_base + start : 0, prefix,
+                                  &children, &more);
+            queue.insert(queue.end(), more.begin(), more.end());
+        }
+    }
+    // Dedupe (Win32 + Win32&DOS entries can repeat a name).
+    std::vector<NtfsEntry> uniq;
+    std::set<std::string> seen_names;
+    for (auto& e : children)
+        if (seen_names.insert(Lower(e.path)).second) uniq.push_back(e);
+    return uniq;
+}
+
+void WalkNtfsDir(blk::IBlockDevice& dev, const NtfsVol& v, uint64_t rec_no,
+                 const std::string& prefix, int depth,
+                 std::set<uint64_t>& visited_dirs,
+                 std::vector<NtfsEntry>& out) {
+    if (depth > 10 || out.size() > 50000) return;
+    if (!visited_dirs.insert(rec_no).second) return;
+    NtfsRecord dir;
+    if (!ReadNtfsRecord(dev, v, rec_no, &dir) || !dir.in_use) return;
+    for (auto& e : ListNtfsDir(dev, v, dir, prefix)) {
+        out.push_back(e);
+        if (e.is_dir)
+            WalkNtfsDir(dev, v, e.record, e.path, depth + 1, visited_dirs,
+                        out);
+        if (out.size() > 50000) return;
+    }
+}
+
+std::vector<NtfsEntry> ListNtfsFiles(blk::IBlockDevice& dev, NtfsVol& v) {
+    std::vector<NtfsEntry> out;
+    if (!NtfsBootstrap(dev, &v)) return out;
+    std::set<uint64_t> visited;
+    WalkNtfsDir(dev, v, 5, "", 0, visited, out); // record 5 = root "."
+    return out;
+}
+
+// Collect unnamed $DATA attribute segments, following $ATTRIBUTE_LIST.
+std::vector<std::pair<NtfsRecord, NtfsAttr>> NtfsDataSegments(
+    blk::IBlockDevice& dev, const NtfsVol& v, const NtfsRecord& base) {
+    std::vector<std::pair<NtfsRecord, NtfsAttr>> segs;
+    const NtfsAttr* attr_list = nullptr;
+    for (auto& a : base.attrs) {
+        if (a.type == 0x80 && a.name.empty()) segs.push_back({base, a});
+        if (a.type == 0x20) attr_list = &a;
+    }
+    if (attr_list) {
+        std::vector<uint8_t> list;
+        if (!attr_list->nonresident) {
+            const uint8_t* val =
+                base.raw.data() + attr_list->hdr_off + attr_list->value_off;
+            list.assign(val, val + attr_list->value_len);
+        } else {
+            list.assign((size_t)std::min<uint64_t>(attr_list->real_size,
+                                                   1024 * 1024), 0);
+            ReadViaRuns(dev, v, attr_list->runs, 0, list.data(), list.size());
+        }
+        size_t off = 0;
+        std::set<uint64_t> ext_records;
+        while (off + 26 <= list.size()) {
+            uint32_t type = R32(list.data() + off);
+            uint16_t elen = R16(list.data() + off + 4);
+            if (elen < 26 || off + elen > list.size()) break;
+            uint64_t rec_no = R64(list.data() + off + 16) &
+                              0xFFFFFFFFFFFFull;
+            if (type == 0x80 && rec_no != base.number)
+                ext_records.insert(rec_no);
+            off += elen;
+        }
+        for (uint64_t rec_no : ext_records) {
+            NtfsRecord ext;
+            if (!ReadNtfsRecord(dev, v, rec_no, &ext)) continue;
+            for (auto& a : ext.attrs)
+                if (a.type == 0x80 && a.name.empty())
+                    segs.push_back({ext, a});
+        }
+    }
+    std::sort(segs.begin(), segs.end(),
+              [](const auto& x, const auto& y) {
+                  return x.second.lowest_vcn < y.second.lowest_vcn;
+              });
+    return segs;
+}
+
+// Read a file's unnamed $DATA (cap bytes). Returns false + note for
+// compressed/encrypted/reparse data we honestly cannot decode.
+bool ReadNtfsFile(blk::IBlockDevice& dev, const NtfsVol& v,
+                  const NtfsEntry& e, std::vector<uint8_t>* out,
+                  uint64_t* real_size, std::string* note,
+                  size_t cap = 64u * 1024 * 1024) {
+    NtfsRecord rec;
+    if (!ReadNtfsRecord(dev, v, e.record, &rec) || !rec.in_use) {
+        *note = "MFT record unreadable/inactive";
+        return false;
+    }
+    for (auto& a : rec.attrs)
+        if (a.type == 0xC0) { // $REPARSE_POINT
+            *note = "reparse point (symlink/junction) - not followed";
+            return false;
+        }
+    auto segs = NtfsDataSegments(dev, v, rec);
+    if (segs.empty()) {
+        *note = "no unnamed $DATA attribute";
+        return false;
+    }
+    uint64_t total = 0;
+    for (auto& [r, a] : segs) {
+        if (a.flags & 0x0001) { *note = "NTFS-compressed data - unsupported"; return false; }
+        if (a.flags & 0x4000) { *note = "NTFS-encrypted (EFS) data - unsupported"; return false; }
+        total = std::max(total, a.real_size);
+    }
+    *real_size = total;
+    size_t want = (size_t)std::min<uint64_t>(total, cap);
+    out->assign(want, 0);
+    for (auto& [r, a] : segs) {
+        if (!a.nonresident) {
+            const uint8_t* val = r.raw.data() + a.hdr_off + a.value_off;
+            size_t n = std::min<size_t>(a.value_len, want);
+            std::memcpy(out->data(), val, n);
+            return true;
+        }
+        uint64_t seg_start = a.lowest_vcn * v.cluster_bytes;
+        if (seg_start >= want) continue;
+        size_t n = (size_t)std::min<uint64_t>(want - seg_start,
+                                              a.init_size);
+        if (n && !ReadViaRuns(dev, v, a.runs, 0, out->data() + seg_start, n)) {
+            *note = "data runs unreadable";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Find an NTFS volume that looks like a Windows install (has
+// Windows/System32), else the first NTFS volume with any files.
+bool FindNtfsWindowsVolume(blk::IBlockDevice& dev, NtfsVol* out,
+                           std::vector<NtfsEntry>* files) {
+    auto parts = ListPartitions(dev);
+    NtfsVol fallback;
+    std::vector<NtfsEntry> fallback_files;
+    bool have_fallback = false;
+    for (auto& p : parts) {
+        NtfsVol v;
+        if (!ParseNtfs(dev, p, &v)) continue;
+        auto fs = ListNtfsFiles(dev, v);
+        if (fs.empty()) continue;
+        for (auto& e : fs) {
+            std::string lp = Lower(e.path);
+            if (lp == "windows/system32" ||
+                lp.rfind("windows/system32/", 0) == 0) {
+                *out = v;
+                if (files) *files = fs;
+                return true;
+            }
+        }
+        if (!have_fallback) {
+            fallback = v;
+            fallback_files = fs;
+            have_fallback = true;
+        }
+    }
+    if (have_fallback) {
+        *out = fallback;
+        if (files) *files = fallback_files;
+        return true;
+    }
+    return false;
+}
+
+// Same-length rename of an NTFS file through the overlay: last name
+// character -> '_' in BOTH the directory index entry and the file's
+// $FILE_NAME attribute(s). Lengths/offsets are unchanged, so no index
+// restructuring is needed; the base disk is never written (overlay only).
+FaultResult RenameNtfsFileLastChar(blk::IBlockDevice& dev, const NtfsVol& v,
+                                   const NtfsEntry& e, const char* what) {
+    if (!e.index_name_abs || e.index_name_chars == 0)
+        return {false, false,
+                std::string("cannot locate directory index entry for ") +
+                e.path + " (nothing changed)"};
+    NtfsRecord rec;
+    if (!ReadNtfsRecord(dev, v, e.record, &rec))
+        return {false, false,
+                std::string("cannot read MFT record for ") + e.path};
+    uint8_t under[2] = {'_', 0};
+    bool ok = WriteAt(dev, e.index_name_abs +
+                               (uint64_t)(e.index_name_chars - 1) * 2,
+                      under, 2);
+    int renamed_attrs = 0;
+    for (auto& a : rec.attrs) {
+        if (a.type != 0x30 || a.nonresident) continue;
+        const uint8_t* val = rec.raw.data() + a.hdr_off + a.value_off;
+        if (a.value_len < 66) continue;
+        uint8_t nlen = val[64];
+        std::string nm = Utf16ToUtf8Lossy(val + 66, nlen);
+        if (Lower(nm) != Lower(e.name)) continue;
+        uint64_t abs = rec.abs_off + a.hdr_off + a.value_off + 66 +
+                       (uint64_t)(nlen - 1) * 2;
+        ok &= WriteAt(dev, abs, under, 2);
+        renamed_attrs++;
+    }
+    if (!ok || renamed_attrs == 0)
+        return {false, false,
+                std::string("rename edit failed for ") + e.path};
+    std::string new_name = e.name;
+    if (!new_name.empty()) new_name.back() = '_';
+    return {true, false,
+            std::string(what) + " renamed in overlay NTFS volume: " + e.path +
+            " -> " + new_name + " (directory index + $FILE_NAME, same "
+            "length; base disk untouched, recoverable from kept overlay)"};
+}
+
 } // namespace
 
 // ------------------------------------------------------------ A/B matrix
@@ -597,10 +1188,11 @@ const std::vector<FaultInfo>& AllFaultScenarios() {
          {Verdict::PassProgressed, Verdict::TimeoutStillLoading, Verdict::WindowsRecovery},
          "boot usually still passes; updates/servicing that need ESP space fail"},
         {FaultScenario::StorageDriverRemoval, "storage-driver-removal",
-         "remove storage boot driver / flip AHCI-RAID class (expect 0x7B)", false,
-         "needs editing the NTFS registry hive (SYSTEM) — NoWare has no NTFS "
-         "write path, and faking it in the report would be dishonest",
-         {Verdict::Bsod}, "bsod (0x7B) — NOT implemented, see reason"},
+         "rename storage boot driver .sys on overlay NTFS volume "
+         "(storahci/stornvme/iaStor*; expect 0x7B)", true, "",
+         {Verdict::Bsod},
+         "bsod (0x7B inaccessible boot device) when the renamed driver is "
+         "the boot storage driver; pass if Windows falls back to another"},
         {FaultScenario::BitLockerPcr, "bitlocker-pcr",
          "BitLocker volume without its TPM / PCR changes", false,
          "PCR state is sealed inside the real TPM; a fresh vTPM already "
@@ -612,10 +1204,11 @@ const std::vector<FaultInfo>& AllFaultScenarios() {
          {Verdict::SecureBootViolation},
          "secure-boot-violation (exit 20): gate refuses the revoked boot image"},
         {FaultScenario::CiPolicyActive, "cipolicy-active",
-         "delete/corrupt a CiPolicies\\Active policy", false,
-         "CiPolicies\\Active lives on the NTFS Windows volume; no NTFS write "
-         "path. Use delete-boot-stl/corrupt-boot-stl for the ESP-side 0xc0430001 test",
-         {Verdict::Bsod}, "bsod (0xc0430001) — NOT implemented, see reason"},
+         "rename a CiPolicies\\Active policy (.cip) on overlay NTFS volume",
+         true, "",
+         {Verdict::Bsod, Verdict::PassProgressed},
+         "bsod (0xc0430001) when the renamed policy is enforced at boot; "
+         "pass if the policy was audit-only/inactive"},
     };
     return kFaults;
 }
@@ -811,6 +1404,62 @@ FaultResult ApplyFaultToOverlay(blk::IBlockDevice& dev, FaultScenario s) {
                     std::to_string(free_clus.size()) + " free cluster(s) (" +
                     std::to_string(bytes) + " bytes) to NWFILL.BIN; free space now 0 "
                     "(filler data not zeroed — allocation is the fault)"};
+        }
+        case FaultScenario::StorageDriverRemoval: {
+            NtfsVol v; std::vector<NtfsEntry> files;
+            if (!FindNtfsWindowsVolume(dev, &v, &files))
+                return {false, false,
+                        "no NTFS Windows volume found; cannot rename a "
+                        "storage driver (nothing changed)"};
+            static const char* kDrivers[] = {
+                "windows/system32/drivers/storahci.sys",
+                "windows/system32/drivers/stornvme.sys",
+                "windows/system32/drivers/iastora.sys",
+                "windows/system32/drivers/iastorv.sys",
+                "windows/system32/drivers/iastorac.sys",
+                "windows/system32/drivers/nvstor.sys",
+                "windows/system32/drivers/amdsata.sys",
+                "windows/system32/drivers/amdsbs.sys",
+                "windows/system32/drivers/megasr.sys",
+                "windows/system32/drivers/lsi_sas.sys",
+                "windows/system32/drivers/lsi_sas2i.sys",
+                "windows/system32/drivers/lsi_sas3i.sys",
+                "windows/system32/drivers/percsas2i.sys",
+                "windows/system32/drivers/vioscsi.sys",
+                "windows/system32/drivers/viostor.sys",
+            };
+            for (const char* want : kDrivers)
+                for (auto& e : files)
+                    if (!e.is_dir && Lower(e.path) == want)
+                        return RenameNtfsFileLastChar(
+                            dev, v, e, "storage boot driver");
+            return {false, false,
+                    "no known storage boot driver .sys found under "
+                    "Windows/System32/drivers on the NTFS volume "
+                    "(nothing changed)"};
+        }
+        case FaultScenario::CiPolicyActive: {
+            NtfsVol v; std::vector<NtfsEntry> files;
+            if (!FindNtfsWindowsVolume(dev, &v, &files))
+                return {false, false,
+                        "no NTFS Windows volume found; cannot rename a "
+                        "CiPolicies\\Active policy (nothing changed)"};
+            for (auto& e : files) {
+                std::string lp = Lower(e.path);
+                if (!e.is_dir &&
+                    lp.rfind("windows/system32/codeintegrity/cipolicies/"
+                             "active/", 0) == 0 &&
+                    lp.size() > 4 &&
+                    (lp.substr(lp.size() - 4) == ".cip" ||
+                     lp.substr(lp.size() - 4) == ".p7b"))
+                    return RenameNtfsFileLastChar(
+                        dev, v, e, "CiPolicies\\Active policy");
+            }
+            return {false, false,
+                    "no .cip/.p7b policy found under "
+                    "Windows/System32/CodeIntegrity/CiPolicies/Active "
+                    "(nothing changed; use delete-boot-stl for the "
+                    "ESP-side 0xc0430001 test)"};
         }
         default:
             return {false, true, "unsupported scenario"};
@@ -1084,6 +1733,66 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
             }
             continue;
         }
+        NtfsVol nv;
+        if (ParseNtfs(dev, p, &nv)) {
+            fat_vols++; // readable-volume counter (FAT or NTFS)
+            auto files = ListNtfsFiles(dev, nv);
+            if (files.empty())
+                res.notes.push_back(
+                    "partition at offset " + std::to_string(p.off) +
+                    " is NTFS but its MFT/directories could not be parsed "
+                    "(corrupt or unsupported NTFS variant); logs there "
+                    "were NOT read");
+            for (auto& f : files) {
+                if (f.is_dir) continue;
+                std::string lp = Lower(f.path), ln = Lower(f.name);
+                bool want = kWanted.count(ln) > 0 ||
+                            (lp.find("minidump/") != std::string::npos &&
+                             ln.size() > 4 &&
+                             ln.substr(ln.size() - 4) == ".dmp") ||
+                            (ln.size() > 4 &&
+                             ln.substr(ln.size() - 4) == ".dmp") ||
+                            lp.find("journal/") != std::string::npos ||
+                            ln.find(".journal") != std::string::npos ||
+                            lp.find("panther/") != std::string::npos;
+                if (!want) continue;
+                ExtractedLog e;
+                e.guest_path = f.path;
+                std::vector<uint8_t> bytes;
+                uint64_t real_size = 0;
+                std::string note;
+                if (ReadNtfsFile(dev, nv, f, &bytes, &real_size, &note)) {
+                    e.size_bytes = real_size;
+                    std::string rel = f.path;
+                    std::replace(rel.begin(), rel.end(), '\\', '/');
+                    // Sanitize: never let a guest path escape out_dir.
+                    if (rel.find("..") != std::string::npos)
+                        rel = f.name;
+                    std::string host = out_dir_utf8 + "/" + rel;
+                    std::filesystem::path hp = std::filesystem::u8path(host);
+                    std::error_code ec;
+                    std::filesystem::create_directories(hp.parent_path(), ec);
+                    std::ofstream of(hp, std::ios::binary);
+                    if (of) {
+                        of.write((const char*)bytes.data(), bytes.size());
+                        e.extracted = (bool)of;
+                        e.host_path = host;
+                        e.note = "extracted from NTFS volume (overlay view, "
+                                 "read-only MFT parser)";
+                        if (real_size > bytes.size())
+                            e.note += "; truncated at 64 MiB cap";
+                    } else {
+                        e.note = "found but host write failed";
+                    }
+                } else {
+                    e.note = "found in NTFS directory but not extracted: " +
+                             note;
+                }
+                if (e.extracted) { res.found++; found_names.insert(ln); }
+                res.entries.push_back(e);
+            }
+            continue;
+        }
         // Honest unsupported-FS notes instead of silent skips.
         uint8_t sig[512]{};
         std::string fs = "unknown";
@@ -1103,17 +1812,17 @@ ExtractResult ExtractLogs(blk::IBlockDevice& dev, const std::string& out_dir_utf
         if (p.kind != "superfloppy" || fs != "unknown")
             res.notes.push_back("partition at offset " + std::to_string(p.off) +
                                 " is " + fs + " — log extraction supports FAT "
-                                "volumes only; logs there were NOT read (no NTFS/"
-                                "ext4/APFS reader in this path)");
+                                "and NTFS volumes; logs there were NOT read "
+                                "(no exFAT/ext4/APFS reader in this path)");
     }
     if (fat_vols == 0)
-        res.notes.push_back("no FAT volume found on target; nothing extracted");
+        res.notes.push_back("no FAT or NTFS volume found on target; "
+                            "nothing extracted");
     for (auto& w : kWanted) {
         if (!found_names.count(w)) {
             ExtractedLog e;
             e.guest_path = w;
-            e.note = "not found on any FAT volume (Windows logs usually live on "
-                     "the NTFS volume — see notes)";
+            e.note = "not found on any FAT/NTFS volume searched";
             res.entries.push_back(e);
         }
     }
