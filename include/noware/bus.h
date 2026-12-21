@@ -1,5 +1,6 @@
 #pragma once
 
+#include "msix.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -83,14 +84,33 @@ public:
     }
 
     void InitStandardConfig(uint16_t subsys_vendor = 0x1AF4, uint16_t subsys_id = 0x1100);
+    // Declare a BAR. A 64-bit memory BAR occupies bar_index (low dword,
+    // type bits 10b) and bar_index+1 (upper dword); sizing probes,
+    // address writes and OnBarMapped (full 64-bit address) handle the
+    // pair. Call after InitStandardConfig, before InstallMsiX.
     void ConfigureBar(int bar_index, uint64_t size, bool is_io, bool is_64bit = false);
 
+    // Attach an MSI-X capability (owned by the device; must outlive it).
+    // Writes the capability pointer at 0x34 and the capability structure
+    // into config space. ConfigWrite then routes Message Control writes
+    // to the capability, keeps the read-only capability bytes intact
+    // against guest writes, and calls OnMsiXChanged() afterwards.
+    void InstallMsiX(MsiXCapability* msix);
+    MsiXCapability* MsiX() const { return msix_; }
+
 protected:
+    // Called after a guest Message Control write (enable / function
+    // mask). Devices override to deassert INTx and raise vectors for
+    // completions that were already pending when MSI-X was enabled.
+    virtual void OnMsiXChanged() {}
+
     uint8_t cfg_[4096]{};
     uint64_t bar_sizes_[6]{};
     bool bar_is_io_[6]{};
-    bool bar_is_64_[6]{};
-    uint64_t bar_addrs_[6]{};
+    bool bar_is_64_[6]{};    // this BAR is the low dword of a 64-bit pair
+    bool bar_is_upper_[6]{}; // this BAR is the upper dword of bar_index-1
+    uint64_t bar_addrs_[6]{}; // full address (low BAR of a pair holds both halves)
+    MsiXCapability* msix_ = nullptr;
 };
 
 class PciBus : public IIoDevice {

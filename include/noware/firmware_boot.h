@@ -1,30 +1,35 @@
 #pragma once
-// NoWare firmware boot policy (v2.6.1): Secure Boot enforcement gate +
+// NoWare firmware boot policy (v2.8.0): Secure Boot enforcement gate +
 // legacy-BIOS / El Torito boot-image parsing.
 //
 // Secure Boot honesty contract:
 //  - Enforcement is REAL at NoWare's pre-boot firmware gate: when a profile
-//    asks for Secure Boot, the target ESP's boot images are hashed and
-//    checked against an enrolled db/dbx store BEFORE the VM starts; a
-//    refused primary boot image never executes and the run ends with the
+//    asks for Secure Boot, the target ESP's boot images are checked
+//    against an enrolled db/dbx store BEFORE the VM starts; a refused
+//    primary boot image never executes and the run ends with the
 //    secure-boot-violation verdict (exit 20).
-//  - The portable core is HASH-based (SHA-256 db/dbx, like UEFI
-//    EFI_IMAGE_SECURITY_DATABASE hash entries). It does NOT verify X.509 /
-//    Authenticode certificate chains itself, and no Microsoft UEFI CA
-//    preset is bundled (those hashes/certs are not derivable in-tree).
+//  - v2.8.0 portable core verifies X.509/Authenticode chains itself
+//    (clean-room DER/PKCS#7, RSA + ECDSA P-256/P-384; see
+//    secure_boot_x509.h) to enrolled db certificates, plus SHA-256
+//    hash db/dbx entries like UEFI EFI_IMAGE_SECURITY_DATABASE.
+//  - Microsoft preset: fingerprint-only anchors (published SHA-1
+//    thumbprints, no redistributed cert bytes). A chain is trusted
+//    only when the anchor certificate is present in the image's
+//    PKCS#7 and its thumbprint matches; name-only trust never happens.
 //  - On a Windows host, HostTrustVerifyImageBytes() additionally asks
-//    WinVerifyTrust to verify the image's Authenticode signature against
-//    the host trust store; a host-trusted signed image is allowed even
-//    without a db hash. Off-Windows that check returns false, so only
-//    enrolled hashes pass. Both limits are stated in every report.
-//  - OVMF variable enforcement (db/dbx NVRAM inside EDK2) is NOT wired;
-//    the gate is NoWare's, in front of the firmware. It cannot stop a
-//    bootloader that chain-loads a second unsigned image after passing
-//    the gate — that needs in-firmware enforcement (future work).
+//    WinVerifyTrust to verify against the host trust store.
+//  - OVMF NVRAM: the store can be exported to a vars sidecar carrying
+//    real EFI_SIGNATURE_LIST db/dbx blobs + SecureBoot/SetupMode
+//    variables and QEMU/OVMF pflash launch args (secure-boot nvram).
+//    No OVMF binary is bundled, so in-firmware enforcement runs only
+//    when the user supplies OVMF_CODE/vars; NoWare's gate is in front
+//    of the firmware either way. CRL/OCSP are not checked (dbx is the
+//    revocation mechanism, as in UEFI).
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
+#include "noware/secure_boot_x509.h"
 
 namespace noware::fwboot {
 
@@ -56,8 +61,17 @@ struct SecureBootStore {
     SecureBootMode mode = SecureBootMode::Enforce;
     std::vector<std::string> db_hashes;  // allowed SHA-256 (lowercase hex)
     std::vector<std::string> dbx_hashes; // revoked SHA-256 (wins over db)
+    std::vector<std::vector<uint8_t>> db_certs; // enrolled X.509 certs (DER)
+    std::vector<std::string> dbx_cert_sha256;   // revoked cert fingerprints
+    std::vector<PresetAnchor> preset_anchors;   // fingerprint-only anchors
     bool EnrollHash(const std::string& sha256_hex, bool revoked = false);
     bool EnrollImage(const std::vector<uint8_t>& image, bool revoked = false);
+    // Enroll/revoke an X.509 certificate (DER or PEM bytes).
+    bool EnrollCert(const std::vector<uint8_t>& cert_bytes, bool revoked = false);
+    bool RevokeCertFingerprint(const std::string& sha256_hex);
+    // Add the Microsoft preset fingerprint anchors (idempotent).
+    int ApplyMicrosoftPreset();
+    bool HasMicrosoftPreset() const;
     void Clear(bool revoked_only = false);
     bool InDb(const std::string& h) const;
     bool InDbx(const std::string& h) const;
@@ -72,8 +86,10 @@ enum class SbDecisionKind {
     AllowedOff,          // Secure Boot off
     AllowedSetupMode,    // Setup Mode: observed, allowed
     AllowedDbHash,       // hash enrolled in db
+    AllowedDbCert,       // X.509 chain verified to db cert / preset anchor
     AllowedHostTrusted,  // Authenticode chain trusted by Windows host
-    RefusedRevoked,      // hash in dbx
+    RefusedRevoked,      // hash or certificate in dbx
+    RefusedCertChain,    // signed, but chain/tamper/expiry check failed
     RefusedUnenrolled,   // signed or not, not in db, not host-trusted
     RefusedEmpty,        // zero-length / unreadable image
 };
@@ -83,6 +99,8 @@ struct SbDecision {
     std::string image_name;
     std::string sha256;
     bool has_authenticode = false;
+    std::string signer_cn;   // Authenticode signer, when present
+    std::string anchor_name;  // db cert / preset anchor that trusted it
     std::string reason; // plain language, goes in the report
 };
 
@@ -120,5 +138,18 @@ ElToritoInfo ParseElTorito(
 // and does not do in this build.
 std::string LegacyBiosCapabilityText();
 std::string SecureBootCapabilityText();
+
+// --------------------------------------------------------- OVMF NVRAM
+// Export the store as an OVMF vars sidecar: NOWARE-OVMF-VARS1 container
+// holding EFI variables SecureBoot, SetupMode, db and dbx, where db/dbx
+// values are genuine EFI_SIGNATURE_LIST blobs (EFI_CERT_X509_GUID cert
+// entries + EFI_CERT_SHA256_GUID hash entries) an EDK2 build can
+// consume. ParseOvmfVars round-trips it back into a store.
+std::vector<uint8_t> BuildOvmfVars(const SecureBootStore& store);
+bool ParseOvmfVars(const std::vector<uint8_t>& vars, SecureBootStore* out,
+                   std::string* err = nullptr);
+// QEMU/OVMF pflash argument string for the exported vars file.
+std::string OvmfLaunchArgs(const std::string& ovmf_code_path,
+                           const std::string& vars_path, bool secure);
 
 } // namespace noware::fwboot
