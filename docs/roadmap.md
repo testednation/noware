@@ -35,7 +35,7 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
 | Real AHCI controller model | L | High | **Done v2.6.0** — ICH9 model merged, `docs/devices.md`; INTx-only, guest-boot verification pending. |
 | Real NVMe controller model | L | High | **Done v2.6.0** — admin+4 IO queues, PRP, DSM; BAR0 32-bit, guest-boot verification pending. |
 | e1000-class NIC model | M–L | Med | **Done v2.6.0** — 82540EM + SLIRP backend; strict mode now tests the network stack too. |
-| Enforced Secure Boot (db/dbx/shim) | L | High | **Done v2.6.0, hash-gate scope** — pre-boot db/dbx SHA-256 gate + Windows-host WinVerifyTrust, `secure-boot` store commands, revoked-shim fault supported, exit 20. Remaining: X.509 chain verification in portable core, Microsoft CA preset, OVMF NVRAM db/dbx (in-firmware, stops chain-loaded images). |
+| Enforced Secure Boot (db/dbx/shim) | L | High | **Done v2.6.0 hash gate + v2.8.0 X.509** — pre-boot db/dbx gate with portable-core Authenticode chain verification (RSA/ECDSA), Microsoft preset fingerprint anchors, OVMF vars export (EFI_SIGNATURE_LIST db/dbx + pflash args), revoked-shim fault, exit 20. Remaining: bundled OVMF in-firmware enforcement, CRL/OCSP (dbx is the UEFI mechanism). |
 | Legacy BIOS machine mode | L | Med | **Done v2.6.0, CSM scope** — MBR/boot-sector + El Torito (no-emul/floppy) real-mode boot, INT 10/13/16/1A/19, overlay-only writes. Remaining: wider 16-bit ISA, VGA graphics modes, PnP/ACPI BIOS, El Torito HDD emulation. |
 
 ## P3 — Beginner-friendliness & everyday polish
@@ -54,7 +54,7 @@ expand the brainstorm already in [live-hardware.md](live-hardware.md).
   future "apply overlay back" feature would need its own safety design and
   explicit opt-in, and is not on this roadmap.
 - Faking device models in reports: profile gaps and remaining limits
-  (INTx-only devices, hash-only Secure Boot core, BIOS ISA limits) are
+  (device-model scope, Secure Boot scope, BIOS ISA limits) are
   reported, not hidden.
 
 ## v2.6.1 — driver compiled + 32-bit/XP shipped
@@ -75,6 +75,15 @@ installers, NTFS read-only log extraction, and the
 faults shipped. Standing rule: **every release bundles the compiled
 driver** (x64+x86 `.sys` + INF/scripts in all portables and installers,
 unchecked task, unsigned warnings). Remaining: real-Windows smoke/load
-tests, driver attestation signing, WHPX in cross-build, X.509/OVMF
-Secure Boot, MSI/MSI-X, registry-hive faults, `bitlocker-pcr`
-(TPM-sealed, by design unsupported).
+tests, driver attestation signing, WHPX in cross-build, registry-hive
+faults, `bitlocker-pcr` (TPM-sealed, by design unsupported).
+
+## v2.8.0 — Secure Boot X.509/preset/OVMF + MSI-X/BAR64/boot-proof
+
+Portable-core Authenticode chain verification to enrolled db
+certificates and Microsoft-preset fingerprint anchors, OVMF vars
+export, MSI-X on AHCI/NVMe/e1000 with INTx fallback, NVMe 64-bit BAR,
+and a synthetic guest-boot proof harness (`noware-cli boot-proof`;
+synthetic guest only — not a Windows/Linux boot claim). Driver bundled
+everywhere per standing rule. Remaining: real-Windows smoke/load
+tests, guest-boot verification on real Windows, bundled OVMF.

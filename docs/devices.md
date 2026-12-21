@@ -10,8 +10,10 @@ IDE/virtio fallbacks.
 > v2.4.1, conflicts with v2.5.0 P1 resolved; multi-disk targets land on
 > the same controller class). Register/unit-tested
 > (`tests/test_devices.cpp`); not yet boot-tested with a real
-> Windows/Linux guest, and not real-hardware proof. INTx only (no
-> MSI/MSI-X yet); NVMe BAR0 is 32-bit.
+> Windows/Linux guest, and not real-hardware proof. v2.8.0 adds MSI-X
+> on all three controllers (INTx fallback retained), a 64-bit NVMe
+> BAR0/BAR1 pair, and the synthetic guest-boot proof harness
+> (`noware-cli boot-proof`; synthetic guest only).
 
 ## How to select them
 
@@ -43,8 +45,9 @@ GET CONFIGURATION/EVENT, MODE SENSE, REQUEST SENSE, TEST UNIT READY,
 START/STOP, PREVENT/ALLOW); COMRESET; CLO; level INTx IRQ gated by
 PxIE + GHC.IE.
 
-Not implemented: MSI/MSI-X (no PCI MSI infrastructure yet — INTx works
-with inbox drivers), port multipliers, staggered spin-up/partial/slumber
+MSI-X: PCI capability, 7 vectors, table/PBA in ABAR space (0x800/0x900), per-port vectors 1-6 (0 = global, never raised),
+mask/pending semantics; INTx fallback when MSI-X is disabled.
+Not implemented: port multipliers, staggered spin-up/partial/slumber
 power states (SSTS IPM always active), CCC/EMS, BIST, mechanical
 presence switch, ATAPI DMA packet mode nuances, TRIM (DATA SET
 MANAGEMENT 0x06 is not handled; use NVMe DSM for discard testing).
@@ -54,7 +57,10 @@ OVMF `AhciDxe`. 512-byte logical sectors.
 
 ## NVMe — 1B36:0010, class 010802, BAR0 MMIO
 
-Admin queue + up to 4 I/O queue pairs, 1 namespace, PRP DMA, INTx.
+Admin queue + up to 4 I/O queue pairs, 1 namespace, PRP DMA, MSI-X
+(5 vectors, table/PBA at BAR0 0x2000/0x2100, per-queue) with INTx
+fallback, 64-bit BAR0/BAR1 MMIO pair
+(doorbells decode above 4 GB).
 
 Implemented: CAP/VS/INTMS/INTMC/CC/CSTS/AQA/ASQ/ACQ + doorbells
 (DSTRD 0); enable/disable + RDY; admin Create/Delete I/O CQ/SQ,
@@ -71,7 +77,7 @@ invalid opcode/field/namespace statuses; Identify fields incl.
 MN/SN/FR, NN=1, SQES/CQES, ONCS (compare+DSM+write-zeroes), NSZE/NCAP/
 NUSE, LBAF 512B, NGUID/EUI64.
 
-Not implemented: MSI/MSI-X (INTx only), multiple namespaces, SGL
+Not implemented: multiple namespaces, SGL
 (PRP only, SGLS=0), reservations, fused operations, Format NVM /
 Namespace Management (invalid-opcode status), Write Uncorrectable,
 Verify, persistent event log, CMB/PMR, host memory buffer, shutdown
@@ -99,7 +105,9 @@ virtio-net: ARP/DHCP/ICMP/DNS); replies are delivered through the RX
 ring. With no backend, frames are dropped and counted
 (`TxDroppedNoBackend`), never faked.
 
-Not implemented: MSI/MSI-X, VLAN tag insertion/stripping (VLE ignored),
+MSI-X: PCI capability, 3 vectors, table/PBA in BAR0 space (0x10000/0x10100), cause vectors,
+mask/pending semantics; INTx fallback when disabled.
+Not implemented: VLAN tag insertion/stripping (VLE ignored),
 checksum offload computation (RXCSUM stored, checksums not filled),
 TSO/large-send, jumbo beyond descriptor chaining, MTA hash filtering
 (multicast needs MPE), pause frames/flow control, Wake-on-LAN,
@@ -114,9 +122,13 @@ driver if PXE is needed.
 
 - Synchronous completion model: commands finish inside the doorbell/CI
   write; no async DMA timing, no NCQ reordering depth beyond tags.
-- INTx only; shared GSI with other devices (AHCI/NVMe 11, e1000 13).
+- MSI-X when the guest enables it; otherwise level INTx on shared GSI
+  (AHCI/NVMe 11, e1000 13). AHCI BAR5 and e1000 BAR0/BAR2 remain
+  32-bit BARs as on the real parts; NVMe BAR0/BAR1 is a 64-bit pair.
 - BAR relocation re-registers the MMIO window (bar callback), unlike
   the older virtio devices.
-- Unit/register-tested only in this slice; a real guest boot
-  (Windows/Linux/OVMF) still needs to be run on a Windows host with
-  WHPX or the ring-0 driver — cross-built binaries have WHPX disabled.
+- Register-tested plus the v2.8.0 synthetic guest-boot proof harness
+  (BIOS/UEFI markers, AHCI/NVMe marker reads, e1000 link/loopback).
+  A real guest boot (Windows/Linux/OVMF) still needs to be run on a
+  Windows host with WHPX or the ring-0 driver — cross-built binaries
+  have WHPX disabled.
