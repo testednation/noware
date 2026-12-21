@@ -9,8 +9,10 @@
 // (inbox e1000/e1g60x64 drivers use MMIO, so this is not a practical
 // limitation). ioaddr_ is reserved for a future BAR-aware interface.
 //
-// Legacy RX/TX descriptor rings only (no TSO, no multiple queues, no
-// MSI). The link is always up at 1000 Mb/s full duplex. TX frames go to
+// Legacy RX/TX descriptor rings only (no TSO, no multiple queues).
+// Interrupts: MSI-X (3 vectors: RX/TX/other) when the guest enables it,
+// level INTx otherwise. The link is always up at 1000 Mb/s full duplex.
+// TX frames go to
 // the backend callback, invoked with mtx_ held; a synchronous reply is
 // delivered via InjectRxLocked directly (the public InjectRx would
 // deadlock on mtx_). With no backend, transmitted frames are dropped
@@ -120,13 +122,40 @@ void Store16(uint8_t* p, uint16_t v) {
 
 E1000Nic::E1000Nic(GuestMemory& mem, IIrqSink& irq, uint32_t gsi,
                    std::array<uint8_t, 6> mac, TxBackend backend)
-    : mem_(mem), irq_(irq), gsi_(gsi), backend_(std::move(backend)), mac_(mac) {
+    : mem_(mem), irq_(irq), gsi_(gsi),
+      // 3 MSI-X vectors (0 = RX, 1 = TX, 2 = other/link); table/PBA in
+      // BAR0 at 0x10000/0x10100, inside the 128 KiB register BAR.
+      msix_(3, 0, 0x10000, 0x10100),
+      backend_(std::move(backend)), mac_(mac) {
     InitStandardConfig(0x8086, 0x100E);  // subsystem 8086:100E
     cfg_[0x08] = 2;                      // revision
     cfg_[0x3C] = static_cast<uint8_t>(gsi_);
+    // BAR0 stays a 32-bit 128 KiB memory BAR and BAR2 a 64-byte I/O
+    // BAR, as before (only NVMe moved to a 64-bit BAR in v2.8.0).
     ConfigureBar(0, 0x20000, false);
     ConfigureBar(2, 0x40, true);
-    ResetLocked();
+    msix_.SetSink(&irq_);
+    InstallMsiX(&msix_);
+    ResetLocked(); // MSI-X state survives CTRL.RST; config is not reset
+}
+
+void E1000Nic::OnMsiXChanged() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (msix_.Enabled())
+        RaiseMsixForCauseLocked(icr_ & ims_); // causes already pending
+    UpdateIrqLocked(); // drops INTx while MSI-X is enabled
+}
+
+void E1000Nic::RaiseMsixForCauseLocked(uint32_t cause) {
+    // Caller holds mtx_ and has already applied the IMS mask. Vector
+    // map: 0 = RX (RXT0/RXO), 1 = TX (TXDW/TXQE), 2 = everything else
+    // (link status change and any other cause bit).
+    if (!msix_.Enabled() || cause == 0) return;
+    constexpr uint32_t kRxCauses = kCauseRxt0 | kCauseRxo;
+    constexpr uint32_t kTxCauses = kCauseTxdw | kCauseTxqe;
+    if (cause & kRxCauses) msix_.Raise(0, irq_);
+    if (cause & kTxCauses) msix_.Raise(1, irq_);
+    if (cause & ~(kRxCauses | kTxCauses)) msix_.Raise(2, irq_);
 }
 
 void E1000Nic::OnBarMapped(int bar_index, uint64_t addr, uint64_t size, bool is_io) {
@@ -161,11 +190,14 @@ void E1000Nic::ResetLocked() {
 }
 
 void E1000Nic::UpdateIrqLocked() {
-    irq_.SetIrqLine(gsi_, (icr_ & ims_) != 0);
+    // While MSI-X is enabled the INTx line stays deasserted; causes
+    // raise MSI-X vectors from RaiseCauseLocked instead.
+    irq_.SetIrqLine(gsi_, !msix_.Enabled() && (icr_ & ims_) != 0);
 }
 
 void E1000Nic::RaiseCauseLocked(uint32_t bits) {
     icr_ |= bits;
+    RaiseMsixForCauseLocked(bits & ims_);
     UpdateIrqLocked();
 }
 
@@ -303,6 +335,9 @@ void E1000Nic::WriteRegLocked(uint32_t reg, uint32_t value) {
             return;
         case kRegIms:
             ims_ |= value;
+            // Causes already latched in ICR that this write unmasks
+            // raise their MSI-X vector now (INTx re-evaluates below).
+            RaiseMsixForCauseLocked(icr_ & value);
             UpdateIrqLocked();
             return;
         case kRegImc:
@@ -507,6 +542,8 @@ bool E1000Nic::InjectRxLocked(const uint8_t* frame, size_t len) {
 uint64_t E1000Nic::Read(uint64_t offset, uint32_t size) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (size == 0) return 0;
+    uint64_t msix_val = 0;
+    if (msix_.MmioRead(offset, size, msix_val)) return msix_val;
     if (size > 4) {  // dword register file: split wide accesses
         uint64_t lo = 0, hi = 0;
         {
@@ -529,6 +566,7 @@ uint64_t E1000Nic::Read(uint64_t offset, uint32_t size) {
 void E1000Nic::Write(uint64_t offset, uint32_t size, uint64_t value) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (size == 0) return;
+    if (msix_.MmioWrite(offset, size, value)) return;
     if (size > 4) {
         uint32_t reg = static_cast<uint32_t>(offset & ~3ull);
         WriteRegLocked(reg, static_cast<uint32_t>(value));

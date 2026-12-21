@@ -115,11 +115,30 @@ void IPciDevice::InitStandardConfig(uint16_t subsys_vendor, uint16_t subsys_id) 
 
 void IPciDevice::ConfigureBar(int bar_index, uint64_t size, bool is_io, bool is_64bit) {
     if (bar_index < 0 || bar_index >= 6) return;
+    // A 64-bit BAR needs a following slot for its upper dword and is
+    // only defined for memory BARs; degrade to 32-bit otherwise.
+    if (is_io || bar_index >= 5) is_64bit = false;
     bar_sizes_[bar_index] = size;
     bar_is_io_[bar_index] = is_io;
     bar_is_64_[bar_index] = is_64bit;
+    bar_is_upper_[bar_index] = false;
     uint32_t val = is_io ? 1u : (is_64bit ? 4u : 0u);
     std::memcpy(cfg_ + 0x10 + bar_index * 4, &val, 4);
+    if (is_64bit) {
+        // Reserve the next slot as this BAR's upper dword.
+        bar_sizes_[bar_index + 1] = 0;
+        bar_is_io_[bar_index + 1] = false;
+        bar_is_64_[bar_index + 1] = false;
+        bar_is_upper_[bar_index + 1] = true;
+        bar_addrs_[bar_index + 1] = 0;
+        uint32_t zero = 0;
+        std::memcpy(cfg_ + 0x10 + (bar_index + 1) * 4, &zero, 4);
+    }
+}
+
+void IPciDevice::InstallMsiX(MsiXCapability* msix) {
+    msix_ = msix;
+    if (msix_) msix_->WriteConfigBytes(cfg_);
 }
 
 uint32_t IPciDevice::ConfigRead(uint16_t offset, uint32_t size) {
@@ -131,25 +150,81 @@ uint32_t IPciDevice::ConfigRead(uint16_t offset, uint32_t size) {
 
 void IPciDevice::ConfigWrite(uint16_t offset, uint32_t size, uint32_t value) {
     if (offset + size > sizeof(cfg_)) return;
-    // Handle PCI BAR sizing probe (write 0xFFFFFFFF)
+
+    // MSI-X capability: only the Message Control register (cap+2..3,
+    // Enable / Function Mask bits) is writable; the capability ID, next
+    // pointer, table-size field and table/PBA dwords are read-only.
+    // Writes overlapping the capability are consumed here.
+    if (msix_ && offset < MsiXCapability::kConfigOffset + MsiXCapability::kCapSize &&
+        offset + size > MsiXCapability::kConfigOffset) {
+        const uint16_t ctrl_off = MsiXCapability::kConfigOffset + 2;
+        if (offset < ctrl_off + 2 && offset + size > ctrl_off) {
+            uint16_t control = msix_->MessageControl();
+            for (uint32_t i = 0; i < size; ++i) {
+                uint16_t at = static_cast<uint16_t>(offset + i);
+                if (at < ctrl_off || at >= ctrl_off + 2) continue;
+                uint32_t lane = at - ctrl_off;
+                control = static_cast<uint16_t>(
+                    (control & ~(0xFFu << (8 * lane))) |
+                    (((value >> (8 * i)) & 0xFFu) << (8 * lane)));
+            }
+            msix_->WriteMessageControl(control); // may deliver pending vectors
+            msix_->WriteConfigBytes(cfg_);       // sync config-space copy
+            OnMsiXChanged();                     // device drops INTx etc.
+        }
+        return;
+    }
+
+    // PCI BAR writes, including the 0xFFFFFFFF sizing probe. A 64-bit
+    // BAR is a dword pair: the low BAR carries the type bits (10b) and
+    // the low address half, the upper BAR the high half. Writing either
+    // half preserves the other and reports the full 64-bit address
+    // through OnBarMapped, so firmware/OS can place the BAR above 4 GiB
+    // by writing the halves in either order.
     if (offset >= 0x10 && offset < 0x28 && size == 4) {
         int idx = (offset - 0x10) / 4;
+        if (bar_is_upper_[idx]) {
+            int low = idx - 1;
+            if (value == 0xFFFFFFFFu) {
+                // Upper sizing mask: for a BAR of <= 4 GiB this is all
+                // ones; larger BARs clear the low bits of the mask.
+                uint32_t mask = static_cast<uint32_t>(
+                    ~((bar_sizes_[low] - 1) >> 32));
+                std::memcpy(cfg_ + offset, &mask, 4);
+                return;
+            }
+            bar_addrs_[low] = (bar_addrs_[low] & 0xFFFFFFFFull) |
+                              (static_cast<uint64_t>(value) << 32);
+            std::memcpy(cfg_ + offset, &value, 4);
+            OnBarMapped(low, bar_addrs_[low], bar_sizes_[low], false);
+            return;
+        }
         if (bar_sizes_[idx] != 0) {
             if (value == 0xFFFFFFFFu) {
                 uint32_t mask = (uint32_t)(~(bar_sizes_[idx] - 1));
-                if (bar_is_io_[idx]) mask |= 1u;
+                if (bar_is_io_[idx]) mask = (mask & ~3u) | 1u;
+                else if (bar_is_64_[idx]) mask = (mask & ~0xFu) | 4u;
+                else mask &= ~0xFu;
                 std::memcpy(cfg_ + offset, &mask, 4);
                 return;
             }
             uint32_t base = bar_is_io_[idx] ? (value & ~3u) : (value & ~0xFu);
-            bar_addrs_[idx] = base;
+            if (bar_is_64_[idx]) {
+                // Preserve the high half already programmed via BAR+1.
+                bar_addrs_[idx] = (bar_addrs_[idx] & ~0xFFFFFFFFull) | base;
+            } else {
+                bar_addrs_[idx] = base;
+            }
             uint32_t stored = base | (bar_is_io_[idx] ? 1u : (bar_is_64_[idx] ? 4u : 0u));
             std::memcpy(cfg_ + offset, &stored, 4);
-            OnBarMapped(idx, base, bar_sizes_[idx], bar_is_io_[idx]);
+            OnBarMapped(idx, bar_addrs_[idx], bar_sizes_[idx], bar_is_io_[idx]);
             return;
         }
     }
     std::memcpy(cfg_ + offset, &value, size);
+    // The capability pointer and capability structure are read-only;
+    // restore them if a generic write touched them.
+    if (msix_) msix_->WriteConfigBytes(cfg_);
 }
 
 PciBus::PciBus(AddressSpace& pio, AddressSpace& mmio) : pio_(pio), mmio_(mmio) {}

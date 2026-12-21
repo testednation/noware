@@ -2,8 +2,9 @@
 //
 // Synchronous device model: writing PxCI executes the slot(s) immediately
 // (data moved through the PRDT scatter-gather list via GuestMemory), then
-// the received-FIS area, PxIS / HBA IS, PxTFD and the level INTx line are
-// updated exactly as a completed command would leave them. There is no
+// the received-FIS area, PxIS / HBA IS, PxTFD and the interrupt (MSI-X
+// per-port vector when enabled, level INTx otherwise) are updated exactly
+// as a completed command would leave them. There is no
 // command queueing delay to model — NCQ tags complete in issue order and
 // are reported through the Set Device Bits FIS / PxSACT like hardware.
 //
@@ -296,11 +297,23 @@ void BuildIdentify(blk::IBlockDevice& disk, bool atapi, uint16_t id[256]) {
 // ------------------------------------------------------------------ ctor
 
 AhciController::AhciController(GuestMemory& mem, IIrqSink& irq, uint32_t gsi)
-    : mem_(mem), irq_(irq), gsi_(gsi) {
+    : mem_(mem), irq_(irq), gsi_(gsi),
+      // 7 MSI-X vectors (0 = global, 1..6 = ports 0..5); table/PBA in
+      // BAR5 above the port register blocks (0x100..0x400).
+      msix_(7, 5, 0x800, 0x900) {
     InitStandardConfig(0x8086, 0x2922);
+    // BAR5 (ABAR): 32-bit 4 KiB memory BAR, as on ICH9 hardware; the
+    // MSI-X table (0x800) and PBA (0x900) fit inside it.
     ConfigureBar(5, 0x1000, false);
     cfg_[0x3C] = (uint8_t)(gsi & 0xFF); // Interrupt line
     cfg_[0x08] = 2;                     // Revision ID
+    msix_.SetSink(&irq_);
+    InstallMsiX(&msix_);
+}
+
+void AhciController::OnMsiXChanged() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    UpdateIrqLocked(); // drop INTx; raise vectors for pending port IS
 }
 
 void AhciController::OnBarMapped(int bar_index, uint64_t addr, uint64_t size, bool is_io) {
@@ -335,6 +348,7 @@ void AhciController::ResetPort(int p) {
     // CLB/FB/IE/CMD/SCTL survive a port reset, as on hardware.
     Port& port = ports_[p];
     port.is = 0;
+    port.msix_signalled = false;
     port.serr = 0;
     port.ci = 0;
     port.sact = 0;
@@ -361,13 +375,33 @@ void AhciController::ResetHba() {
 }
 
 void AhciController::UpdateIrqLocked() {
+    if (msix_.Enabled()) {
+        // MSI-X mode: INTx held deasserted; each port whose IS is
+        // asserting (HBA IS bit + PxIS & PxIE, GHC.IE set) raises its
+        // per-port vector once per assertion. The signalled flag is
+        // cleared when the assertion drops (guest W1C of PxIS/HBA IS,
+        // IE cleared, reset), so the next completion raises again. A
+        // masked vector lands in the PBA pending bit instead.
+        irq_.SetIrqLine(gsi_, false);
+        for (int i = 0; i < kPorts; ++i) {
+            bool asserting = (ghc_ & kGhcIe) && (hba_is_ & (1u << i)) &&
+                             (ports_[i].is & ports_[i].ie);
+            if (asserting && !ports_[i].msix_signalled) {
+                ports_[i].msix_signalled = true;
+                msix_.Raise(static_cast<uint32_t>(1 + i), irq_);
+            } else if (!asserting) {
+                ports_[i].msix_signalled = false;
+            }
+        }
+        return;
+    }
+    // INTx fallback (MSI-X disabled): level line from the same state.
     bool level = false;
     if (ghc_ & kGhcIe) {
         for (int i = 0; i < kPorts; ++i) {
-            if ((hba_is_ & (1u << i)) && (ports_[i].is & ports_[i].ie)) {
+            ports_[i].msix_signalled = false;
+            if ((hba_is_ & (1u << i)) && (ports_[i].is & ports_[i].ie))
                 level = true;
-                break;
-            }
         }
     }
     irq_.SetIrqLine(gsi_, level);
@@ -378,6 +412,8 @@ void AhciController::UpdateIrqLocked() {
 uint64_t AhciController::Read(uint64_t offset, uint32_t size) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (size == 0) return 0;
+    uint64_t msix_val = 0;
+    if (msix_.MmioRead(offset, size, msix_val)) return msix_val;
 
     auto read_dword = [this](uint64_t off) -> uint32_t {
         if (off >= kPortBase && off < kPortBase + (uint64_t)kPorts * kPortStride) {
@@ -427,6 +463,7 @@ uint64_t AhciController::Read(uint64_t offset, uint32_t size) {
 void AhciController::Write(uint64_t offset, uint32_t size, uint64_t value) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (size == 0) return;
+    if (msix_.MmioWrite(offset, size, value)) return;
 
     auto write_dword = [this](uint64_t off, uint32_t v) {
         if (off >= kPortBase && off < kPortBase + (uint64_t)kPorts * kPortStride) {
