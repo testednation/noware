@@ -1,4 +1,4 @@
-// NoWare firmware boot policy (v2.6.1) — see firmware_boot.h for the
+// NoWare firmware boot policy (v2.8.0) — see firmware_boot.h for the
 // Secure Boot honesty contract. Portable except HostTrustVerifyImageBytes.
 #include "noware/firmware_boot.h"
 
@@ -177,9 +177,44 @@ bool SecureBootStore::EnrollImage(const std::vector<uint8_t>& image, bool revoke
     if (image.empty()) return false;
     return EnrollHash(Sha256Hex(image), revoked);
 }
+bool SecureBootStore::EnrollCert(const std::vector<uint8_t>& cert_bytes,
+                                 bool revoked) {
+    std::vector<uint8_t> der;
+    if (!CertBytesFromPemOrDer(cert_bytes, &der)) return false;
+    if (revoked) return RevokeCertFingerprint(Sha256Hex(der));
+    for (auto& c : db_certs) if (c == der) return true;
+    db_certs.push_back(der);
+    return true;
+}
+bool SecureBootStore::RevokeCertFingerprint(const std::string& sha256_hex) {
+    std::string h = Lower(Trim(sha256_hex));
+    if (!IsSha256Hex(h)) return false;
+    if (std::find(dbx_cert_sha256.begin(), dbx_cert_sha256.end(), h) ==
+        dbx_cert_sha256.end())
+        dbx_cert_sha256.push_back(h);
+    return true;
+}
+int SecureBootStore::ApplyMicrosoftPreset() {
+    int added = 0;
+    for (auto& anchor : MicrosoftPresetAnchors()) {
+        bool exists = false;
+        for (auto& a : preset_anchors)
+            if (Lower(a.sha1) == Lower(anchor.sha1)) exists = true;
+        if (!exists) { preset_anchors.push_back(anchor); ++added; }
+    }
+    return added;
+}
+bool SecureBootStore::HasMicrosoftPreset() const {
+    return !preset_anchors.empty();
+}
 void SecureBootStore::Clear(bool revoked_only) {
     dbx_hashes.clear();
-    if (!revoked_only) db_hashes.clear();
+    dbx_cert_sha256.clear();
+    if (!revoked_only) {
+        db_hashes.clear();
+        db_certs.clear();
+        preset_anchors.clear();
+    }
 }
 bool SecureBootStore::InDb(const std::string& h) const {
     return std::find(db_hashes.begin(), db_hashes.end(), Lower(h)) != db_hashes.end();
@@ -188,11 +223,15 @@ bool SecureBootStore::InDbx(const std::string& h) const {
     return std::find(dbx_hashes.begin(), dbx_hashes.end(), Lower(h)) != dbx_hashes.end();
 }
 std::string SecureBootStore::Serialize() const {
-    std::string o = "# NoWare Secure Boot store (hash db/dbx; see docs/live-hardware.md)\n";
+    std::string o = "# NoWare Secure Boot store (hash + X.509 db/dbx; see docs/live-hardware.md)\n";
     o += "NOWARE-SB1\n";
     o += std::string("mode=") + SecureBootModeName(mode) + "\n";
     for (auto& h : db_hashes) o += "db=" + h + "\n";
     for (auto& h : dbx_hashes) o += "dbx=" + h + "\n";
+    for (auto& c : db_certs) o += "dbcert=" + Base64Encode(c) + "\n";
+    for (auto& h : dbx_cert_sha256) o += "dbxcert=" + h + "\n";
+    for (auto& a : preset_anchors)
+        o += "preset=" + a.name + "|" + Lower(a.sha1) + "|" + a.role + "\n";
     return o;
 }
 bool SecureBootStore::Deserialize(const std::string& text, std::string* err) {
@@ -223,6 +262,33 @@ bool SecureBootStore::Deserialize(const std::string& text, std::string* err) {
                 if (err) *err = "bad SHA-256 in Secure Boot store: " + val;
                 return false;
             }
+        } else if (key == "dbcert") {
+            std::vector<uint8_t> der;
+            if (!Base64Decode(val, &der) || !next.EnrollCert(der)) {
+                if (err) *err = "bad dbcert in Secure Boot store";
+                return false;
+            }
+        } else if (key == "dbxcert") {
+            if (!next.RevokeCertFingerprint(val)) {
+                if (err) *err = "bad dbxcert fingerprint in Secure Boot store";
+                return false;
+            }
+        } else if (key == "preset") {
+            size_t p1 = val.find('|');
+            size_t p2 = p1 == std::string::npos ? p1 : val.find('|', p1 + 1);
+            if (p1 == std::string::npos || p2 == std::string::npos) {
+                if (err) *err = "bad preset line in Secure Boot store: " + val;
+                return false;
+            }
+            PresetAnchor a;
+            a.name = val.substr(0, p1);
+            a.sha1 = Lower(val.substr(p1 + 1, p2 - p1 - 1));
+            a.role = val.substr(p2 + 1);
+            if (a.sha1.size() != 40) {
+                if (err) *err = "bad preset thumbprint in Secure Boot store";
+                return false;
+            }
+            next.preset_anchors.push_back(a);
         } else {
             if (err) *err = "unknown Secure Boot store key: " + key;
             return false;
@@ -284,6 +350,40 @@ SbDecision EvaluateSecureBoot(const SecureBootStore& store,
         d.reason = image_name + " hash enrolled in db: " + d.sha256;
         return d;
     }
+    if (d.has_authenticode &&
+        (!store.db_certs.empty() || !store.preset_anchors.empty() ||
+         !store.dbx_cert_sha256.empty())) {
+        auto auth = VerifyPeAuthenticode(image, store.db_certs,
+                                         store.dbx_cert_sha256,
+                                         store.preset_anchors);
+        d.signer_cn = auth.signer_cn;
+        d.anchor_name = auth.anchor_name;
+        if (auth.revoked) {
+            d.kind = SbDecisionKind::RefusedRevoked;
+            d.allowed = store.mode == SecureBootMode::SetupMode;
+            d.reason = image_name + ": " + auth.reason;
+            return d;
+        }
+        if (auth.chain_trusted && auth.signature_ok &&
+            auth.content_digest_ok) {
+            d.kind = SbDecisionKind::AllowedDbCert;
+            d.allowed = true;
+            d.reason = image_name + ": " + auth.reason;
+            return d;
+        }
+        if (!host_trusted) {
+            d.kind = SbDecisionKind::RefusedCertChain;
+            d.allowed = store.mode == SecureBootMode::SetupMode;
+            d.reason = image_name + ": " + auth.reason +
+                ". Enroll its CA with: noware-cli secure-boot enroll "
+                "--store <file> --cert <ca.der>, apply the Microsoft "
+                "preset (secure-boot preset microsoft), enroll the image "
+                "hash, or re-run with --secure-boot setup/off";
+            if (store.mode == SecureBootMode::SetupMode)
+                d.reason += " [Setup Mode: allowed this run]";
+            return d;
+        }
+    }
     if (host_trusted) {
         d.kind = SbDecisionKind::AllowedHostTrusted;
         d.allowed = true;
@@ -294,8 +394,8 @@ SbDecision EvaluateSecureBoot(const SecureBootStore& store,
     d.kind = SbDecisionKind::RefusedUnenrolled;
     d.allowed = store.mode == SecureBootMode::SetupMode;
     d.reason = image_name + (d.has_authenticode
-        ? " is Authenticode-signed but its chain was not verified as trusted "
-          "and its hash is not enrolled in db"
+        ? " is Authenticode-signed but no db certificate/preset anchor "
+          "is enrolled to verify its chain and its hash is not in db"
         : " is unsigned and its hash is not enrolled in db") +
         " (sha256 " + d.sha256 + "). Enroll it with: noware-cli secure-boot "
         "enroll --store <file> --efi <path-to-this-.efi>, or re-run with "
@@ -402,14 +502,16 @@ ElToritoInfo ParseElTorito(
 
 std::string SecureBootCapabilityText() {
     return "Secure Boot: enforced at NoWare's pre-boot gate (ESP boot images "
-           "hashed vs enrolled db/dbx before the VM starts; refused primary "
+           "checked vs enrolled db/dbx before the VM starts; refused primary "
            "image never executes, verdict secure-boot-violation/exit 20). "
-           "Hash-based db/dbx only in the portable core — no X.509/"
-           "Authenticode chain verification and no bundled Microsoft UEFI CA "
-           "preset; on a Windows host WinVerifyTrust additionally allows "
-           "host-trusted signed images. OVMF NVRAM db/dbx enforcement is not "
-           "wired, so a passed bootloader chain-loading a second unsigned "
-           "image is not stopped by this gate.";
+           "Portable core verifies X.509/Authenticode chains (RSA + ECDSA "
+           "P-256/P-384) to enrolled db certificates and Microsoft-preset "
+           "fingerprint anchors, plus SHA-256 hash db/dbx; on a Windows host "
+           "WinVerifyTrust additionally allows host-trusted signed images. "
+           "OVMF vars export (EFI_SIGNATURE_LIST db/dbx + pflash args) is "
+           "available via secure-boot nvram; no OVMF binary is bundled, so "
+           "in-firmware enforcement needs user-supplied OVMF. CRL/OCSP are "
+           "not checked (dbx revocation, as in UEFI).";
 }
 std::string LegacyBiosCapabilityText() {
     return "Legacy BIOS: NoWare CSM-style real-mode boot (soft-x86 engine): "

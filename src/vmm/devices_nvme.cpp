@@ -1,8 +1,9 @@
 // NVMe 1.4 controller model (1B36:0010, class 010802, prog-if 02).
 //
 // Admin queue + up to 4 I/O queue pairs, one namespace (512-byte LBAs),
-// PRP DMA only (SGLS = 0), level INTx through IIrqSink (no MSI/MSI-X in
-// the PCI layer yet). Commands execute synchronously on the SQ tail
+// PRP DMA only (SGLS = 0). Interrupts: MSI-X (5 vectors, per-CQ IV) when
+// the guest enables it, level INTx otherwise. Commands execute
+// synchronously on the SQ tail
 // doorbell write, under the device mutex; there is no async completion
 // path, which shapes a few documented simplifications below (Abort is a
 // no-op success, Async Event Request completes immediately, a full CQ
@@ -79,20 +80,49 @@ void PutString(uint8_t* p, size_t width, const char* s) {
 
 NvmeController::NvmeController(GuestMemory& mem, IIrqSink& irq, uint32_t gsi,
                                std::unique_ptr<blk::IBlockDevice> disk)
-    : mem_(mem), irq_(irq), gsi_(gsi), disk_(std::move(disk)) {
+    : mem_(mem), irq_(irq), gsi_(gsi),
+      // 5 MSI-X vectors (0 = admin CQ, 1..4 = I/O CQs by programmed
+      // IV); table/PBA in BAR0 above the doorbells (0x1000..).
+      msix_(5, 0, 0x2000, 0x2100),
+      disk_(std::move(disk)) {
     InitStandardConfig(0x1B36, 0x0010); // subsystem vendor/id mirror VID/DID
     cfg_[0x08] = 1;                     // revision ID
     cfg_[0x3C] = static_cast<uint8_t>(gsi & 0xFF); // interrupt line
-    // BAR0: 16 KiB MMIO (controller regs + doorbells at 0x1000).
-    // Deliberately a 32-bit BAR: IPciDevice's 64-bit BAR handling in
-    // memory_bus.cpp is broken -- the sizing-probe mask drops the BAR
-    // type bits (mask = ~(size-1) with no |4), the upper dword has
-    // bar_sizes_ == 0 so ConfigWrite stores it raw, bar_addrs_ is
-    // 32-bit, and OnBarMapped only ever fires for the low dword. A
-    // guest would probe BAR0 as 32-bit and then treat BAR1 as an
-    // independent (huge, all-ones) BAR. Revisit once the PCI layer
-    // grows real 64-bit BAR support; BAR0 below 4 GiB works either way.
-    ConfigureBar(0, 0x4000, false, false);
+    // BAR0: 64-bit 16 KiB MMIO (controller regs + doorbells at 0x1000,
+    // MSI-X table at 0x2000, PBA at 0x2100); BAR1 is the upper dword,
+    // so the BAR can be placed above 4 GiB. IPciDevice handles the
+    // pair: probe masks (BAR0 mask|4, BAR1 all-ones for 16 KiB),
+    // either-order address writes, full 64-bit OnBarMapped.
+    ConfigureBar(0, 0x4000, false, true);
+    msix_.SetSink(&irq_);
+    InstallMsiX(&msix_);
+}
+
+void NvmeController::OnMsiXChanged() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (msix_.Enabled()) {
+        // Completions already sitting in a CQ when MSI-X was enabled
+        // raise their CQ's vector now.
+        auto check = [this](const Queue& cq) {
+            if (!cq.exists || cq.size == 0) return;
+            uint16_t pending = static_cast<uint16_t>(
+                (cq.tail + cq.size - cq.head) % cq.size);
+            if (pending != 0) RaiseMsixForCqLocked(cq);
+        };
+        check(admin_cq_);
+        for (int i = 1; i <= kMaxIoQueues; ++i) check(io_cq_[i]);
+    }
+    UpdateIrqLocked(); // drops INTx while MSI-X is enabled
+}
+
+void NvmeController::RaiseMsixForCqLocked(const Queue& cq) {
+    // Caller holds mtx_. No-op unless MSI-X is enabled, the CQ has
+    // interrupts enabled (IEN), its vector is in range, and INTMS does
+    // not mask it. A masked MSI-X vector lands in the PBA pending bit.
+    if (!msix_.Enabled() || !cq.irq_enabled) return;
+    if (cq.irq_vector >= msix_.VectorCount()) return;
+    if (cq.irq_vector < 32 && (int_mask_ & (1u << cq.irq_vector))) return;
+    msix_.Raise(cq.irq_vector, irq_);
 }
 
 void NvmeController::OnBarMapped(int bar_index, uint64_t addr, uint64_t size, bool is_io) {
@@ -160,6 +190,12 @@ void NvmeController::SetEnabled(bool en) {
 }
 
 void NvmeController::UpdateIrqLocked() {
+    if (msix_.Enabled()) {
+        // MSI-X mode: completions raise per-CQ vectors from PostCqe;
+        // the INTx line stays deasserted.
+        irq_.SetIrqLine(gsi_, false);
+        return;
+    }
     // Level INTx: asserted iff some CQ has unconsumed completions, its
     // IEN is set, and its vector is not masked in INTMS. INTMS covers
     // vectors 0..31; a CQ programmed with IV >= 32 cannot be masked
@@ -198,7 +234,8 @@ void NvmeController::PostCqe(Queue& cq, uint32_t dw0, uint16_t sq_head,
         cq.tail = 0;
         cq.phase ^= 1;
     }
-    UpdateIrqLocked();
+    RaiseMsixForCqLocked(cq); // MSI-X vector for this CQ, when enabled
+    UpdateIrqLocked();        // INTx level (deasserted in MSI-X mode)
 }
 
 void NvmeController::ProcessSq(Queue& sq) {
@@ -650,6 +687,8 @@ void NvmeController::BuildIdentifyNamespace(uint8_t out[4096]) {
 uint64_t NvmeController::Read(uint64_t offset, uint32_t size) {
     if (size != 1 && size != 2 && size != 4 && size != 8) return ~0ULL;
     std::lock_guard<std::mutex> lk(mtx_);
+    uint64_t msix_val = 0;
+    if (msix_.MmioRead(offset, size, msix_val)) return msix_val;
 
     auto read32 = [&](uint64_t off) -> uint32_t {
         // CAP: MQES=1023, CQR, TO=10 (5 s), DSTRD=0, CSS bit 37 (NVM
@@ -691,6 +730,7 @@ uint64_t NvmeController::Read(uint64_t offset, uint32_t size) {
 void NvmeController::Write(uint64_t offset, uint32_t size, uint64_t value) {
     if (size != 1 && size != 2 && size != 4 && size != 8) return;
     std::lock_guard<std::mutex> lk(mtx_);
+    if (msix_.MmioWrite(offset, size, value)) return;
 
     std::function<void(uint64_t, uint32_t)> write32 =
         [&](uint64_t off, uint32_t v) {
@@ -699,10 +739,21 @@ void NvmeController::Write(uint64_t offset, uint32_t size, uint64_t value) {
                 int_mask_ |= v;
                 UpdateIrqLocked();
                 break;
-            case 0x10: // INTMC: write clears mask bits
+            case 0x10: { // INTMC: write clears mask bits
                 int_mask_ &= ~v;
+                // CQs with unconsumed completions whose vector was just
+                // unmasked raise MSI-X now (INTx re-evaluates below).
+                auto check = [this](const Queue& cq) {
+                    if (!cq.exists || cq.size == 0) return;
+                    uint16_t pending = static_cast<uint16_t>(
+                        (cq.tail + cq.size - cq.head) % cq.size);
+                    if (pending != 0) RaiseMsixForCqLocked(cq);
+                };
+                check(admin_cq_);
+                for (int i = 1; i <= kMaxIoQueues; ++i) check(io_cq_[i]);
                 UpdateIrqLocked();
                 break;
+            }
             case 0x14: { // CC
                 bool was_en = (cc_ & 0x1) != 0;
                 bool now_en = (v & 0x1) != 0;
