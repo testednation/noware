@@ -23,7 +23,7 @@ out="build-mingw/xp"; pkg="build-mingw/pkg-xp"
 rm -rf "$pkg"; mkdir -p "$out" "$pkg/driver"
 flags="-O2 -pipe -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -Iinclude"
 ver="-Wl,--major-subsystem-version,5,--minor-subsystem-version,1,--major-os-version,5,--minor-os-version,1"
-i686-w64-mingw32-windres -Iassets assets/noware.rc -o "$out/noware.res.o"
+i686-w64-mingw32-windres -Iassets -DNOWARE_ARCH_XP assets/noware.rc -o "$out/noware.res.o"
 i686-w64-mingw32-g++ $flags -nostdlib -mwindows \
   -Wl,--entry,_XpWinMainEntry $ver \
   src/ui/main_xp.cpp "$out/noware.res.o" \

@@ -1,5 +1,15 @@
 #include <winver.h>
 
+#if defined(NOWARE_ARCH_X64)
+#define NOWARE_ORIG_FILENAME "NoWare-v2.9.0-x64.exe"
+#elif defined(NOWARE_ARCH_X86)
+#define NOWARE_ORIG_FILENAME "NoWare-v2.9.0-x86.exe"
+#elif defined(NOWARE_ARCH_XP)
+#define NOWARE_ORIG_FILENAME "NoWare-v2.9.0-XP.exe"
+#else
+#define NOWARE_ORIG_FILENAME "NoWare-v2.9.0.exe"
+#endif
+
 101 ICON "noware.ico"
 
 VS_VERSION_INFO VERSIONINFO
@@ -20,7 +30,7 @@ BEGIN
             VALUE "FileVersion", "2.9.0.0"
             VALUE "InternalName", "NoWare"
             VALUE "LegalCopyright", "Copyright (c) 2026 NoWare Project"
-            VALUE "OriginalFilename", "NoWare-v2.9.0.exe"
+            VALUE "OriginalFilename", NOWARE_ORIG_FILENAME
             VALUE "ProductName", "NoWare Workstation"
             VALUE "ProductVersion", "2.9.0"
         END

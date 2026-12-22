@@ -63,10 +63,12 @@ build_arch() {
       xargs -P "${JOBS:-4}" -I{} sh -c \
         '"$0" '"$flags"' -c "{}" -o "'"$out"'/obj/$(echo {} | tr / _).o"' "$cxx"
   fi
-  (cd assets && "../$windres" -I. noware.rc -o "../$out/obj/noware.res.o") 2>/dev/null \
-    || $windres -Iassets assets/noware.rc -o "$out/obj/noware.res.o"
-  (cd assets && "../$windres" -I. noware_gui.rc -o "../$out/obj/noware_gui.res.o") 2>/dev/null \
-    || $windres -Iassets assets/noware_gui.rc -o "$out/obj/noware_gui.res.o"
+  local arch_def="-DNOWARE_ARCH_X64"
+  if [ "$arch" = "x86" ]; then arch_def="-DNOWARE_ARCH_X86"; fi
+  (cd assets && "../$windres" -I. "$arch_def" noware.rc -o "../$out/obj/noware.res.o") 2>/dev/null \
+    || $windres -Iassets "$arch_def" assets/noware.rc -o "$out/obj/noware.res.o"
+  (cd assets && "../$windres" -I. "$arch_def" noware_gui.rc -o "../$out/obj/noware_gui.res.o") 2>/dev/null \
+    || $windres -Iassets "$arch_def" assets/noware_gui.rc -o "$out/obj/noware_gui.res.o"
   local res="$out/obj/noware.res.o"
   local gui_res="$out/obj/noware_gui.res.o"
   # Link all executables in parallel (JOBS processes share the core objs).

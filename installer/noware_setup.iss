@@ -39,6 +39,11 @@ VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 #ifdef PerUser
+VersionInfoOriginalFileName=NoWare-v{#MyAppVersion}-Setup-{#Arch}-PerUser.exe
+#else
+VersionInfoOriginalFileName=NoWare-v{#MyAppVersion}-Setup-{#Arch}.exe
+#endif
+#ifdef PerUser
 DefaultDirName={localappdata}\Programs\NoWare
 #else
 DefaultDirName={autopf}\NoWare
