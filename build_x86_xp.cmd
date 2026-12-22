@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v2.8.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
+echo  NoWare v2.9.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
 echo ============================================================================
 
 set "MSVC_ROOT=C:\BuildTools\VC\Tools\MSVC\14.52.37025"
@@ -26,8 +26,9 @@ if not exist build\x86\obj\ui mkdir build\x86\obj\ui
 if not exist build\xp\obj mkdir build\xp\obj
 
 echo.
-echo === [0/4] Compiling NoWare v2.8.0 Icon and Version Resource (x86/XP) ===
-rc /nologo /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
+echo === [0/4] Compiling NoWare v2.9.0 Icon, Manifest and Version Resource (x86/XP) ===
+rc /nologo /Iassets /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
+rc /nologo /Iassets /fo build\x86\obj\noware_gui_x86.res assets\noware_gui.rc || exit /b 1
 
 echo.
 echo === [1/4] Building 32-bit x86 Universal Disk Engine (build\x86\noware-img.exe) ===
@@ -67,7 +68,7 @@ lib /nologo /MACHINE:X86 /OUT:build\x86\noware_vmm.lib build\x86\obj\vmm\*.obj b
 
 echo.
 echo === [3/4] Building 32-bit x86 nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
-set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib"
+set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib advapi32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
    /Fe:build\x86\nowared.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
@@ -80,9 +81,9 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp %COM
    /Fe:build\x86\noware-mcp.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib build\x86\obj\noware_x86.res ^
    /Fe:build\x86\noware-guest-agent.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
-cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
-   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib ^
-   /Fe:build\x86\NoWare.exe /Fo:build\x86\obj\ui\ /link /MACHINE:X86 /SUBSYSTEM:WINDOWS || exit /b 1
+cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS86% build\x86\obj\noware_gui_x86.res ^
+   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib advapi32.lib ^
+   /Fe:build\x86\NoWare.exe /Fo:build\x86\obj\ui\ /link /MACHINE:X86 /SUBSYSTEM:WINDOWS /MANIFEST:NO || exit /b 1
 
 echo.
 echo === [4/4] Building True Windows XP SP3 (5.01) x86 Edition (Zero Vista+ Imports + Icon) ===
@@ -99,4 +100,4 @@ link /nologo /MACHINE:X86 /NODEFAULTLIB /ENTRY:XpCliEntry /SUBSYSTEM:CONSOLE,5.0
    /OUT:build\xp\noware-img-xp.exe || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.8.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
+echo === ALL NOWARE v2.9.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===

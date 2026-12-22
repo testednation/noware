@@ -77,6 +77,8 @@ UiSettings LoadUiSettings() {
         else if (k == "sidebar_width") s.sidebar_width = std::clamp(std::strtof(v.c_str(), nullptr), 180.0f, 460.0f);
         else if (k == "inspector_width") s.inspector_width = std::clamp(std::strtof(v.c_str(), nullptr), 200.0f, 480.0f);
         else if (k == "drop_folder_links") s.drop_folder_links = (v != "0" && v != "false");
+        else if (k == "theme") s.light_theme = (v == "light" || v == "1" || v == "true");
+        else if (k == "light_theme") s.light_theme = (v == "1" || v == "true" || v == "light");
     }
     return s;
 }
@@ -91,6 +93,7 @@ bool SaveUiSettings(const UiSettings& s) {
     f << "sidebar_width=" << std::clamp(s.sidebar_width, 180.0f, 460.0f) << "\n";
     f << "inspector_width=" << std::clamp(s.inspector_width, 200.0f, 480.0f) << "\n";
     f << "drop_folder_links=" << (s.drop_folder_links ? 1 : 0) << "\n";
+    f << "theme=" << (s.light_theme ? "light" : "dark") << "\n";
     return true;
 }
 

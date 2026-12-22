@@ -21,6 +21,7 @@ struct UiSettings {
     float sidebar_width = 276.0f;   // draggable left splitter (180 .. 460)
     float inspector_width = 290.0f; // draggable right splitter (200 .. 480)
     bool  drop_folder_links = true; // true = link folder in-place, false = copy into share
+    bool  light_theme = false;      // false = Dark Theme, true = Light Theme
 };
 
 // Persistent UI scale, splitters, and drop-mode preferences

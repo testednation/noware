@@ -5,6 +5,10 @@ namespace noware::accel {
 #ifdef __APPLE__
 std::unique_ptr<IVmAccel> CreateAppleHvfAccelerator(std::string* err);
 bool IsNowareDriverAvailable(nw_caps_info*) { return false; }
+bool EnsureNowareDriverRunning(std::string* out_status) {
+    if (out_status) *out_status = "NoWareHV Windows driver is not used on macOS";
+    return false;
+}
 bool IsWhpxAvailable() { return false; }
 
 std::unique_ptr<IVmAccel> CreateAccelerator(AccelKind preferred, std::string* err) {

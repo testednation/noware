@@ -39,7 +39,7 @@ src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm
 GPU="src/gpu/framebuffer_hub.cpp src/gpu/svga3d.cpp src/gpu/virtio_gpu.cpp src/gpu/media_capture.cpp"
 NET="src/net/slirp_nat.cpp src/net/vnc_web_server.cpp src/net/serial_tcp_update.cpp"
 CORE="$BLK $ACCEL $VMM $GPU $NET"
-LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -lmpr -lwintrust"
+LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -lmpr -lwintrust -ladvapi32"
 
 build_arch() {
   local arch="$1" triple="$2"
@@ -65,10 +65,13 @@ build_arch() {
   fi
   (cd assets && "../$windres" -I. noware.rc -o "../$out/obj/noware.res.o") 2>/dev/null \
     || $windres -Iassets assets/noware.rc -o "$out/obj/noware.res.o"
+  (cd assets && "../$windres" -I. noware_gui.rc -o "../$out/obj/noware_gui.res.o") 2>/dev/null \
+    || $windres -Iassets assets/noware_gui.rc -o "$out/obj/noware_gui.res.o"
   local res="$out/obj/noware.res.o"
+  local gui_res="$out/obj/noware_gui.res.o"
   # Link all executables in parallel (JOBS processes share the core objs).
   local pids=""
-  $cxx $flags -DUNICODE -D_UNICODE -mwindows -municode src/ui/main.cpp $objs $res -o "$out/NoWare.exe" $LIBS &
+  $cxx $flags -DUNICODE -D_UNICODE -mwindows -municode src/ui/main.cpp $objs $gui_res -o "$out/NoWare.exe" $LIBS &
   pids="$pids $!"
   $cxx $flags src/daemon/nowared.cpp         $objs $res -o "$out/nowared.exe"         $LIBS &
   pids="$pids $!"

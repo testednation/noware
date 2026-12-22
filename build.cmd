@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.8.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.9.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,8 +25,9 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.8.0 Icon and Version Resource ===
-rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
+echo === [0/5] Compiling NoWare v2.9.0 Icon, Manifest and Version Resource ===
+rc /nologo /Iassets /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
+rc /nologo /Iassets /fo build\obj\noware_gui_x64.res assets\noware_gui.rc || exit /b 1
 
 echo.
 echo === [1/5] Building Universal Disk Engine and Inspector (noware_blk.lib + noware-img.exe) ===
@@ -67,16 +68,16 @@ lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj bu
 
 echo.
 echo === [4/5] Building nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
-set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib"
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib advapi32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vmrun.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vboxmanage.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vboxmanage.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-mcp.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib build\obj\noware_x64.res /Fe:build\noware-guest-agent.exe /Fo:build\obj\daemon\ || exit /b 1
-cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
-   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib ^
-   /Fe:build\NoWare.exe /Fo:build\obj\ui\ /link /SUBSYSTEM:WINDOWS || exit /b 1
+cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_gui_x64.res ^
+   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib advapi32.lib ^
+   /Fe:build\NoWare.exe /Fo:build\obj\ui\ /link /SUBSYSTEM:WINDOWS /MANIFEST:NO || exit /b 1
 
 echo.
 echo === [5/5] Building Automated Tests ===
@@ -94,4 +95,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_live_hardware.cpp %
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_devices.cpp %COMMON_LIBS% /Fe:build\test_devices.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.8.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.9.0 X64 TARGETS BUILT SUCCESSFULLY ===

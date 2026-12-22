@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.8.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +23,7 @@ add_library(noware_livehw STATIC src/vmm/live_hardware.cpp src/vmm/live_p1.cpp s
 target_include_directories(noware_livehw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_livehw PUBLIC noware_blk)
 if(WIN32)
-    target_link_libraries(noware_livehw PUBLIC wintrust wininet)
+    target_link_libraries(noware_livehw PUBLIC wintrust wininet advapi32)
 endif()
 
 # Real PC-class devices: AHCI + NVMe + e1000 (portable register models)

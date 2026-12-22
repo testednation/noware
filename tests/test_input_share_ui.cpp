@@ -7,6 +7,7 @@
 #include "noware/shared_bridge.h"
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -115,9 +116,9 @@ int main() {
     CreateDirectoryW(tmp_root.c_str(), nullptr);
     CreateDirectoryW(tmp_link.c_str(), nullptr);
     {
-        std::ofstream f1(tmp_root + L"\\hello_from_host.txt");
+        std::ofstream f1{std::filesystem::path(tmp_root + L"\\hello_from_host.txt")};
         f1 << "Hello from NoWare Host Share!";
-        std::ofstream f2(tmp_link + L"\\linked_doc.txt");
+        std::ofstream f2{std::filesystem::path(tmp_link + L"\\linked_doc.txt")};
         f2 << "Linked Host Folder File!";
     }
     std::wstring out_img = tmp_root + L"\\test_fat32_share.img";
@@ -174,13 +175,18 @@ int main() {
     CHECK(r_put.find("201 Created") != std::string::npos, "WebDAV PUT writes guest-created file cleanly to host share");
     srv.Stop();
 
-    // 5. Persistent UI Scale & Splitter Settings
+    // 5. Persistent UI Scale, Splitter & Light/Dark Theme Settings
     auto orig_ui = noware::share::LoadUiSettings();
-    noware::share::UiSettings test_ui{ 1.40f, 320.0f, 340.0f, true };
-    CHECK(noware::share::SaveUiSettings(test_ui), "Saved UI scale (140%) & splitter widths to ui_settings.ini");
+    noware::share::UiSettings test_ui{ 1.40f, 320.0f, 340.0f, true, true };
+    CHECK(noware::share::SaveUiSettings(test_ui), "Saved UI scale (140%), splitter widths & Light Theme to ui_settings.ini");
     auto loaded_ui = noware::share::LoadUiSettings();
-    CHECK(loaded_ui.ui_scale > 1.39f && loaded_ui.ui_scale < 1.41f && loaded_ui.sidebar_width == 320.0f && loaded_ui.inspector_width == 340.0f,
-          "Reloaded UI scale & draggable splitter widths accurately");
+    CHECK(loaded_ui.ui_scale > 1.39f && loaded_ui.ui_scale < 1.41f && loaded_ui.sidebar_width == 320.0f &&
+          loaded_ui.inspector_width == 340.0f && loaded_ui.light_theme == true,
+          "Reloaded UI scale, draggable splitter widths & Light Theme accurately");
+    test_ui.light_theme = false;
+    noware::share::SaveUiSettings(test_ui);
+    auto loaded_dark = noware::share::LoadUiSettings();
+    CHECK(loaded_dark.light_theme == false, "Reloaded Dark Theme preference accurately");
     noware::share::SaveUiSettings(orig_ui); // Restore user's settings
 
     // Clean temp files

@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.8.0)
+; NoWare Workstation Inno Setup script (v2.9.0)
 ;
 ; Packages the REAL portable-suite payload produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86), including the cross-compiled ring-0
@@ -20,7 +20,7 @@
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.8.0"
+#define MyAppVersion "2.9.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -76,7 +76,7 @@ Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replac
 #ifdef PerUser
 Name: "driverinstall"; Description: "Install the NoWare ring-0 driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Integrations:"; Flags: unchecked
 #else
-Name: "driverinstall"; Description: "Install the NoWare ring-0 hypervisor driver service (UNSIGNED, not load-tested - 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; see README)"; GroupDescription: "Integrations:"; Flags: unchecked
+Name: "driverinstall"; Description: "Install and auto-start the NoWare ring-0 hypervisor driver service (sets SERVICE_AUTO_START; locally test-signs if test-signing mode is already enabled)"; GroupDescription: "Integrations:"
 #endif
 
 [Files]

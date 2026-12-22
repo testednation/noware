@@ -51,6 +51,9 @@ public:
 std::unique_ptr<IVmAccel> CreateAccelerator(AccelKind preferred = AccelKind::Auto, std::string* err = nullptr);
 
 bool IsNowareDriverAvailable(nw_caps_info* out_caps = nullptr);
+// Ensures the NoWareHV kernel service is registered (start=auto) and running.
+// Returns true if \\.\NoWareHV is available after attempting startup.
+bool EnsureNowareDriverRunning(std::string* out_status = nullptr);
 bool IsWhpxAvailable();
 bool IsAppleHvfAvailable();
 

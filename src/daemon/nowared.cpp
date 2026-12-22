@@ -444,6 +444,14 @@ int main() {
     SetConsoleCtrlHandler(CtrlHandler, TRUE);
     std::printf("nowared v%s — NoWare Hypervisor, WSLReloaded & Docker Replacement Daemon\n", NOWARE_VERSION_STR);
     nw_caps_info c{};
+    std::string drv_msg;
+    if (!accel::IsNowareDriverAvailable(&c)) {
+        if (accel::EnsureNowareDriverRunning(&drv_msg)) {
+            std::printf("  Driver Auto   : %s\n", drv_msg.c_str());
+        } else if (!drv_msg.empty()) {
+            std::printf("  Driver Auto   : %s\n", drv_msg.c_str());
+        }
+    }
     if (accel::IsNowareDriverAvailable(&c)) {
         std::printf("  Accelerator   : NoWare Ring-0 VT-x/EPT (caps=0x%llX, max_vcpus=%u)\n",
             (unsigned long long)c.capabilities, c.max_vcpus);

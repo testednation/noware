@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.8.0</h1>
+<h1 align="center">NoWare Workstation v2.9.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,10 +13,10 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.8.0-x64.exe`) | 32-bit x86 (`NoWare-v2.8.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.8.0-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.9.0-x64.exe`) | 32-bit x86 (`NoWare-v2.9.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.9.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
-| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **unsigned**) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
-| **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **auto-start** via SCM) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**auto-start**, runtime-gated) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI (**Dark & Light Themes**) | Pure Win32 + Direct3D 11 + Direct2D 1.1 (**Dark & Light Themes**) | Pure Win32 GDI **Dark & Light UI** (`Subsystem 5.01`, **zero Vista+ imports**) |
 | **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
 | **Universal Disk Engine** | RAW, ISO, **Apple DMG (UDIF/UDZO/ADC/HFS+/APFS)**, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, **DMG**, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/**DMG**/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
@@ -28,7 +28,13 @@
 
 ---
 
-## What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
+## What's New in `v2.9.0` — Automatic Ring-0 Driver Startup, Auto-Run as Administrator & Light Theme
+
+- **⚡ Automatic Ring-0 Driver Startup (`EnsureNowareDriverRunning`)**: NoWare now automatically registers, upgrades (`SERVICE_AUTO_START`), repairs stale service binary paths, and starts the `NoWareHV` Ring-0 kernel service on GUI startup, `nowared.exe` startup, and Ring-0 accelerator initialization — no longer stuck in `DEMAND_START` / stopped state. `driver/install_driver.cmd`, `driver/driver_ctl.cmd`, and `driver/noware_hv.inf` now configure `start= auto` (`StartType=2`), and `install_driver.cmd` automatically test-signs `noware_hv.sys` locally when Windows test-signing mode is already enabled (solving Error 577 on x64 test-signing machines).
+- **🛡️ Auto-Run as Administrator**: `NoWare.exe` now embeds an application manifest (`assets/noware_admin.manifest` via `assets/noware_gui.rc`) requesting `requireAdministrator` with PerMonitorV2 DPI awareness, paired with a runtime `CheckTokenMembership` + `ShellExecuteW("runas")` elevation fallback (`--no-elevate` opt-out) so Ring-0 driver startup and physical-disk Bare Metal Boot work seamlessly on launch.
+- **☀️ Light Theme + Dark Theme Toggle**: Added a complete Light Theme palette across every panel, tab, card, inspector, console, tooltip, modal overlay, and native Windows DWM title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`). Toggle anytime via the **`☀ Light` / `🌙 Dark`** top-bar button, **`Ctrl+T`**, **`Ctrl+K`** Command Palette, or `--theme light|dark`, persisted to `ui_settings.ini` (`theme=light|dark`). Also added a Light/Dark theme toggle to the Windows XP SP3 (`5.01`) GDI edition.
+
+### Earlier: What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
 
 - **🔐 Real X.509/Authenticode chain verification**: the Secure Boot pre-boot gate now verifies PE Authenticode signatures itself in the portable core — clean-room ASN.1/DER + PKCS#7 SignedData parser, SpcIndirectData digest vs the Authenticode PE hash, RSA PKCS#1 v1.5 and ECDSA P-256/P-384 signature checks, chain building to enrolled db certificates, signer validity at signing time, and dbx certificate revocation (exit 20 on refusal). Enroll a CA with `noware-cli secure-boot enroll --store FILE --cert ca.der` (DER or PEM); hash db/dbx entries keep working exactly as before.
 - **🪟 Microsoft preset**: `noware-cli secure-boot preset microsoft --store FILE` enrolls fingerprint-only anchors for the Microsoft Corporation UEFI CA 2011, Microsoft Windows Production PCA 2011, Microsoft UEFI CA 2023, Windows UEFI CA 2023 and Microsoft Option ROM UEFI CA 2023 (published SHA-1 thumbprints — certificate bytes are **not** redistributed). A chain is trusted only when the anchor certificate is present in the image's PKCS#7 and its thumbprint matches; name-only trust never happens. `secure-boot show` lists preset state.
@@ -200,14 +206,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.8.0` Releases
+### 1. Run Prebuilt `v2.9.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.8.0-Setup-x64.exe`** / **`NoWare-v2.8.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
-- **`NoWare-v2.8.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.8.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; driver service install explains + skips (needs admin).
-- **`NoWare-v2.8.0-x64-Portable.zip`** / **`NoWare-v2.8.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
-- **`NoWare-v2.8.0-x86-Portable.zip`** / **`NoWare-v2.8.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
-- **`NoWare-v2.8.0-XP-Portable.zip`** / **`NoWare-v2.8.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.8.0-source.zip`** + **`RELEASE-NOTES-v2.8.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.8.0 tag, release notes, and hashes of every asset. (13 assets total.)
+- **`NoWare-v2.9.0-Setup-x64.exe`** / **`NoWare-v2.9.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; Desktop shortcut, context menus, optional Docker registration, and automatic Ring-0 driver auto-start registration). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` + icon + docs.
+- **`NoWare-v2.9.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.9.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; `NoWare.exe` auto-elevates on launch to manage the driver service.
+- **`NoWare-v2.9.0-x64-Portable.zip`** / **`NoWare-v2.9.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
+- **`NoWare-v2.9.0-x86-Portable.zip`** / **`NoWare-v2.9.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
+- **`NoWare-v2.9.0-XP-Portable.zip`** / **`NoWare-v2.9.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI (Dark + Light theme) + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.9.0-source.zip`** + **`RELEASE-NOTES-v2.9.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.9.0 tag, release notes, and hashes of every asset.
 
 **Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 

@@ -203,6 +203,118 @@ enum BtnId {
     // v2.7.0 beginner polish
     BTN_UPDATE_CHECK,
     BTN_FIRST_RUN_WIZARD,
+    // v2.9.0 Light / Dark theme toggle
+    BTN_TOGGLE_THEME,
+};
+
+struct UiTheme {
+    uint32_t window_bg;
+    uint32_t panel_bg;
+    uint32_t panel_border;
+    uint32_t viewport_bg;
+    uint32_t bar_bg;
+    uint32_t card_bg;
+    uint32_t card_alt_bg;
+    uint32_t card_hover_bg;
+    uint32_t card_selected_bg;
+    uint32_t card_accent_bg;
+    uint32_t card_border;
+    uint32_t card_border_strong;
+    uint32_t btn_bg;
+    uint32_t btn_hover_bg;
+    uint32_t btn_border;
+    uint32_t btn_accent_bg;
+    uint32_t btn_accent_hover_bg;
+    uint32_t btn_accent_border;
+    uint32_t btn_primary_bg;
+    uint32_t btn_primary_hover_bg;
+    uint32_t btn_primary_border;
+    uint32_t btn_danger_bg;
+    uint32_t btn_danger_hover_bg;
+    uint32_t text_primary;
+    uint32_t text_body;
+    uint32_t text_muted;
+    uint32_t text_subtle;
+    uint32_t text_on_solid;
+    uint32_t accent;
+    uint32_t accent_soft;
+    uint32_t success;
+    uint32_t success_soft;
+    uint32_t warning;
+    uint32_t purple;
+    uint32_t purple_soft;
+    uint32_t orange;
+    uint32_t dot_off;
+    uint32_t terminal_bg;
+    uint32_t terminal_text;
+    uint32_t graph_bg;
+    uint32_t advisor_bg;
+    uint32_t advisor_border;
+    uint32_t tooltip_bg;
+    uint32_t tooltip_border;
+    float    tooltip_shadow_alpha;
+    uint32_t modal_dim;
+    float    modal_dim_alpha;
+    uint32_t modal_bg;
+    uint32_t modal_border;
+    uint32_t input_bg;
+    uint32_t input_focus_bg;
+    uint32_t slider_track;
+    uint32_t slider_fill;
+    uint32_t slider_core;
+    uint32_t banner_bg;
+    uint32_t badge_fill;
+    float    badge_fill_alpha;
+};
+
+static constexpr UiTheme kDarkTheme = {
+    0x0B0F17, 0x131924, 0x253042, 0x080B12, 0x0E1420,
+    0x0E131C, 0x111724, 0x1A2230, 0x1A2940, 0x0E1624,
+    0x232D3F, 0x314059,
+    0x1B222F, 0x252E3D, 0x313D52,
+    0x1C3454, 0x264F78, 0x58A6FF,
+    0x238636, 0x2EA043, 0x3FB950,
+    0xB62324, 0xDA3633,
+    0xF0F6FC, 0xC9D1D9, 0x8B949E, 0x7D8590, 0xF0F6FC,
+    0x58A6FF, 0x79C0FF,
+    0x3FB950, 0x7EE787,
+    0xE3B341,
+    0xA371F7, 0xD2A8FF,
+    0xF0883E,
+    0x484F58,
+    0x060A10, 0xD2E4F8,
+    0x0A0E16,
+    0x13221A, 0x2EA043,
+    0x1B2333, 0x58A6FF, 0.55f,
+    0x05080F, 0.78f, 0x131A26, 0x3B5378,
+    0x151C28, 0x162235,
+    0x1E293B, 0x388BFD, 0xF0F6FC,
+    0x12263F, 0x1F6FEB, 0.25f
+};
+
+static constexpr UiTheme kLightTheme = {
+    0xF2F5F9, 0xFFFFFF, 0xD0D7DE, 0xE8EEF5, 0xF6F8FA,
+    0xF6F8FA, 0xFFFFFF, 0xEAEFF6, 0xDCEBFE, 0xEFF6FF,
+    0xD0D7DE, 0xB6C2CF,
+    0xF3F5F8, 0xE5EBF2, 0xC6CFD9,
+    0xDCEBFE, 0xC5DFFE, 0x0969DA,
+    0x1F883D, 0x1A7F37, 0x116329,
+    0xCF222E, 0xA40E26,
+    0x1F2328, 0x24292F, 0x57606A, 0x6E7781, 0xFFFFFF,
+    0x0969DA, 0x0550AE,
+    0x1A7F37, 0x116329,
+    0x9A6700,
+    0x8250DF, 0x6639BA,
+    0xBC4C00,
+    0x8C959F,
+    0xF8FAFC, 0x1E293B,
+    0xF1F5F9,
+    0xDAFBE1, 0x2DA44E,
+    0xFFFFFF, 0x0969DA, 0.18f,
+    0x0F172A, 0.35f, 0xFFFFFF, 0x0969DA,
+    0xFFFFFF, 0xEFF6FF,
+    0xD0D7DE, 0x0969DA, 0xFFFFFF,
+    0xDBEAFE, 0x0969DA, 0.14f
 };
 
 static const UINT WM_NOWARE_TRAY = WM_APP + 42;
@@ -324,6 +436,54 @@ struct AppState {
 };
 
 AppState g_app;
+
+const UiTheme& ActiveTheme() {
+    return g_app.ui.light_theme ? kLightTheme : kDarkTheme;
+}
+
+void ApplyWindowTheme(HWND hwnd) {
+    if (!hwnd) return;
+    BOOL dark = g_app.ui.light_theme ? FALSE : TRUE;
+    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+    DWORD backdrop = 2;
+    DwmSetWindowAttribute(hwnd, 38, &backdrop, sizeof(backdrop));
+}
+
+void SetLightTheme(bool light, bool save = true) {
+    g_app.ui.light_theme = light;
+    ApplyWindowTheme(g_app.hwnd);
+    if (save) noware::share::SaveUiSettings(g_app.ui);
+    g_app.toast = light
+        ? L"Switched to Light Theme (saved to ui_settings.ini • Ctrl+T to toggle)"
+        : L"Switched to Dark Theme (saved to ui_settings.ini • Ctrl+T to toggle)";
+}
+
+bool IsRunningAsAdmin() {
+    SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
+    PSID admin_group = nullptr;
+    if (!AllocateAndInitializeSid(&nt_auth, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                  DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admin_group)) {
+        return false;
+    }
+    BOOL is_admin = FALSE;
+    CheckTokenMembership(nullptr, admin_group, &is_admin);
+    FreeSid(admin_group);
+    return is_admin != FALSE;
+}
+
+bool TrySelfElevateAsAdmin(PWSTR cmdline, int show) {
+    if (IsRunningAsAdmin()) return false;
+    std::wstring args = cmdline ? cmdline : L"";
+    if (args.find(L"--no-elevate") != std::wstring::npos ||
+        args.find(L"--elevated-retry") != std::wstring::npos) {
+        return false;
+    }
+    wchar_t self_exe[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, self_exe, MAX_PATH) == 0) return false;
+    std::wstring new_args = args.empty() ? L"--elevated-retry" : (args + L" --elevated-retry");
+    HINSTANCE res = ShellExecuteW(nullptr, L"runas", self_exe, new_args.c_str(), nullptr, show);
+    return reinterpret_cast<intptr_t>(res) > 32;
+}
 
 std::wstring Utf8ToW(const std::string& s) {
     if (s.empty()) return L"";
@@ -646,19 +806,24 @@ void DrawTextBox(const std::wstring& txt, IDWriteTextFormat* fmt, const D2D1_REC
 
 void AddAndDrawButton(const UiButton& b) {
     g_app.buttons.push_back(b);
+    const auto& T = ActiveTheme();
     bool hov = (!g_app.show_guide && !g_app.show_palette && g_app.hover_btn == b.id && g_app.hover_tag == b.tag);
-    D2D1_COLOR_F fill = b.primary ? (hov ? D2D1::ColorF(0x2EA043, 1.0f) : D2D1::ColorF(0x238636, 1.0f))
-                      : b.danger  ? (hov ? D2D1::ColorF(0xDA3633, 1.0f) : D2D1::ColorF(0xB62324, 1.0f))
-                      : b.accent  ? (hov ? D2D1::ColorF(0x264F78, 1.0f) : D2D1::ColorF(0x1C3454, 1.0f))
-                      : (hov ? D2D1::ColorF(0x252E3D, 1.0f) : D2D1::ColorF(0x1B222F, 1.0f));
-    D2D1_COLOR_F border = b.primary ? D2D1::ColorF(0x3FB950, 1.0f)
-                        : b.accent  ? D2D1::ColorF(0x58A6FF, 0.9f)
-                        : D2D1::ColorF(0x313D52, 1.0f);
+    D2D1_COLOR_F fill = b.primary ? (hov ? D2D1::ColorF(T.btn_primary_hover_bg, 1.0f) : D2D1::ColorF(T.btn_primary_bg, 1.0f))
+                      : b.danger  ? (hov ? D2D1::ColorF(T.btn_danger_hover_bg, 1.0f) : D2D1::ColorF(T.btn_danger_bg, 1.0f))
+                      : b.accent  ? (hov ? D2D1::ColorF(T.btn_accent_hover_bg, 1.0f) : D2D1::ColorF(T.btn_accent_bg, 1.0f))
+                      : (hov ? D2D1::ColorF(T.btn_hover_bg, 1.0f) : D2D1::ColorF(T.btn_bg, 1.0f));
+    D2D1_COLOR_F border = b.primary ? D2D1::ColorF(T.btn_primary_border, 1.0f)
+                        : b.danger  ? D2D1::ColorF(T.btn_danger_hover_bg, 1.0f)
+                        : b.accent  ? D2D1::ColorF(T.btn_accent_border, 0.9f)
+                        : D2D1::ColorF(T.btn_border, 1.0f);
+    D2D1_COLOR_F txt_col = (b.primary || b.danger)
+        ? D2D1::ColorF(T.text_on_solid, 1.0f)
+        : (b.accent && g_app.ui.light_theme ? D2D1::ColorF(T.accent_soft, 1.0f) : D2D1::ColorF(T.text_primary, 1.0f));
     DrawPanel(b.rect, 8.0f, fill, border);
     float lh = 17.5f * g_app.ui.ui_scale;
     float ty = b.rect.top + std::max(1.0f, ((b.rect.bottom - b.rect.top) - lh) * 0.5f);
     DrawTextBox(b.label, g_app.font_bold.Get(), D2D1::RectF(b.rect.left + 2, ty, b.rect.right - 2, b.rect.bottom),
-                D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER, true);
+                txt_col, DWRITE_TEXT_ALIGNMENT_CENTER, true);
 }
 
 void SyncGuestFramebuffer(ManagedVm* vm) {
@@ -697,17 +862,18 @@ void SyncGuestFramebuffer(ManagedVm* vm) {
 
 void DrawTooltip(float W, float H) {
     if (g_app.active_tip_title.empty()) return;
+    const auto& T = ActiveTheme();
     float tw = 350.0f, th = 96.0f;
     float tx = g_app.mouse_x + 16.0f, ty = g_app.mouse_y + 20.0f;
     if (tx + tw > W - 14.0f) tx = W - tw - 14.0f;
     if (ty + th > H - 14.0f) ty = g_app.mouse_y - th - 14.0f;
     tx = std::max(12.0f, tx); ty = std::max(12.0f, ty);
 
-    DrawPanel(D2D1::RectF(tx + 3, ty + 4, tx + tw + 3, ty + th + 4), 10.0f, D2D1::ColorF(0, 0.55f), D2D1::ColorF(0, 0), 0);
-    DrawPanel(D2D1::RectF(tx, ty, tx + tw, ty + th), 9.0f, D2D1::ColorF(0x1B2333, 0.98f), D2D1::ColorF(0x58A6FF, 0.9f), 1.2f);
-    DrawPanel(D2D1::RectF(tx + 10, ty + 10, tx + 13, ty + th - 10), 2.0f, D2D1::ColorF(0x58A6FF, 1.0f), D2D1::ColorF(0, 0), 0);
-    DrawTextBox(g_app.active_tip_title, g_app.font_bold.Get(), D2D1::RectF(tx + 22, ty + 8, tx + tw - 10, ty + 28), D2D1::ColorF(0x79C0FF, 1.0f));
-    DrawTextBox(g_app.active_tip_body, g_app.font_small.Get(), D2D1::RectF(tx + 22, ty + 28, tx + tw - 10, ty + th - 6), D2D1::ColorF(0xE6EDF3, 1.0f));
+    DrawPanel(D2D1::RectF(tx + 3, ty + 4, tx + tw + 3, ty + th + 4), 10.0f, D2D1::ColorF(0, T.tooltip_shadow_alpha), D2D1::ColorF(0, 0), 0);
+    DrawPanel(D2D1::RectF(tx, ty, tx + tw, ty + th), 9.0f, D2D1::ColorF(T.tooltip_bg, 0.98f), D2D1::ColorF(T.tooltip_border, 0.9f), 1.2f);
+    DrawPanel(D2D1::RectF(tx + 10, ty + 10, tx + 13, ty + th - 10), 2.0f, D2D1::ColorF(T.accent, 1.0f), D2D1::ColorF(0, 0), 0);
+    DrawTextBox(g_app.active_tip_title, g_app.font_bold.Get(), D2D1::RectF(tx + 22, ty + 8, tx + tw - 10, ty + 28), D2D1::ColorF(T.accent_soft, 1.0f));
+    DrawTextBox(g_app.active_tip_body, g_app.font_small.Get(), D2D1::RectF(tx + 22, ty + 28, tx + tw - 10, ty + th - 6), D2D1::ColorF(T.text_body, 1.0f));
 }
 
 // =========================================================================
@@ -715,11 +881,12 @@ void DrawTooltip(float W, float H) {
 // =========================================================================
 void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     // VMware Workstation Pro Guest Power & Input Control Strip
+    const auto& T = ActiveTheme();
     float sc = g_app.ui.ui_scale;
     float bar_h = std::max(30.0f, 30.0f * sc);
     D2D1_RECT_F bar = D2D1::RectF(vp.left + 8, vp.top + 6, vp.right - 8, vp.top + 6 + bar_h);
-    DrawPanel(bar, 7.0f, D2D1::ColorF(0x0E1420, 0.96f),
-              (running && g_app.vm_input_focused) ? D2D1::ColorF(0x58A6FF, 0.95f) : D2D1::ColorF(0x232F44, 1.0f));
+    DrawPanel(bar, 7.0f, D2D1::ColorF(T.bar_bg, 0.96f),
+              (running && g_app.vm_input_focused) ? D2D1::ColorF(T.accent, 0.95f) : D2D1::ColorF(T.card_border, 1.0f));
     float gx = bar.left + 6.0f, gy = bar.top + 3.0f, bh = bar_h - 6.0f;
     float badge_w = std::max(185.0f, 185.0f * sc);
     auto gbtn = [&](int id, const std::wstring& lbl, float bw, const std::wstring& tt, const std::wstring& tb, bool acc = false) {
@@ -738,7 +905,7 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
         ? (g_app.vm_input_focused ? L"⌨ VM Input Active • Right-Ctrl" : L"🖱 Click VM to interact • Seamless")
         : L"🖥 GUI Boot • UEFI GOP";
     DrawTextBox(mstatus, g_app.font_small.Get(), D2D1::RectF(bar.right - badge_w + 4, bar.top + 5, bar.right - 8, bar.bottom - 3),
-                (running && g_app.vm_input_focused) ? D2D1::ColorF(0x58A6FF, 1.0f) : (running ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0x79C0FF, 1.0f)),
+                (running && g_app.vm_input_focused) ? D2D1::ColorF(T.accent, 1.0f) : (running ? D2D1::ColorF(T.success_soft, 1.0f) : D2D1::ColorF(T.accent_soft, 1.0f)),
                 DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     D2D1_RECT_F inner = D2D1::RectF(vp.left + 8, bar.bottom + 4, vp.right - 8, vp.bottom - 8);
@@ -776,16 +943,16 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
 
     if (running && g_app.vm_input_focused) {
         ComPtr<ID2D1SolidColorBrush> fbr;
-        g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x388BFD, 0.92f), &fbr);
+        g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.accent, 0.92f), &fbr);
         D2D1_RECT_F fr = g_app.display_draw_rect;
         g_app.d2d_ctx->DrawRoundedRectangle(D2D1::RoundedRect(fr, 4.0f, 4.0f), fbr.Get(), 2.2f);
     }
     if (g_app.drop_flash_frames > 0) {
         g_app.drop_flash_frames--;
         D2D1_RECT_F ov = D2D1::RectF(inner.left + 20, inner.bottom - 48, inner.right - 20, inner.bottom - 12);
-        DrawPanel(ov, 8.0f, D2D1::ColorF(0x12263F, 0.94f), D2D1::ColorF(0x58A6FF, 1.0f), 1.5f);
+        DrawPanel(ov, 8.0f, D2D1::ColorF(T.banner_bg, 0.94f), D2D1::ColorF(T.accent, 1.0f), 1.5f);
         DrawTextBox(L"📂 " + g_app.toast, g_app.font_bold.Get(), D2D1::RectF(ov.left + 12, ov.top + 8, ov.right - 12, ov.bottom - 6),
-                    D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+                    D2D1::ColorF(T.accent_soft, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (drew && g_app.cpu_bmp_w > 0 && g_app.cpu_bmp_h > 0) {
@@ -793,45 +960,46 @@ void RenderDisplayView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
         wchar_t rbadge[64]{};
         swprintf_s(rbadge, L"GUI Boot • %ux%u GOP", g_app.cpu_bmp_w, g_app.cpu_bmp_h);
         D2D1_RECT_F br = D2D1::RectF(inner.right - 168, inner.top + 6, inner.right - 6, inner.top + 28);
-        DrawPanel(br, 6.0f, D2D1::ColorF(0x0D131E, 0.78f), D2D1::ColorF(0x388BFD, 0.65f));
+        DrawPanel(br, 6.0f, D2D1::ColorF(T.card_bg, 0.86f), D2D1::ColorF(T.accent, 0.65f));
         DrawTextBox(rbadge, g_app.font_small.Get(), D2D1::RectF(br.left + 6, br.top + 3, br.right - 6, br.bottom - 2),
-                    D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+                    D2D1::ColorF(T.accent_soft, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (!drew) {
         float hx = (inner.left + inner.right) * 0.5f;
         float hy = (inner.top + inner.bottom) * 0.5f - (g_app.show_serial_overlay ? 65.0f : 6.0f);
         D2D1_RECT_F hero = D2D1::RectF(hx - 290, hy - 114, hx + 290, hy + 114);
-        DrawPanel(hero, 14.0f, D2D1::ColorF(0x111724, 0.94f), D2D1::ColorF(0x28354D, 1.0f));
+        DrawPanel(hero, 14.0f, D2D1::ColorF(T.card_alt_bg, 0.96f), D2D1::ColorF(T.card_border_strong, 1.0f));
         DrawTextBox(running ? L"Starting Graphical GUI Boot (UEFI GOP)..." : (cur ? cur->name : L"NoWare Workstation"),
                     g_app.font_brand.Get(), D2D1::RectF(hero.left + 20, hero.top + 20, hero.right - 20, hero.top + 52),
-                    D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+                    D2D1::ColorF(T.text_primary, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
         std::wstring sub = running
             ? L"Booting 64-bit UEFI GOP graphics on bare-metal Intel VT-x/EPT.\nYour graphical OS display will appear here automatically.\n(Switch to the '>_ Console' tab anytime to watch live UEFI/COM1 logs.)"
             : L"GUI Boot (64-bit UEFI GOP + Direct3D 11) is enabled by default.\n\n• Click '▶ Power On' to launch Graphical Boot   • Click 'Mount ISO' for OS auto-detect\n• Drag the RAM slider (or type custom MB) on the right   • Open '>_ Console' for serial logs";
         DrawTextBox(sub, g_app.font_body.Get(), D2D1::RectF(hero.left + 22, hero.top + 60, hero.right - 22, hero.bottom - 14),
-                    D2D1::ColorF(0x8B949E, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+                    D2D1::ColorF(T.text_muted, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (cur && g_app.show_serial_overlay) {
         float con_h = drew ? 112.0f : 170.0f;
         D2D1_RECT_F con = D2D1::RectF(inner.left + 10, inner.bottom - con_h, inner.right - 10, inner.bottom - 10);
-        DrawPanel(con, 9.0f, D2D1::ColorF(0x090D15, drew ? 0.72f : 0.88f), D2D1::ColorF(0x2B374B, 1.0f));
+        DrawPanel(con, 9.0f, D2D1::ColorF(T.terminal_bg, drew ? 0.80f : 0.94f), D2D1::ColorF(T.card_border_strong, 1.0f));
         DrawTextBox(L"MINI SERIAL OVERLAY (0x3F8 & 0x402)  •  Use the '>_ Console' tab for full view", g_app.font_small.Get(),
-                    D2D1::RectF(con.left + 12, con.top + 6, con.right - 12, con.top + 22), D2D1::ColorF(0x3FB950, 1.0f));
+                    D2D1::RectF(con.left + 12, con.top + 6, con.right - 12, con.top + 22), D2D1::ColorF(T.success, 1.0f));
         std::string slog;
         { std::lock_guard<std::mutex> lk(cur->serial_mtx); slog = cur->serial_log; }
         if (slog.empty()) slog = "(Waiting for guest firmware / serial output — press Power On to boot)";
         size_t max_chars = drew ? 420 : 850;
         if (slog.size() > max_chars) slog = slog.substr(slog.size() - max_chars);
         DrawTextBox(Utf8ToW(slog), g_app.font_mono.Get(),
-                    D2D1::RectF(con.left + 12, con.top + 24, con.right - 12, con.bottom - 8), D2D1::ColorF(0xD2E4F8, 1.0f));
+                    D2D1::RectF(con.left + 12, con.top + 24, con.right - 12, con.bottom - 8), D2D1::ColorF(T.terminal_text, 1.0f));
     }
 }
 
 void RenderSerialConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
+    const auto& T = ActiveTheme();
     DrawTextBox(L"Live Serial & UEFI Firmware Console (COM1 0x3F8 + DebugCon 0x402)", g_app.font_heading.Get(),
-                D2D1::RectF(vp.left + 18, vp.top + 14, vp.right - 18, vp.top + 40), D2D1::ColorF(0xF0F6FC, 1.0f));
+                D2D1::RectF(vp.left + 18, vp.top + 14, vp.right - 18, vp.top + 40), D2D1::ColorF(T.text_primary, 1.0f));
 
     float bx = vp.left + 18.0f, by = vp.top + 46.0f;
     AddAndDrawButton({ D2D1::RectF(bx, by, bx + 98, by + 30), L"📋 Paste",
@@ -853,7 +1021,7 @@ void RenderSerialConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running
                        L"Display Mini Overlay", L"Optionally show or hide a mini serial log bar at the bottom of the Display tab.", BTN_TOGGLE_CONSOLE });
 
     D2D1_RECT_F term = D2D1::RectF(vp.left + 16, by + 38, vp.right - 16, vp.bottom - 34);
-    DrawPanel(term, 10.0f, D2D1::ColorF(0x060A10, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
+    DrawPanel(term, 10.0f, D2D1::ColorF(T.terminal_bg, 1.0f), D2D1::ColorF(T.card_border_strong, 1.0f));
 
     std::string slog;
     if (cur) { std::lock_guard<std::mutex> lk(cur->serial_mtx); slog = cur->serial_log; }
@@ -865,18 +1033,19 @@ void RenderSerialConsoleView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running
     if (slog.size() > 3800) slog = slog.substr(slog.size() - 3800);
     DrawTextBox(Utf8ToW(slog), g_app.font_mono.Get(),
                 D2D1::RectF(term.left + 12, term.top + 10, term.right - 12, term.bottom - 10),
-                D2D1::ColorF(0xD2E4F8, 1.0f));
+                D2D1::ColorF(T.terminal_text, 1.0f));
 
     DrawTextBox(L"Tip: Type directly on your keyboard while on this tab to send input to guest COM1 / PS/2. Switch back to '🖥 Display' anytime for full GUI graphics.",
                 g_app.font_small.Get(), D2D1::RectF(vp.left + 18, vp.bottom - 26, vp.right - 18, vp.bottom - 6),
-                D2D1::ColorF(0x8B949E, 1.0f));
+                D2D1::ColorF(T.text_muted, 1.0f));
 }
 
 void RenderSnapshotsView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
+    const auto& T = ActiveTheme();
     DrawTextBox(L"Hierarchical Snapshot Tree Manager & AutoProtect (VMware Parity)", g_app.font_heading.Get(),
-                D2D1::RectF(vp.left + 20, vp.top + 16, vp.right - 20, vp.top + 42), D2D1::ColorF(0xF0F6FC, 1.0f));
+                D2D1::RectF(vp.left + 20, vp.top + 16, vp.right - 20, vp.top + 42), D2D1::ColorF(T.text_primary, 1.0f));
     DrawTextBox(L"Branching parent→child snapshots (.nwsnap), Suspend-to-Disk (.nwmem), Full/Linked Clones, and AutoProtect!",
-                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 42, vp.right - 20, vp.top + 64), D2D1::ColorF(0x8B949E, 1.0f));
+                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 42, vp.right - 20, vp.top + 64), D2D1::ColorF(T.text_muted, 1.0f));
 
     float sbx = vp.left + 20.0f, sby = vp.top + 70.0f;
     float s_avail = vp.right - vp.left - 40.0f;
@@ -905,10 +1074,10 @@ void RenderSnapshotsView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
     float y = sby + 44.0f;
     if (!cur || cur->snap_tree.nodes.empty()) {
         D2D1_RECT_F empty_box = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 132);
-        DrawPanel(empty_box, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
+        DrawPanel(empty_box, 10.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         DrawTextBox(L"No snapshots captured yet for this VM.\n\n1. Click 'Power On' in the top bar\n2. Click '📸 Take Snapshot' to create a root or child branch node in the Snapshot Tree\n3. Click '⏪ Revert' to rewind live RAM/vCPU state, or '🗑 Delete' to consolidate and re-parent children!",
                     g_app.font_body.Get(), D2D1::RectF(empty_box.left + 18, empty_box.top + 16, empty_box.right - 18, empty_box.bottom - 14),
-                    D2D1::ColorF(0x8B949E, 1.0f));
+                    D2D1::ColorF(T.text_muted, 1.0f));
         return;
     }
 
@@ -918,21 +1087,21 @@ void RenderSnapshotsView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
         int depth = std::min(5, noware::parity::GetSnapshotDepth(cur->snap_tree, s.id));
         float indent = (float)depth * 24.0f;
         D2D1_RECT_F card = D2D1::RectF(vp.left + 20 + indent, y, vp.right - 20, y + 64);
-        DrawPanel(card, 9.0f, s.is_current ? D2D1::ColorF(0x132238, 1.0f) : D2D1::ColorF(0x111724, 1.0f),
-                  s.is_current ? D2D1::ColorF(0x3FB950, 0.9f) : D2D1::ColorF(0x314059, 1.0f), s.is_current ? 1.4f : 1.0f);
+        DrawPanel(card, 9.0f, s.is_current ? D2D1::ColorF(T.card_selected_bg, 1.0f) : D2D1::ColorF(T.card_alt_bg, 1.0f),
+                  s.is_current ? D2D1::ColorF(T.success, 0.9f) : D2D1::ColorF(T.card_border_strong, 1.0f), s.is_current ? 1.4f : 1.0f);
 
         ComPtr<ID2D1SolidColorBrush> br;
-        g_app.d2d_ctx->CreateSolidColorBrush(s.is_current ? D2D1::ColorF(0x3FB950, 1.0f) : D2D1::ColorF(0xA371F7, 1.0f), &br);
+        g_app.d2d_ctx->CreateSolidColorBrush(s.is_current ? D2D1::ColorF(T.success, 1.0f) : D2D1::ColorF(T.purple, 1.0f), &br);
         g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 18, card.top + 32), 5.5f, 5.5f), br.Get());
 
         std::wstring title = (depth > 0 ? L"↳ " : L"") + Utf8ToW(s.name) + (s.is_current ? L"   [★ CURRENT]" : L"");
         DrawTextBox(title, g_app.font_bold.Get(), D2D1::RectF(card.left + 34, card.top + 10, card.right - 204, card.top + 32),
-                    s.is_current ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0xF0F6FC, 1.0f));
+                    s.is_current ? D2D1::ColorF(T.success_soft, 1.0f) : D2D1::ColorF(T.text_primary, 1.0f));
         wchar_t meta[256]{};
         swprintf_s(meta, L"%ls  •  %.2f MB sparse (from %.0f MB RAM)  •  ID: %ls",
             Utf8ToW(s.timestamp).c_str(), (double)s.compressed_bytes / (1024.0 * 1024.0),
             (double)s.ram_bytes / (1024.0 * 1024.0), Utf8ToW(s.id).c_str());
-        DrawTextBox(meta, g_app.font_small.Get(), D2D1::RectF(card.left + 34, card.top + 34, card.right - 204, card.bottom - 8), D2D1::ColorF(0x8B949E, 1.0f));
+        DrawTextBox(meta, g_app.font_small.Get(), D2D1::RectF(card.left + 34, card.top + 34, card.right - 204, card.bottom - 8), D2D1::ColorF(T.text_muted, 1.0f));
 
         AddAndDrawButton({ D2D1::RectF(card.right - 196, card.top + 15, card.right - 102, card.top + 48), L"⏪ Revert",
                            L"Revert to Snapshot", L"Rewinds this running VM's RAM & vCPU state to this snapshot node.",
@@ -945,10 +1114,11 @@ void RenderSnapshotsView(const D2D1_RECT_F& vp, ManagedVm* cur, bool running) {
 }
 
 void RenderDisksView(const D2D1_RECT_F& vp) {
+    const auto& T = ActiveTheme();
     DrawTextBox(L"Universal Disk Swiss-Army Knife & VM Importer", g_app.font_heading.Get(),
-                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(0xF0F6FC, 1.0f));
+                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(T.text_primary, 1.0f));
     DrawTextBox(L"Inspect partitions inside VHD/VHDX/VMDK/QCOW2/VDI, compact wasted space, or import VMware .vmx & VirtualBox .vbox VMs!",
-                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(0x8B949E, 1.0f));
+                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(T.text_muted, 1.0f));
 
     // Proportional button grid so nothing EVER clips or overlaps at any window size!
     float avail_w = vp.right - vp.left - 40.0f;
@@ -1004,10 +1174,10 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
     size_t lf_show = std::min<size_t>(g_app.linked_folders.size(), 3);
     float xfer_h = (156.0f + (float)lf_show * 28.0f) * std::min(sc, 1.3f);
     D2D1_RECT_F xfer = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + xfer_h);
-    DrawPanel(xfer, 10.0f, D2D1::ColorF(0x0E1624, 1.0f), D2D1::ColorF(0x388BFD, 0.65f));
+    DrawPanel(xfer, 10.0f, D2D1::ColorF(T.card_accent_bg, 1.0f), D2D1::ColorF(T.accent, 0.65f));
     DrawTextBox(L"SHARED FOLDERS & DRAG-AND-DROP  (Driverless FAT32 Drive + WebDAV http://10.0.2.2:8088 + VirtIO-FS)",
                 g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, xfer.top + 8, xfer.right - 14, xfer.top + 28 * sc),
-                D2D1::ColorF(0x79C0FF, 1.0f));
+                D2D1::ColorF(T.accent_soft, 1.0f));
     float fx = xfer.left + 14, fy = xfer.top + 30.0f * std::min(sc, 1.25f);
     float fbh = std::max(28.0f, 30.0f * std::min(sc, 1.25f));
     float fbw = (xfer.right - xfer.left - 28.0f - 36.0f) / 7.0f;
@@ -1038,9 +1208,9 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
         const auto& lf = g_app.linked_folders[i];
         float rh = 24.0f * std::min(sc, 1.2f);
         D2D1_RECT_F row = D2D1::RectF(xfer.left + 14, ly, xfer.right - 14, ly + rh);
-        DrawPanel(row, 5.0f, D2D1::ColorF(0x121C2E, 1.0f), D2D1::ColorF(0x283850, 1.0f));
+        DrawPanel(row, 5.0f, D2D1::ColorF(T.card_alt_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         std::wstring ltxt = L"🔗 " + Utf8ToW(lf.name) + L"  →  " + lf.host_path;
-        DrawTextBox(ltxt, g_app.font_small.Get(), D2D1::RectF(row.left + 8, row.top + 3, row.right - 116, row.bottom - 2), D2D1::ColorF(0xE6EDF3, 1.0f));
+        DrawTextBox(ltxt, g_app.font_small.Get(), D2D1::RectF(row.left + 8, row.top + 3, row.right - 116, row.bottom - 2), D2D1::ColorF(T.text_body, 1.0f));
         AddAndDrawButton({ D2D1::RectF(row.right - 110, row.top + 2, row.right - 46, row.bottom - 2),
                            lf.read_only ? L"RO" : L"R/W", L"Toggle Read-Only / Read-Write",
                            L"Switches this linked shared folder between Read-Only and Read-Write.", BTN_SF_TOGGLE_RO, (int)i, false, false, !lf.read_only });
@@ -1058,30 +1228,30 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
             slist += (g_app.shared_items[i].is_directory ? L"📁 " : L"📄 ") + g_app.shared_items[i].name;
         }
     }
-    DrawTextBox(slist, g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, ly + 2, xfer.right - 14, xfer.bottom - 6), D2D1::ColorF(0xC9D1D9, 1.0f));
+    DrawTextBox(slist, g_app.font_small.Get(), D2D1::RectF(xfer.left + 14, ly + 2, xfer.right - 14, xfer.bottom - 6), D2D1::ColorF(T.text_body, 1.0f));
 
     y = xfer.bottom + 14;
     if (!g_app.browsed_files.empty()) {
         D2D1_RECT_F fb = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 104);
-        DrawPanel(fb, 10.0f, D2D1::ColorF(0x0F172A, 1.0f), D2D1::ColorF(0x38BDF8, 0.7f));
+        DrawPanel(fb, 10.0f, D2D1::ColorF(T.card_accent_bg, 1.0f), D2D1::ColorF(T.accent, 0.7f));
         std::wstring fh = L"EXPLORER (" + Utf8ToW(g_app.browsed_fs_type) + L" • " + std::to_wstring(g_app.browsed_files.size()) + L" entries): ";
         for (size_t i = 0; i < g_app.browsed_files.size() && i < 10; ++i) {
             if (i > 0) fh += L"  |  ";
             fh += (g_app.browsed_files[i].is_directory ? L"📁" : L"📄") + Utf8ToW(g_app.browsed_files[i].name);
         }
-        DrawTextBox(fh, g_app.font_mono.Get(), D2D1::RectF(fb.left + 12, fb.top + 10, fb.right - 12, fb.bottom - 10), D2D1::ColorF(0x79C0FF, 1.0f));
+        DrawTextBox(fh, g_app.font_mono.Get(), D2D1::RectF(fb.left + 12, fb.top + 10, fb.right - 12, fb.bottom - 10), D2D1::ColorF(T.accent_soft, 1.0f));
         y = fb.bottom + 10;
     }
     if (!g_app.has_inspection) {
-        DrawPanel(D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 100), 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
+        DrawPanel(D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 100), 10.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         DrawTextBox(L"Click 'Inspect Disk...' to view partitions, filesystems, and reclaimable space for any VHD, VHDX, VMDK, QCOW2, VDI, or ISO file.",
-                    g_app.font_body.Get(), D2D1::RectF(vp.left + 36, y + 32, vp.right - 36, y + 80), D2D1::ColorF(0x8B949E, 1.0f));
+                    g_app.font_body.Get(), D2D1::RectF(vp.left + 36, y + 32, vp.right - 36, y + 80), D2D1::ColorF(T.text_muted, 1.0f));
         return;
     }
 
     const auto& ins = g_app.inspection;
     D2D1_RECT_F sum = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 96);
-    DrawPanel(sum, 10.0f, D2D1::ColorF(0x111724, 1.0f), D2D1::ColorF(0x314059, 1.0f));
+    DrawPanel(sum, 10.0f, D2D1::ColorF(T.card_alt_bg, 1.0f), D2D1::ColorF(T.card_border_strong, 1.0f));
     wchar_t info[512]{};
     swprintf_s(info,
         L"File   : %ls\n"
@@ -1094,30 +1264,31 @@ void RenderDisksView(const D2D1_RECT_F& vp) {
         (double)ins.disk_info.virtual_size / (1024.0 * 1024.0),
         (double)ins.disk_info.actual_size / (1024.0 * 1024.0),
         (double)ins.zero_bytes_estimate / (1024.0 * 1024.0));
-    DrawTextBox(info, g_app.font_mono.Get(), D2D1::RectF(sum.left + 14, sum.top + 12, sum.right - 14, sum.bottom - 10), D2D1::ColorF(0xE6EDF3, 1.0f));
+    DrawTextBox(info, g_app.font_mono.Get(), D2D1::RectF(sum.left + 14, sum.top + 12, sum.right - 14, sum.bottom - 10), D2D1::ColorF(T.text_body, 1.0f));
 
     y += 110;
     DrawTextBox(L"DETECTED PARTITIONS & FILESYSTEMS", g_app.font_small.Get(),
-                D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 20), D2D1::ColorF(0x58A6FF, 1.0f));
+                D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 20), D2D1::ColorF(T.accent, 1.0f));
     y += 26;
     for (const auto& p : ins.partitions) {
         if (y + 58 > vp.bottom - 16) break;
         D2D1_RECT_F pc = D2D1::RectF(vp.left + 20, y, vp.right - 20, y + 54);
-        DrawPanel(pc, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
+        DrawPanel(pc, 8.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         wchar_t pline[256]{};
         swprintf_s(pline, L"#%d [%ls] %ls   •   Filesystem: %ls   •   %.2f MB (LBA %llu)%ls",
             p.index, Utf8ToW(p.scheme).c_str(), Utf8ToW(p.type_name).c_str(), Utf8ToW(p.fs_magic).c_str(),
             (double)p.size_bytes / (1024.0 * 1024.0), (unsigned long long)p.start_lba, p.bootable ? L"  [BOOTABLE]" : L"");
-        DrawTextBox(pline, g_app.font_body.Get(), D2D1::RectF(pc.left + 14, pc.top + 16, pc.right - 14, pc.bottom - 10), D2D1::ColorF(0xE6EDF3, 1.0f));
+        DrawTextBox(pline, g_app.font_body.Get(), D2D1::RectF(pc.left + 14, pc.top + 16, pc.right - 14, pc.bottom - 10), D2D1::ColorF(T.text_body, 1.0f));
         y += 62;
     }
 }
 
 void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
+    const auto& T = ActiveTheme();
     DrawTextBox(L"Interactive Virtual Motherboard & Performance Advisor", g_app.font_heading.Get(),
-                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(0xF0F6FC, 1.0f));
+                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(T.text_primary, 1.0f));
     DrawTextBox(L"Click any hardware chip below to customize it, or hover for plain-English beginner explanations!",
-                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(0x8B949E, 1.0f));
+                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(T.text_muted, 1.0f));
     if (!cur) return;
 
     float cw = (vp.right - vp.left - 64.0f) / 3.0f;
@@ -1129,10 +1300,10 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
         D2D1_RECT_F r = D2D1::RectF(x0 + col * (cw + 12), y0 + row * (ch + 12),
                                     x0 + col * (cw + 12) + cw, y0 + row * (ch + 12) + ch);
         bool hov = (g_app.hover_btn == btn_id && btn_id != 0);
-        DrawPanel(r, 10.0f, hov ? D2D1::ColorF(0x1B2638, 1.0f) : D2D1::ColorF(0x111724, 1.0f),
+        DrawPanel(r, 10.0f, hov ? D2D1::ColorF(T.card_hover_bg, 1.0f) : D2D1::ColorF(T.card_alt_bg, 1.0f),
                   D2D1::ColorF(accent, hov ? 1.0f : 0.65f), hov ? 1.5f : 1.0f);
         DrawTextBox(title, g_app.font_small.Get(), D2D1::RectF(r.left + 12, r.top + 10, r.right - 12, r.top + 28), D2D1::ColorF(accent, 1.0f));
-        DrawTextBox(val, g_app.font_bold.Get(), D2D1::RectF(r.left + 12, r.top + 32, r.right - 12, r.bottom - 10), D2D1::ColorF(0xF0F6FC, 1.0f));
+        DrawTextBox(val, g_app.font_bold.Get(), D2D1::RectF(r.left + 12, r.top + 32, r.right - 12, r.bottom - 10), D2D1::ColorF(T.text_primary, 1.0f));
         if (btn_id != 0) {
             g_app.buttons.push_back({ r, L"", title, tip_body, btn_id });
         } else {
@@ -1142,31 +1313,31 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
 
     draw_chip(0, 0, BTN_VCPU_CYCLE, L"CPU • INTEL VT-x / EPT",
               std::to_wstring(cur->config.vcpus) + L" Virtual Cores\n(Click to cycle 1/2/4)",
-              L"Runs guest instructions directly on your Intel i7-3840QM CPU via NoWare's Ring-0 VT-x/EPT kernel driver.", 0x58A6FF);
+              L"Runs guest instructions directly on your Intel CPU via NoWare's Ring-0 VT-x/EPT kernel driver.", T.accent);
     draw_chip(1, 0, BTN_RAM_CYCLE, L"MEMORY • EPT + BALLOON",
               std::to_wstring(cur->config.memory_mb) + L" MB Guest RAM\n(Click to cycle)",
-              L"Pinned guest RAM mapped through 4-level Extended Page Tables. VirtIO-Balloon automatically reclaims unused pages!", 0x3FB950);
+              L"Pinned guest RAM mapped through 4-level Extended Page Tables. VirtIO-Balloon automatically reclaims unused pages!", T.success);
     draw_chip(2, 0, BTN_TOGGLE_TPM2, L"SECURITY • UEFI + vTPM 2.0",
               std::wstring(L"OVMF x64 UEFI\nvTPM 2.0: ") + (cur->config.enable_tpm2 ? L"ENABLED" : L"OFF"),
-              L"Virtual TPM 2.0 CRB chip at 0xFED40000 lets Windows 11 installers and BitLocker detect hardware TPM 2.0.", 0xA371F7);
+              L"Virtual TPM 2.0 CRB chip at 0xFED40000 lets Windows 11 installers and BitLocker detect hardware TPM 2.0.", T.purple);
 
     draw_chip(0, 1, BTN_TOGGLE_GPU, L"3D GPU ACCELERATOR",
               cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d ? L"SVGA3D (Direct3D 11)\nWindows 3D Primary" : L"VirtIO-GPU (VirGL)\nLinux 3D Primary",
-              L"Click to switch between Windows-first SVGA3D (Direct3D 11 FIFO) and Linux VirtIO-GPU 2D/3D.", 0xF0883E);
+              L"Click to switch between Windows-first SVGA3D (Direct3D 11 FIFO) and Linux VirtIO-GPU 2D/3D.", T.orange);
     draw_chip(1, 1, BTN_TOGGLE_AUDIO, L"AUDIO • VIRTIO-SND",
               std::wstring(L"Windows Audio Sink:\n") + (cur->config.enable_audio ? L"ENABLED (48kHz)" : L"MUTED"),
-              L"Routes guest VirtIO-SND PCM audio streams straight to your host Windows speakers.", 0x79C0FF);
+              L"Routes guest VirtIO-SND PCM audio streams straight to your host Windows speakers.", T.accent_soft);
     draw_chip(2, 1, BTN_TOGGLE_USB, L"USB 3.0 xHCI + VIRTIO-FS",
               std::wstring(L"USB xHCI: ") + (cur->config.enable_usb_xhci ? L"ON\n" : L"OFF\n") + L"Share: NoWareShare",
-              L"4-port USB 3.0 xHCI controller with virtual HID tablet plus VirtIO-FS host folder sharing (Documents\\NoWareShare).", 0x56D364);
+              L"4-port USB 3.0 xHCI controller with virtual HID tablet plus VirtIO-FS host folder sharing (Documents\\NoWareShare).", T.success);
 
     // Virtual Network Editor (VMnet0 / VMnet1 / VMnet8 / LAN-1) + Traffic Shaper + Port Forwarding
     float ny = y0 + 2 * (ch + 12) + 8;
     D2D1_RECT_F net_card = D2D1::RectF(vp.left + 20, ny, vp.right - 20, vp.bottom - 134);
-    DrawPanel(net_card, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
+    DrawPanel(net_card, 10.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
     DrawTextBox(L"VIRTUAL NETWORK EDITOR (VMnet0 Bridged • VMnet1 Host-Only • VMnet8 NAT • LAN Segments)",
                 g_app.font_small.Get(), D2D1::RectF(net_card.left + 14, net_card.top + 9, net_card.right - 16, net_card.top + 26),
-                D2D1::ColorF(0x58A6FF, 1.0f));
+                D2D1::ColorF(T.accent, 1.0f));
 
     // Virtual Switch selector pills + Traffic Shaper + Port Forward + Check Update
     float vx = net_card.left + 14.0f, vy = net_card.top + 30.0f;
@@ -1201,7 +1372,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
         swprintf_s(vinfo, L"Switch: %ls [%ls]  •  Subnet: %ls  •  GW: %ls  •  DHCP: %ls (%ls–%ls)",
             Utf8ToW(vn.name).c_str(), kstr, Utf8ToW(vn.subnet).c_str(), Utf8ToW(vn.gateway).c_str(),
             vn.dhcp_enabled ? L"ON" : L"OFF", Utf8ToW(vn.dhcp_start).c_str(), Utf8ToW(vn.dhcp_end).c_str());
-        DrawTextBox(vinfo, g_app.font_mono.Get(), D2D1::RectF(net_card.left + 16, ry, net_card.right - 16, ry + 20), D2D1::ColorF(0x79C0FF, 1.0f));
+        DrawTextBox(vinfo, g_app.font_mono.Get(), D2D1::RectF(net_card.left + 16, ry, net_card.right - 16, ry + 20), D2D1::ColorF(T.accent_soft, 1.0f));
         ry += 24.0f;
     }
 
@@ -1211,7 +1382,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
         wchar_t rbuf[160]{};
         swprintf_s(rbuf, L"•  [%ls]  Host 127.0.0.1:%u  →  Guest %ls:%u   (%ls)",
             Utf8ToW(r.proto).c_str(), r.host_port, Utf8ToW(r.guest_ip).c_str(), r.guest_port, Utf8ToW(r.label).c_str());
-        DrawTextBox(rbuf, g_app.font_mono.Get(), D2D1::RectF(net_card.left + 16, ry, net_card.right - 16, ry + 20), D2D1::ColorF(0xC9D1D9, 1.0f));
+        DrawTextBox(rbuf, g_app.font_mono.Get(), D2D1::RectF(net_card.left + 16, ry, net_card.right - 16, ry + 20), D2D1::ColorF(T.text_body, 1.0f));
         ry += 22;
     }
 
@@ -1323,23 +1494,24 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
 
     // Performance Advisor Bar
     D2D1_RECT_F adv = D2D1::RectF(vp.left + 20, vp.bottom - 50, vp.right - 20, vp.bottom - 16);
-    DrawPanel(adv, 10.0f, D2D1::ColorF(0x13221A, 1.0f), D2D1::ColorF(0x2EA043, 0.7f));
+    DrawPanel(adv, 10.0f, D2D1::ColorF(T.advisor_bg, 1.0f), D2D1::ColorF(T.advisor_border, 0.7f));
     std::wstring tip_msg = L"💡 Performance Advisor: ";
     if (!g_app.ring0_ok) tip_msg += L"Ring-0 driver is stopped — click 'Start Ring-0 Driver' in the sidebar for bare-metal VT-x/EPT speed!";
     else if (cur->config.memory_mb < 512 && cur->config.firmware == noware::FirmwareMode::Uefi) tip_msg += L"Increase RAM to 512 MB+ for smoother 64-bit UEFI & OS installer boot.";
     else tip_msg += L"Optimal! Ring-0 VT-x/EPT active, VMware 0x5658 & VBoxGuest 80EE:CAFE PCI ready, vTPM 2.0 ON, and CoW safe.";
-    DrawTextBox(tip_msg, g_app.font_body.Get(), D2D1::RectF(adv.left + 16, adv.top + 8, adv.right - 16, adv.bottom - 6), D2D1::ColorF(0x7EE787, 1.0f));
+    DrawTextBox(tip_msg, g_app.font_body.Get(), D2D1::RectF(adv.left + 16, adv.top + 8, adv.right - 16, adv.bottom - 6), D2D1::ColorF(T.success_soft, 1.0f));
 }
 
 void RenderWslView(const D2D1_RECT_F& vp) {
+    const auto& T = ActiveTheme();
     DrawTextBox(L"WSL Reloaded & Docker Engine Dashboard", g_app.font_heading.Get(),
-                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(0xF0F6FC, 1.0f));
+                D2D1::RectF(vp.left + 20, vp.top + 18, vp.right - 20, vp.top + 44), D2D1::ColorF(T.text_primary, 1.0f));
     DrawTextBox(L"Run WSL2 Linux distros & Docker Engine natively on NoWare's Ring-0 VT-x/EPT + VirtIO-VSOCK — zero Hyper-V or VMware needed!",
-                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(0x8B949E, 1.0f));
+                g_app.font_body.Get(), D2D1::RectF(vp.left + 20, vp.top + 44, vp.right - 20, vp.top + 68), D2D1::ColorF(T.text_muted, 1.0f));
 
     const auto& ws = g_app.wsl_status;
     D2D1_RECT_F st_card = D2D1::RectF(vp.left + 20, vp.top + 78, vp.right - 20, vp.top + 232);
-    DrawPanel(st_card, 10.0f, D2D1::ColorF(0x111724, 1.0f), D2D1::ColorF(0x314059, 1.0f));
+    DrawPanel(st_card, 10.0f, D2D1::ColorF(T.card_alt_bg, 1.0f), D2D1::ColorF(T.card_border_strong, 1.0f));
 
     wchar_t wbuf[512]{};
     swprintf_s(wbuf,
@@ -1355,7 +1527,7 @@ void RenderWslView(const D2D1_RECT_F& vp) {
         ws.distro_vhd_present ? L"Ready (distro.vhd)" : L"Missing", (unsigned long long)ws.distro_size_mb,
         ws.docker_vhd_present ? L"Ready (docker-data.vhd)" : L"Missing", (unsigned long long)ws.docker_size_mb,
         ws.alpine_iso_present ? L"Ready (alpine.iso)" : L"Missing");
-    DrawTextBox(wbuf, g_app.font_mono.Get(), D2D1::RectF(st_card.left + 16, st_card.top + 14, st_card.right - 16, st_card.bottom - 12), D2D1::ColorF(0xE6EDF3, 1.0f));
+    DrawTextBox(wbuf, g_app.font_mono.Get(), D2D1::RectF(st_card.left + 16, st_card.top + 14, st_card.right - 16, st_card.bottom - 12), D2D1::ColorF(T.text_body, 1.0f));
 
     float bx = vp.left + 20, by = vp.top + 248;
     AddAndDrawButton({ D2D1::RectF(bx, by, bx + 178, by + 38), ws.nowared_running ? L"nowared: RUNNING" : L"▶  Start nowared",
@@ -1384,13 +1556,13 @@ void RenderWslView(const D2D1_RECT_F& vp) {
     float cy = by + 102;
     if (g_app.has_docker_proj && !g_app.docker_proj.services.empty()) {
         DrawTextBox(L"DOCKER PROJECT: " + Utf8ToW(g_app.docker_proj.project_name) + L"  (Ports auto-mapped to SLIRP NAT)",
-                    g_app.font_small.Get(), D2D1::RectF(vp.left + 20, cy, vp.right - 20, cy + 20), D2D1::ColorF(0x79C0FF, 1.0f));
+                    g_app.font_small.Get(), D2D1::RectF(vp.left + 20, cy, vp.right - 20, cy + 20), D2D1::ColorF(T.accent_soft, 1.0f));
         cy += 24;
         for (int i = 0; i < (int)g_app.docker_proj.services.size(); ++i) {
             if (cy + 58 > vp.bottom - 14) break;
             const auto& svc = g_app.docker_proj.services[i];
             D2D1_RECT_F sc = D2D1::RectF(vp.left + 20, cy, vp.right - 20, cy + 54);
-            DrawPanel(sc, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), svc.running ? D2D1::ColorF(0x3FB950, 0.8f) : D2D1::ColorF(0x28354D, 1.0f));
+            DrawPanel(sc, 8.0f, D2D1::ColorF(T.card_bg, 1.0f), svc.running ? D2D1::ColorF(T.success, 0.8f) : D2D1::ColorF(T.card_border, 1.0f));
             std::string pstr;
             for (const auto& pm : svc.ports) {
                 if (!pstr.empty()) pstr += ", ";
@@ -1399,9 +1571,9 @@ void RenderWslView(const D2D1_RECT_F& vp) {
             if (pstr.empty()) pstr = "internal";
             DrawTextBox(Utf8ToW(svc.name + "  [" + (svc.running ? "RUNNING" : "STOPPED") + "]"),
                         g_app.font_bold.Get(), D2D1::RectF(sc.left + 14, sc.top + 8, sc.right - 140, sc.top + 28),
-                        svc.running ? D2D1::ColorF(0x7EE787, 1.0f) : D2D1::ColorF(0xF0F6FC, 1.0f));
+                        svc.running ? D2D1::ColorF(T.success_soft, 1.0f) : D2D1::ColorF(T.text_primary, 1.0f));
             DrawTextBox(Utf8ToW("Image: " + svc.image + "   |   Ports: " + pstr),
-                        g_app.font_small.Get(), D2D1::RectF(sc.left + 14, sc.top + 30, sc.right - 140, sc.bottom - 6), D2D1::ColorF(0x8B949E, 1.0f));
+                        g_app.font_small.Get(), D2D1::RectF(sc.left + 14, sc.top + 30, sc.right - 140, sc.bottom - 6), D2D1::ColorF(T.text_muted, 1.0f));
             AddAndDrawButton({ D2D1::RectF(sc.right - 118, sc.top + 11, sc.right - 14, sc.top + 43),
                                svc.running ? L"■ Stop" : L"▶ Start",
                                L"Start / Stop Container Service", L"Toggles this Docker service and syncs with NoWare Docker Engine.",
@@ -1410,63 +1582,65 @@ void RenderWslView(const D2D1_RECT_F& vp) {
         }
     } else {
         D2D1_RECT_F hint = D2D1::RectF(vp.left + 20, cy, vp.right - 20, cy + 68);
-        DrawPanel(hint, 9.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
+        DrawPanel(hint, 9.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         DrawTextBox(L"Tip: Drag & drop any docker-compose.yml or Dockerfile onto NoWare (or click 'Open docker-compose.yml...') to inspect services, auto-map NAT ports, and launch containers!",
-                    g_app.font_body.Get(), D2D1::RectF(hint.left + 16, hint.top + 16, hint.right - 16, hint.bottom - 12), D2D1::ColorF(0x8B949E, 1.0f));
+                    g_app.font_body.Get(), D2D1::RectF(hint.left + 16, hint.top + 16, hint.right - 16, hint.bottom - 12), D2D1::ColorF(T.text_muted, 1.0f));
     }
 }
 
 void DrawBeginnerGuideOverlay(float W, float H) {
     if (!g_app.show_guide) return;
+    const auto& T = ActiveTheme();
     ComPtr<ID2D1SolidColorBrush> dim;
-    g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x05080F, 0.80f), &dim);
+    g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.modal_dim, T.modal_dim_alpha), &dim);
     g_app.d2d_ctx->FillRectangle(D2D1::RectF(0, 0, W, H), dim.Get());
 
     float cw = std::min(840.0f, W - 80.0f), ch = std::min(560.0f, H - 80.0f);
     float cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
-    DrawPanel(D2D1::RectF(cx, cy, cx + cw, cy + ch), 14.0f, D2D1::ColorF(0x131A26, 1.0f), D2D1::ColorF(0x3B5378, 1.0f), 1.5f);
+    DrawPanel(D2D1::RectF(cx, cy, cx + cw, cy + ch), 14.0f, D2D1::ColorF(T.modal_bg, 1.0f), D2D1::ColorF(T.modal_border, 1.0f), 1.5f);
 
-    DrawTextBox(L"NoWare Quick-Start Guide for Beginners", g_app.font_brand.Get(), D2D1::RectF(cx + 26, cy + 20, cx + cw - 120, cy + 52), D2D1::ColorF(0xF0F6FC, 1.0f));
-    DrawTextBox(L"Explore all 5 tabs in the top bar, hover any chip for plain-English info, or press Ctrl+K anytime!",
-                g_app.font_body.Get(), D2D1::RectF(cx + 26, cy + 50, cx + cw - 26, cy + 74), D2D1::ColorF(0x8B949E, 1.0f));
+    DrawTextBox(L"NoWare Quick-Start Guide for Beginners", g_app.font_brand.Get(), D2D1::RectF(cx + 26, cy + 20, cx + cw - 120, cy + 52), D2D1::ColorF(T.text_primary, 1.0f));
+    DrawTextBox(L"Explore all 6 tabs in the top bar, switch Dark/Light theme anytime (Ctrl+T), hover any chip for plain-English info, or press Ctrl+K!",
+                g_app.font_body.Get(), D2D1::RectF(cx + 26, cy + 50, cx + cw - 26, cy + 74), D2D1::ColorF(T.text_muted, 1.0f));
     AddAndDrawButton({ D2D1::RectF(cx + cw - 102, cy + 20, cx + cw - 22, cy + 50), L"Got It", L"Close", L"Return to workspace.", BTN_CLOSE_GUIDE, 0, true });
 
     struct Card { const wchar_t* n; const wchar_t* t; const wchar_t* b; uint32_t c; };
     Card cards[4] = {
         { L"1", L"Full UEFI Boot + Smart ISO Detection",
-          L"Click 'Mount ISO...' on any VM — NoWare reads the ISO label (Windows 11, Ubuntu, Debian, Alpine) and auto-configures UEFI, vTPM 2.0, GPU, and RAM before you click 'Power On'!", 0x58A6FF },
+          L"Click 'Mount ISO...' on any VM — NoWare reads the ISO label (Windows 11, Ubuntu, Debian, Alpine) and auto-configures UEFI, vTPM 2.0, GPU, and RAM before you click 'Power On'!", T.accent },
         { L"2", L"Time-Travel Snapshots & Disk Swiss-Army Knife",
-          L"Use the 'Snapshots' tab to freeze live RAM & vCPU state in 1 click. Use 'Disks & Import' to inspect MBR/GPT partitions inside VHD/VHDX/VMDK/QCOW2/VDI or import VMware .vmx / VirtualBox .vbox VMs!", 0x3FB950 },
+          L"Use the 'Snapshots' tab to freeze live RAM & vCPU state in 1 click. Use 'Disks & Import' to inspect MBR/GPT partitions inside VHD/VHDX/VMDK/QCOW2/VDI or import VMware .vmx / VirtualBox .vbox VMs!", T.success },
         { L"3", L"Interactive Motherboard, 3D GPU & Zero-Config NAT",
-          L"Open 'Hardware Map' to click & tweak CPU, RAM, vTPM 2.0, SVGA3D/VirtIO GPU, Audio, USB 3.0 xHCI, and NAT Port Forwarding rules with beginner explanations.", 0xA371F7 },
+          L"Open 'Hardware Map' to click & tweak CPU, RAM, vTPM 2.0, SVGA3D/VirtIO GPU, Audio, USB 3.0 xHCI, and NAT Port Forwarding rules with beginner explanations.", T.purple },
         { L"4", L"WSL Reloaded & Docker (Zero Hyper-V / VMware)",
-          L"Open 'WSL & Docker' to start nowared.exe and launch Docker Engine or Linux distros straight on NoWare's Ring-0 VT-x/EPT hypervisor and VirtIO-VSOCK bridge!", 0xF0883E },
+          L"Open 'WSL & Docker' to start nowared.exe and launch Docker Engine or Linux distros straight on NoWare's Ring-0 VT-x/EPT hypervisor and VirtIO-VSOCK bridge!", T.orange },
     };
     float card_w = (cw - 68.0f) * 0.5f, card_h = (ch - 122.0f) * 0.5f;
     for (int i = 0; i < 4; ++i) {
         float x = cx + 26 + (i % 2) * (card_w + 16), y = cy + 88 + (i / 2) * (card_h + 14);
-        DrawPanel(D2D1::RectF(x, y, x + card_w, y + card_h), 10.0f, D2D1::ColorF(0x0E131D, 1.0f), D2D1::ColorF(0x263245, 1.0f));
-        DrawPanel(D2D1::RectF(x + 14, y + 14, x + 40, y + 40), 13.0f, D2D1::ColorF(cards[i].c, 0.22f), D2D1::ColorF(cards[i].c, 0.9f));
+        DrawPanel(D2D1::RectF(x, y, x + card_w, y + card_h), 10.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
+        DrawPanel(D2D1::RectF(x + 14, y + 14, x + 40, y + 40), 13.0f, D2D1::ColorF(cards[i].c, 0.20f), D2D1::ColorF(cards[i].c, 0.9f));
         DrawTextBox(cards[i].n, g_app.font_bold.Get(), D2D1::RectF(x + 14, y + 18, x + 40, y + 38), D2D1::ColorF(cards[i].c, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-        DrawTextBox(cards[i].t, g_app.font_bold.Get(), D2D1::RectF(x + 50, y + 17, x + card_w - 14, y + 42), D2D1::ColorF(0xF0F6FC, 1.0f));
-        DrawTextBox(cards[i].b, g_app.font_body.Get(), D2D1::RectF(x + 16, y + 50, x + card_w - 16, y + card_h - 12), D2D1::ColorF(0xB1BAC4, 1.0f));
+        DrawTextBox(cards[i].t, g_app.font_bold.Get(), D2D1::RectF(x + 50, y + 17, x + card_w - 14, y + 42), D2D1::ColorF(T.text_primary, 1.0f));
+        DrawTextBox(cards[i].b, g_app.font_body.Get(), D2D1::RectF(x + 16, y + 50, x + card_w - 16, y + card_h - 12), D2D1::ColorF(T.text_body, 1.0f));
     }
 }
 
 void DrawCommandPaletteOverlay(float W, float H) {
     if (!g_app.show_palette) return;
+    const auto& T = ActiveTheme();
     ComPtr<ID2D1SolidColorBrush> dim;
-    g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x05080F, 0.72f), &dim);
+    g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.modal_dim, T.modal_dim_alpha), &dim);
     g_app.d2d_ctx->FillRectangle(D2D1::RectF(0, 0, W, H), dim.Get());
 
-    float pw = 460.0f, ph = 390.0f;
-    float px = (W - pw) * 0.5f, py = 96.0f;
-    DrawPanel(D2D1::RectF(px, py, px + pw, py + ph), 12.0f, D2D1::ColorF(0x161D2B, 1.0f), D2D1::ColorF(0x58A6FF, 0.9f), 1.5f);
+    float pw = 460.0f, ph = 432.0f;
+    float px = (W - pw) * 0.5f, py = 86.0f;
+    DrawPanel(D2D1::RectF(px, py, px + pw, py + ph), 12.0f, D2D1::ColorF(T.modal_bg, 1.0f), D2D1::ColorF(T.accent, 0.9f), 1.5f);
     DrawTextBox(L"⌘  Command Palette (Ctrl+K  •  Esc to close)", g_app.font_bold.Get(),
-                D2D1::RectF(px + 18, py + 14, px + pw - 18, py + 36), D2D1::ColorF(0x79C0FF, 1.0f));
+                D2D1::RectF(px + 18, py + 14, px + pw - 18, py + 36), D2D1::ColorF(T.accent_soft, 1.0f));
 
     struct CmdItem { int id; const wchar_t* label; };
-    CmdItem items[8] = {
+    CmdItem items[9] = {
         { BTN_POWER_TOGGLE,     L"▶  Power On / Stop Selected VM" },
         { BTN_SUSPEND_VM,       L"⏸  Suspend VM to Disk (.nwmem)" },
         { BTN_MOUNT_ISO,        L"💿  Mount Bootable ISO (Auto-Detect OS)" },
@@ -1474,6 +1648,7 @@ void DrawCommandPaletteOverlay(float W, float H) {
         { BTN_EXPORT_VMX,       L"📤  Export VMware Workstation (.vmx)" },
         { BTN_ENCRYPT_VM,       L"🔒  Encrypt / Decrypt File (AES-256-GCM)" },
         { BTN_FULL_CLONE,       L"🔁  Create Independent Full Clone" },
+        { BTN_TOGGLE_THEME,     g_app.ui.light_theme ? L"🌙  Switch to Dark Theme (Ctrl+T)" : L"☀  Switch to Light Theme (Ctrl+T)" },
         { BTN_GUIDE,            L"❓  Open Beginner Quick-Start Guide" },
     };
     float iy = py + 48.0f;
@@ -1528,22 +1703,24 @@ void RenderFrame() {
     g_app.buttons.clear();
     g_app.info_zones.clear();
 
+    const auto& T = ActiveTheme();
     g_app.d2d_ctx->BeginDraw();
-    g_app.d2d_ctx->Clear(D2D1::ColorF(0x0B0F17, 1.0f));
+    g_app.d2d_ctx->Clear(D2D1::ColorF(T.window_bg, 1.0f));
 
     // ---- Top Command Bar ----
-    DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
+    DrawPanel(D2D1::RectF(10, 10, W - 10, top_h), 12.0f, D2D1::ColorF(T.panel_bg, 1.0f), D2D1::ColorF(T.panel_border, 1.0f));
     float logo_sz = std::min(32.0f, top_h - 24.0f);
     float logo_y = 10.0f + (top_h - 10.0f - logo_sz) * 0.5f;
-    DrawPanel(D2D1::RectF(20, logo_y, 20 + logo_sz, logo_y + logo_sz), 8.0f, D2D1::ColorF(0x1F6FEB, 0.28f), D2D1::ColorF(0x58A6FF, 0.9f));
-    DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, logo_y + 1, 20 + logo_sz, logo_y + logo_sz), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    DrawTextBox(std::wstring(L"NoWare v") + NOWARE_VERSION_WSTR, g_app.font_brand.Get(), D2D1::RectF(28 + logo_sz, 14, sidebar_w - 6, 14 + 28 * sc), D2D1::ColorF(0xF0F6FC, 1.0f));
-    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"WORKSTATION • SMP • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(28 + logo_sz, top_h - 19 * std::min(sc, 1.25f), sidebar_w - 6, top_h - 2), D2D1::ColorF(0x8B949E, 1.0f));
+    DrawPanel(D2D1::RectF(20, logo_y, 20 + logo_sz, logo_y + logo_sz), 8.0f, D2D1::ColorF(T.badge_fill, T.badge_fill_alpha), D2D1::ColorF(T.accent, 0.9f));
+    DrawTextBox(L"N", g_app.font_brand.Get(), D2D1::RectF(20, logo_y + 1, 20 + logo_sz, logo_y + logo_sz), D2D1::ColorF(T.accent_soft, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    DrawTextBox(std::wstring(L"NoWare v") + NOWARE_VERSION_WSTR, g_app.font_brand.Get(), D2D1::RectF(28 + logo_sz, 14, sidebar_w - 6, 14 + 28 * sc), D2D1::ColorF(T.text_primary, 1.0f));
+    DrawTextBox(noware::features::IsPortableMode() ? L"PORTABLE USB • UEFI • 3D" : L"WORKSTATION • SMP • UEFI • 3D", g_app.font_small.Get(), D2D1::RectF(28 + logo_sz, top_h - 19 * std::min(sc, 1.25f), sidebar_w - 6, top_h - 2), D2D1::ColorF(T.text_muted, 1.0f));
 
-    // Right-side utility controls: A- / 100% / A+ + Tray + Ctrl+K + Guide
+    // Right-side utility controls: Theme + A- / 100% / A+ + Tray + Ctrl+K + Guide
     float tb_y1 = 18.0f, tb_y2 = top_h - 8.0f;
     float sbtn_w = 30.0f * std::min(sc, 1.2f);
     float spct_w = 46.0f * std::min(sc, 1.25f);
+    float thm_w  = 72.0f * std::min(sc, 1.2f);
     float tray_w = 68.0f * std::min(sc, 1.2f);
     float cmdk_w = 88.0f * std::min(sc, 1.2f);
     float guid_w = 82.0f * std::min(sc, 1.2f);
@@ -1552,11 +1729,14 @@ void RenderFrame() {
                        L"Beginner Quick-Start Guide", L"Opens a friendly 4-step walkthrough of every NoWare feature.", BTN_GUIDE, 0, false, false, true });
     rx -= guid_w + 6.0f;
     AddAndDrawButton({ D2D1::RectF(rx - cmdk_w, tb_y1, rx, tb_y2), L"⌘ Ctrl+K",
-                       L"Quick Command Palette", L"Jump to any action (Import VMX, Snapshot, Inspect Disk, WSL Daemon) from the keyboard!", BTN_CMD_PALETTE });
+                       L"Quick Command Palette", L"Jump to any action (Import VMX, Snapshot, Inspect Disk, Theme, WSL Daemon) from the keyboard!", BTN_CMD_PALETTE });
     rx -= cmdk_w + 6.0f;
     AddAndDrawButton({ D2D1::RectF(rx - tray_w, tb_y1, rx, tb_y2), L"⬇ Tray",
                        L"Minimize to System Tray", L"Keeps VMs & Docker running cleanly in the Windows notification tray.", BTN_MIN_TRAY });
-    rx -= tray_w + 8.0f;
+    rx -= tray_w + 6.0f;
+    AddAndDrawButton({ D2D1::RectF(rx - thm_w, tb_y1, rx, tb_y2), g_app.ui.light_theme ? L"🌙 Dark" : L"☀ Light",
+                       L"Switch Light / Dark Theme (Ctrl+T)", L"Toggles between NoWare Light Theme and Dark Theme and saves your preference.", BTN_TOGGLE_THEME, 0, false, false, g_app.ui.light_theme });
+    rx -= thm_w + 6.0f;
     AddAndDrawButton({ D2D1::RectF(rx - sbtn_w, tb_y1, rx, tb_y2), L"A+",
                        L"Increase UI & Text Size (Ctrl++)", L"Enlarges all UI fonts and panels smoothly (up to 175%).", BTN_SCALE_UP });
     rx -= sbtn_w + 3.0f;
@@ -1601,12 +1781,12 @@ void RenderFrame() {
     D2D1_RECT_F side_r = D2D1::RectF(10, top_h + 10, sidebar_w, H - status_h - 10);
     g_app.left_split_rect  = D2D1::RectF(sidebar_w, top_h + 14, sidebar_w + 10.0f, H - status_h - 14);
     g_app.right_split_rect = D2D1::RectF(W - right_w - 10.0f, top_h + 14, W - right_w, H - status_h - 14);
-    DrawPanel(side_r, 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
+    DrawPanel(side_r, 12.0f, D2D1::ColorF(T.panel_bg, 1.0f), D2D1::ColorF(T.panel_border, 1.0f));
     auto draw_splitter = [&](const D2D1_RECT_F& sr, bool active) {
         bool hov = (g_app.mouse_x >= sr.left && g_app.mouse_x <= sr.right && g_app.mouse_y >= sr.top && g_app.mouse_y <= sr.bottom);
         if (hov || active) {
             ComPtr<ID2D1SolidColorBrush> sbr;
-            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x58A6FF, active ? 0.9f : 0.45f), &sbr);
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.accent, active ? 0.9f : 0.45f), &sbr);
             float cx = (sr.left + sr.right) * 0.5f;
             g_app.d2d_ctx->DrawLine(D2D1::Point2F(cx, sr.top + 24), D2D1::Point2F(cx, sr.bottom - 24), sbr.Get(), 2.5f);
         }
@@ -1616,7 +1796,7 @@ void RenderFrame() {
 
     float card_h = std::max(66.0f, 68.0f * std::min(sc, 1.35f));
     float host_h = std::max(132.0f, 138.0f * std::min(sc, 1.35f));
-    DrawTextBox(L"VIRTUAL MACHINES", g_app.font_small.Get(), D2D1::RectF(side_r.left + 14, side_r.top + 12, side_r.right - 92 * std::min(sc, 1.25f), side_r.top + 32 * sc), D2D1::ColorF(0x7D8590, 1.0f));
+    DrawTextBox(L"VIRTUAL MACHINES", g_app.font_small.Get(), D2D1::RectF(side_r.left + 14, side_r.top + 12, side_r.right - 92 * std::min(sc, 1.25f), side_r.top + 32 * sc), D2D1::ColorF(T.text_subtle, 1.0f));
     AddAndDrawButton({ D2D1::RectF(side_r.right - 88 * std::min(sc, 1.25f), side_r.top + 9, side_r.right - 12, side_r.top + 9 + 24 * std::min(sc, 1.25f)), L"+ New VM",
                        L"Beginner New VM Wizard", L"Creates & saves a new .nwvm profile (Alpine Linux, Docker Box, FreeDOS, or Windows 11).", BTN_NEW_VM, 0, true });
 
@@ -1629,34 +1809,34 @@ void RenderFrame() {
         bool sel = (i == g_app.selected_vm);
         bool vm_on = g_app.vms[i]->machine && g_app.vms[i]->machine->GetTelemetry().running;
         DrawPanel(card, 9.0f,
-            sel ? D2D1::ColorF(0x1A2940, 1.0f) : (g_app.hover_vm == i ? D2D1::ColorF(0x1A2230, 1.0f) : D2D1::ColorF(0x0F141E, 1.0f)),
-            sel ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x232D3F, 1.0f), sel ? 1.4f : 1.0f);
+            sel ? D2D1::ColorF(T.card_selected_bg, 1.0f) : (g_app.hover_vm == i ? D2D1::ColorF(T.card_hover_bg, 1.0f) : D2D1::ColorF(T.card_bg, 1.0f)),
+            sel ? D2D1::ColorF(T.accent, 1.0f) : D2D1::ColorF(T.card_border, 1.0f), sel ? 1.4f : 1.0f);
 
         ComPtr<ID2D1SolidColorBrush> dot_br;
-        g_app.d2d_ctx->CreateSolidColorBrush(vm_on ? D2D1::ColorF(0x3FB950, 1.0f) : D2D1::ColorF(0x484F58, 1.0f), &dot_br);
+        g_app.d2d_ctx->CreateSolidColorBrush(vm_on ? D2D1::ColorF(T.success, 1.0f) : D2D1::ColorF(T.dot_off, 1.0f), &dot_br);
         g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 16, card.top + 20 * std::min(sc, 1.2f)), 4.5f, 4.5f), dot_br.Get());
         float bdw = 58.0f * std::min(sc, 1.25f);
-        DrawTextBox(g_app.vms[i]->name, g_app.font_bold.Get(), D2D1::RectF(card.left + 26, card.top + 9, card.right - bdw - 12, card.top + card_h * 0.54f), D2D1::ColorF(0xF0F6FC, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        DrawPanel(D2D1::RectF(card.right - bdw - 8, card.top + 9, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), 6.0f, D2D1::ColorF(0x1F6FEB, 0.22f), D2D1::ColorF(0x58A6FF, 0.5f));
-        DrawTextBox(g_app.vms[i]->badge, g_app.font_small.Get(), D2D1::RectF(card.right - bdw - 8, card.top + 10, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER, true);
-        DrawTextBox(g_app.vms[i]->subtitle, g_app.font_small.Get(), D2D1::RectF(card.left + 26, card.top + card_h * 0.54f, card.right - 10, card.bottom - 5), D2D1::ColorF(0x8B949E, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(g_app.vms[i]->name, g_app.font_bold.Get(), D2D1::RectF(card.left + 26, card.top + 9, card.right - bdw - 12, card.top + card_h * 0.54f), D2D1::ColorF(T.text_primary, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawPanel(D2D1::RectF(card.right - bdw - 8, card.top + 9, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), 6.0f, D2D1::ColorF(T.badge_fill, T.badge_fill_alpha), D2D1::ColorF(T.accent, 0.5f));
+        DrawTextBox(g_app.vms[i]->badge, g_app.font_small.Get(), D2D1::RectF(card.right - bdw - 8, card.top + 10, card.right - 8, card.top + 9 + 20 * std::min(sc, 1.25f)), D2D1::ColorF(T.accent_soft, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER, true);
+        DrawTextBox(g_app.vms[i]->subtitle, g_app.font_small.Get(), D2D1::RectF(card.left + 26, card.top + card_h * 0.54f, card.right - 10, card.bottom - 5), D2D1::ColorF(T.text_muted, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
         vy += card_h + 8.0f;
     }
 
     // Host Hypervisor Engine Card
     D2D1_RECT_F host_card = D2D1::RectF(side_r.left + 10, side_r.bottom - host_h, side_r.right - 10, side_r.bottom - 10);
-    DrawPanel(host_card, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), g_app.ring0_ok ? D2D1::ColorF(0x238636, 0.8f) : D2D1::ColorF(0xD29922, 0.8f));
+    DrawPanel(host_card, 10.0f, D2D1::ColorF(T.card_bg, 1.0f), g_app.ring0_ok ? D2D1::ColorF(T.success, 0.8f) : D2D1::ColorF(T.warning, 0.8f));
     g_app.info_zones.push_back({ host_card, L"Host Hypervisor Engine", L"Ring-0 Intel VT-x/EPT kernel driver (noware_hv.sys) runs bare-metal with Hyper-V Off, with WHPX fallback." });
     DrawTextBox(L"HYPERVISOR ENGINE", g_app.font_small.Get(), D2D1::RectF(host_card.left + 12, host_card.top + 10, host_card.right - 12, host_card.top + 26),
-                g_app.ring0_ok ? D2D1::ColorF(0x3FB950, 1.0f) : D2D1::ColorF(0xE3B341, 1.0f));
+                g_app.ring0_ok ? D2D1::ColorF(T.success, 1.0f) : D2D1::ColorF(T.warning, 1.0f));
     std::wstring hv_info = std::wstring(L"Ring-0 VT-x/EPT : ") + (g_app.ring0_ok ? L"ACTIVE\n" : L"Stopped\n")
                          + L"UEFI + vTPM 2.0 : Ready\n"
                          + L"nowared Daemon  : " + (g_app.wsl_status.nowared_running ? L"RUNNING\n" : L"Standby\n")
                          + L"Disks: VHD/X • VMDK • QCOW2 • VDI";
-    DrawTextBox(hv_info, g_app.font_small.Get(), D2D1::RectF(host_card.left + 12, host_card.top + 30, host_card.right - 12, host_card.bottom - 36), D2D1::ColorF(0xC9D1D9, 1.0f));
+    DrawTextBox(hv_info, g_app.font_small.Get(), D2D1::RectF(host_card.left + 12, host_card.top + 30, host_card.right - 12, host_card.bottom - 36), D2D1::ColorF(T.text_body, 1.0f));
     if (!g_app.ring0_ok) {
         AddAndDrawButton({ D2D1::RectF(host_card.left + 12, host_card.bottom - 34, host_card.right - 12, host_card.bottom - 8),
-                           L"Start Ring-0 Driver", L"Start NoWareHV", L"Starts the signed noware_hv.sys VT-x/EPT driver.", BTN_START_DRIVER, 0, true });
+                           L"Start Ring-0 Driver", L"Start NoWareHV", L"Registers (auto-start) and starts the noware_hv.sys VT-x/EPT driver.", BTN_START_DRIVER, 0, true });
     }
 
     // ---- Center Workspace View Switcher Tabs ----
@@ -1681,7 +1861,7 @@ void RenderFrame() {
 
     // ---- Center Active Workspace Panel ----
     D2D1_RECT_F vp = D2D1::RectF(center_l, ty + tab_h + 2, center_r, H - status_h - 10);
-    DrawPanel(vp, 12.0f, D2D1::ColorF(0x080B12, 1.0f), D2D1::ColorF(0x253042, 1.0f));
+    DrawPanel(vp, 12.0f, D2D1::ColorF(T.viewport_bg, 1.0f), D2D1::ColorF(T.panel_border, 1.0f));
     switch (g_app.active_tab) {
         case ViewTab::Display:       RenderDisplayView(vp, cur, running); break;
         case ViewTab::SerialConsole: RenderSerialConsoleView(vp, cur, running); break;
@@ -1693,35 +1873,35 @@ void RenderFrame() {
 
     // ---- Right Live Telemetry Inspector ----
     D2D1_RECT_F insp = D2D1::RectF(W - right_w, top_h + 10, W - 10, H - status_h - 10);
-    DrawPanel(insp, 12.0f, D2D1::ColorF(0x131924, 1.0f), D2D1::ColorF(0x253042, 1.0f));
+    DrawPanel(insp, 12.0f, D2D1::ColorF(T.panel_bg, 1.0f), D2D1::ColorF(T.panel_border, 1.0f));
     float hdr_h = std::max(18.0f, 18.0f * sc);
-    DrawTextBox(L"LIVE TELEMETRY & MEMORY", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 10, insp.right - 14, insp.top + 10 + hdr_h), D2D1::ColorF(0x7D8590, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    DrawTextBox(L"LIVE TELEMETRY & MEMORY", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, insp.top + 10, insp.right - 14, insp.top + 10 + hdr_h), D2D1::ColorF(T.text_subtle, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
 
     if (cur) {
         // ---- Interactive Guest Memory (RAM) Slider + Custom MB Input Card ----
         float py = insp.top + 14.0f + hdr_h;
         float rcard_h = std::max(84.0f, 84.0f * std::min(sc, 1.25f));
         D2D1_RECT_F rcard = D2D1::RectF(insp.left + 12, py, insp.right - 12, py + rcard_h);
-        DrawPanel(rcard, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x232D3F, 1.0f));
+        DrawPanel(rcard, 8.0f, D2D1::ColorF(T.card_bg, 1.0f), g_app.editing_ram ? D2D1::ColorF(T.accent, 1.0f) : D2D1::ColorF(T.card_border, 1.0f));
 
         float mb_box_w = std::max(88.0f, 86.0f * std::min(sc, 1.25f));
         float mb_box_h = std::max(22.0f, 22.0f * std::min(sc, 1.3f));
         wchar_t ram_hdr[64]{};
         swprintf_s(ram_hdr, L"RAM (%.2f GB)", (double)cur->config.memory_mb / 1024.0);
-        DrawTextBox(ram_hdr, g_app.font_bold.Get(), D2D1::RectF(rcard.left + 10, rcard.top + 7, rcard.right - mb_box_w - 14, rcard.top + 7 + mb_box_h), D2D1::ColorF(0x79C0FF, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(ram_hdr, g_app.font_bold.Get(), D2D1::RectF(rcard.left + 10, rcard.top + 7, rcard.right - mb_box_w - 14, rcard.top + 7 + mb_box_h), D2D1::ColorF(T.accent_soft, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
 
         // Editable Custom MB Box (click to type custom MB value & press Enter!)
         g_app.ram_input_rect = D2D1::RectF(rcard.right - mb_box_w - 8, rcard.top + 6, rcard.right - 8, rcard.top + 6 + mb_box_h);
         DrawPanel(g_app.ram_input_rect, 5.0f,
-                  g_app.editing_ram ? D2D1::ColorF(0x162235, 1.0f) : D2D1::ColorF(0x151C28, 1.0f),
-                  g_app.editing_ram ? D2D1::ColorF(0x58A6FF, 1.0f) : D2D1::ColorF(0x313D52, 1.0f),
+                  g_app.editing_ram ? D2D1::ColorF(T.input_focus_bg, 1.0f) : D2D1::ColorF(T.input_bg, 1.0f),
+                  g_app.editing_ram ? D2D1::ColorF(T.accent, 1.0f) : D2D1::ColorF(T.btn_border, 1.0f),
                   g_app.editing_ram ? 1.4f : 1.0f);
         std::wstring box_txt = g_app.editing_ram
             ? (g_app.ram_input_text + (((g_app.frame_counter / 25) % 2 == 0) ? L"|" : L""))
             : (std::to_wstring(cur->config.memory_mb) + L" MB");
         DrawTextBox(box_txt, g_app.font_mono.Get(),
                     D2D1::RectF(g_app.ram_input_rect.left + 3, g_app.ram_input_rect.top + 3, g_app.ram_input_rect.right - 3, g_app.ram_input_rect.bottom - 1),
-                    g_app.editing_ram ? D2D1::ColorF(0xF0F6FC, 1.0f) : D2D1::ColorF(0xE6EDF3, 1.0f),
+                    g_app.editing_ram ? D2D1::ColorF(T.text_primary, 1.0f) : D2D1::ColorF(T.text_body, 1.0f),
                     DWRITE_TEXT_ALIGNMENT_CENTER, true);
         g_app.info_zones.push_back({ g_app.ram_input_rect, L"Custom Memory (MB)", L"Click to type any custom RAM size (128 – 2816 MB), then press Enter to apply!" });
 
@@ -1734,14 +1914,14 @@ void RenderFrame() {
         float frac = (float)(clamped_ram - AppState::kMinRamMb) / (float)(AppState::kMaxRamMb - AppState::kMinRamMb);
         float thumb_x = sl_l + frac * (sl_r - sl_l);
 
-        DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, sl_r, sl_cy + 3.0f), 3.0f, D2D1::ColorF(0x1E293B, 1.0f), D2D1::ColorF(0x313D52, 0.5f), 0.5f);
+        DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, sl_r, sl_cy + 3.0f), 3.0f, D2D1::ColorF(T.slider_track, 1.0f), D2D1::ColorF(T.btn_border, 0.5f), 0.5f);
         if (thumb_x > sl_l + 2.0f) {
-            DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, thumb_x, sl_cy + 3.0f), 3.0f, D2D1::ColorF(0x388BFD, 1.0f), D2D1::ColorF(0x58A6FF, 1.0f), 0.0f);
+            DrawPanel(D2D1::RectF(sl_l, sl_cy - 3.0f, thumb_x, sl_cy + 3.0f), 3.0f, D2D1::ColorF(T.slider_fill, 1.0f), D2D1::ColorF(T.accent, 1.0f), 0.0f);
         }
         {
             ComPtr<ID2D1SolidColorBrush> br_ring, br_core;
-            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x58A6FF, 1.0f), &br_ring);
-            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0xF0F6FC, 1.0f), &br_core);
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.accent, 1.0f), &br_ring);
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.slider_core, 1.0f), &br_core);
             float rad = (g_app.dragging_ram_slider || g_app.hover_ram_slider) ? 8.0f : 6.8f;
             g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x, sl_cy), rad, rad), br_ring.Get());
             g_app.d2d_ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x, sl_cy), rad - 2.6f, rad - 2.6f), br_core.Get());
@@ -1749,10 +1929,10 @@ void RenderFrame() {
 
         // Scale ticks under slider
         float tick_y = sl_cy + 11.0f;
-        DrawTextBox(L"128M", g_app.font_small.Get(), D2D1::RectF(sl_l, tick_y, sl_l + 48 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        DrawTextBox(L"1G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.30f, tick_y, sl_l + (sl_r - sl_l) * 0.30f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        DrawTextBox(L"2G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.65f, tick_y, sl_l + (sl_r - sl_l) * 0.65f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        DrawTextBox(L"2.75G",g_app.font_small.Get(), D2D1::RectF(sl_r - 52 * sc, tick_y, sl_r, rcard.bottom - 1), D2D1::ColorF(0x6E7681, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING, true);
+        DrawTextBox(L"128M", g_app.font_small.Get(), D2D1::RectF(sl_l, tick_y, sl_l + 48 * sc, rcard.bottom - 1), D2D1::ColorF(T.text_subtle, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"1G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.30f, tick_y, sl_l + (sl_r - sl_l) * 0.30f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(T.text_subtle, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"2G",   g_app.font_small.Get(), D2D1::RectF(sl_l + (sl_r - sl_l) * 0.65f, tick_y, sl_l + (sl_r - sl_l) * 0.65f + 36 * sc, rcard.bottom - 1), D2D1::ColorF(T.text_subtle, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawTextBox(L"2.75G",g_app.font_small.Get(), D2D1::RectF(sl_r - 52 * sc, tick_y, sl_r, rcard.bottom - 1), D2D1::ColorF(T.text_subtle, 1.0f), DWRITE_TEXT_ALIGNMENT_TRAILING, true);
 
         // vCPUs + Quick Custom RAM button row
         float row2_y = rcard.bottom + 6.0f;
@@ -1768,7 +1948,7 @@ void RenderFrame() {
 
         float sy = row2_y + 34.0f * std::min(sc, 1.25f);
         D2D1_RECT_F sbox = D2D1::RectF(insp.left + 12, sy, insp.right - 12, sy + 144.0f * std::min(sc, 1.35f));
-        DrawPanel(sbox, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
+        DrawPanel(sbox, 8.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
         wchar_t stats[512]{};
         swprintf_s(stats,
             L"State     : %ls\n"
@@ -1785,18 +1965,18 @@ void RenderFrame() {
             (unsigned long long)tel.vm_exits_total,
             (unsigned long long)tel.io_exits, (unsigned long long)tel.mmio_exits,
             cur->snap_tree.nodes.size());
-        DrawTextBox(stats, g_app.font_mono.Get(), D2D1::RectF(sbox.left + 10, sbox.top + 8, sbox.right - 10, sbox.bottom - 6), D2D1::ColorF(0xC9D1D9, 1.0f));
+        DrawTextBox(stats, g_app.font_mono.Get(), D2D1::RectF(sbox.left + 10, sbox.top + 8, sbox.right - 10, sbox.bottom - 6), D2D1::ColorF(T.text_body, 1.0f));
 
         // Sparkline
         float gy = sbox.bottom + 8.0f;
         D2D1_RECT_F graph = D2D1::RectF(insp.left + 12, gy, insp.right - 12, gy + std::max(78.0f, 78.0f * std::min(sc, 1.25f)));
-        DrawPanel(graph, 8.0f, D2D1::ColorF(0x0A0E16, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
-        DrawTextBox(L"LIVE CPU / VM-EXIT PULSE", g_app.font_small.Get(), D2D1::RectF(graph.left + 10, graph.top + 6, graph.right - 10, graph.top + 6 + hdr_h), D2D1::ColorF(0x58A6FF, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        DrawPanel(graph, 8.0f, D2D1::ColorF(T.graph_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
+        DrawTextBox(L"LIVE CPU / VM-EXIT PULSE", g_app.font_small.Get(), D2D1::RectF(graph.left + 10, graph.top + 6, graph.right - 10, graph.top + 6 + hdr_h), D2D1::ColorF(T.accent, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING, true);
         if (cur->exit_history.size() >= 2) {
             uint64_t max_v = 20;
             for (uint64_t v : cur->exit_history) max_v = std::max(max_v, v);
             ComPtr<ID2D1SolidColorBrush> lbr;
-            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(0x3FB950, 1.0f), &lbr);
+            g_app.d2d_ctx->CreateSolidColorBrush(D2D1::ColorF(T.success, 1.0f), &lbr);
             float gw = graph.right - graph.left - 20.0f, gh = graph.bottom - graph.top - 30.0f;
             for (size_t i = 1; i < cur->exit_history.size(); ++i) {
                 float x1 = graph.left + 10 + gw * (float)(i - 1) / 47.0f;
@@ -1809,32 +1989,32 @@ void RenderFrame() {
 
         // Attached ISO & Disks
         float dy = graph.bottom + 10.0f;
-        DrawTextBox(L"ATTACHED MEDIA", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, dy, insp.right - 14, dy + 20), D2D1::ColorF(0x7D8590, 1.0f));
+        DrawTextBox(L"ATTACHED MEDIA", g_app.font_small.Get(), D2D1::RectF(insp.left + 14, dy, insp.right - 14, dy + 20), D2D1::ColorF(T.text_subtle, 1.0f));
         dy += 22.0f;
         if (!cur->config.iso_path.empty()) {
             D2D1_RECT_F ir = D2D1::RectF(insp.left + 14, dy, insp.right - 14, dy + 42);
-            DrawPanel(ir, 7.0f, D2D1::ColorF(0x161E2E, 1.0f), D2D1::ColorF(0xA371F7, 0.6f));
+            DrawPanel(ir, 7.0f, D2D1::ColorF(T.card_alt_bg, 1.0f), D2D1::ColorF(T.purple, 0.6f));
             size_t sl = cur->config.iso_path.find_last_of(L"\\/");
             std::wstring base = (sl == std::wstring::npos) ? cur->config.iso_path : cur->config.iso_path.substr(sl + 1);
-            DrawTextBox(L"💿 " + base, g_app.font_bold.Get(), D2D1::RectF(ir.left + 8, ir.top + 4, ir.right - 8, ir.top + 22), D2D1::ColorF(0xF0F6FC, 1.0f));
-            DrawTextBox(L"IDE ATAPI • UEFI Bootable", g_app.font_small.Get(), D2D1::RectF(ir.left + 8, ir.top + 22, ir.right - 8, ir.bottom - 4), D2D1::ColorF(0xD2A8FF, 1.0f));
+            DrawTextBox(L"💿 " + base, g_app.font_bold.Get(), D2D1::RectF(ir.left + 8, ir.top + 4, ir.right - 8, ir.top + 22), D2D1::ColorF(T.text_primary, 1.0f));
+            DrawTextBox(L"IDE ATAPI • UEFI Bootable", g_app.font_small.Get(), D2D1::RectF(ir.left + 8, ir.top + 22, ir.right - 8, ir.bottom - 4), D2D1::ColorF(T.purple_soft, 1.0f));
             dy += 48.0f;
         }
         for (const auto& d : cur->config.disks) {
             if (dy + 44 > insp.bottom - 10) break;
             D2D1_RECT_F dr = D2D1::RectF(insp.left + 14, dy, insp.right - 14, dy + 42);
-            DrawPanel(dr, 7.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
+            DrawPanel(dr, 7.0f, D2D1::ColorF(T.card_bg, 1.0f), D2D1::ColorF(T.card_border, 1.0f));
             size_t sl = d.path.find_last_of(L"\\/");
             std::wstring base = (sl == std::wstring::npos) ? d.path : d.path.substr(sl + 1);
-            DrawTextBox(base, g_app.font_bold.Get(), D2D1::RectF(dr.left + 10, dr.top + 4, dr.right - 8, dr.top + 22), D2D1::ColorF(0xF0F6FC, 1.0f));
+            DrawTextBox(base, g_app.font_bold.Get(), D2D1::RectF(dr.left + 10, dr.top + 4, dr.right - 8, dr.top + 22), D2D1::ColorF(T.text_primary, 1.0f));
             DrawTextBox(Utf8ToW(d.bus) + (d.use_cow_overlay ? L" • CoW Safe" : L" • Direct"), g_app.font_small.Get(),
-                        D2D1::RectF(dr.left + 10, dr.top + 22, dr.right - 8, dr.bottom - 4), D2D1::ColorF(0x58A6FF, 1.0f));
+                        D2D1::RectF(dr.left + 10, dr.top + 22, dr.right - 8, dr.bottom - 4), D2D1::ColorF(T.accent, 1.0f));
             dy += 48.0f;
         }
     }
 
     // ---- Bottom Status Bar ----
-    DrawTextBox(g_app.toast, g_app.font_small.Get(), D2D1::RectF(16, H - status_h + 5, W - 16, H - 4), D2D1::ColorF(0x8B949E, 1.0f));
+    DrawTextBox(g_app.toast, g_app.font_small.Get(), D2D1::RectF(16, H - status_h + 5, W - 16, H - 4), D2D1::ColorF(T.text_muted, 1.0f));
 
     // ---- Modal Overlays & Tooltips ----
     DrawBeginnerGuideOverlay(W, H);
@@ -2244,6 +2424,7 @@ void HandleButtonClick(int id, int tag = 0) {
     if (id == BTN_SCALE_DOWN)  { SetUiScale(g_app.ui.ui_scale - 0.10f); return; }
     if (id == BTN_SCALE_RESET) { SetUiScale(1.0f); return; }
     if (id == BTN_SCALE_UP)    { SetUiScale(g_app.ui.ui_scale + 0.10f); return; }
+    if (id == BTN_TOGGLE_THEME){ SetLightTheme(!g_app.ui.light_theme); return; }
     if (id == BTN_GUIDE) { g_app.show_palette = false; g_app.show_guide = !g_app.show_guide; return; }
     if (id == BTN_CLOSE_GUIDE) { g_app.show_guide = false; return; }
     if (id == BTN_CMD_PALETTE) { g_app.show_guide = false; g_app.show_palette = !g_app.show_palette; return; }
@@ -2258,9 +2439,16 @@ void HandleButtonClick(int id, int tag = 0) {
     if (id == BTN_TAB_WSL)       { RefreshHostStatus(); g_app.active_tab = ViewTab::WslDocker; return; }
 
     if (id == BTN_START_DRIVER) {
-        ShellExecuteW(g_app.hwnd, L"open", L"sc.exe", L"start NoWareHV", nullptr, SW_HIDE);
-        Sleep(400); RefreshHostStatus();
-        g_app.toast = g_app.ring0_ok ? L"Ring-0 Intel VT-x/EPT Driver started!" : L"Could not start NoWareHV — run as Administrator.";
+        std::string drv_msg;
+        bool ok = noware::accel::EnsureNowareDriverRunning(&drv_msg);
+        RefreshHostStatus();
+        if (ok || g_app.ring0_ok) {
+            g_app.toast = L"Ring-0 Intel VT-x/EPT Driver started (auto-start enabled)!";
+        } else if (!drv_msg.empty()) {
+            g_app.toast = Utf8ToW(drv_msg);
+        } else {
+            g_app.toast = L"Could not start NoWareHV — run driver\\install_driver.cmd as Administrator.";
+        }
         return;
     }
 
@@ -2608,7 +2796,11 @@ void HandleButtonClick(int id, int tag = 0) {
             } else g_app.toast = L"Import failed: " + Utf8ToW(err);
         }
     } else if (id == BTN_WSL_START_DAEMON) {
-        ShellExecuteW(g_app.hwnd, L"open", L"C:\\Users\\Administrator\\Documents\\NoWare\\build\\nowared.exe", nullptr, nullptr, SW_SHOWMINNOACTIVE);
+        std::wstring daemon = ExeDirW() + L"\\nowared.exe";
+        if (GetFileAttributesW(daemon.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            daemon = L"C:\\Users\\Administrator\\Documents\\NoWare\\build\\nowared.exe";
+        }
+        ShellExecuteW(g_app.hwnd, L"open", daemon.c_str(), nullptr, ExeDirW().c_str(), SW_SHOWMINNOACTIVE);
         Sleep(400); RefreshHostStatus();
         g_app.toast = g_app.wsl_status.nowared_running ? L"nowared.exe daemon running — WSLReloaded is now backed by NoWare!" : L"Launched nowared.exe";
     } else if (id == BTN_WSL_LAUNCH_DOCKER) {
@@ -2624,7 +2816,12 @@ void HandleButtonClick(int id, int tag = 0) {
             g_app.toast = L"Inspected WSLReloaded distro.vhd (" + Utf8ToW(g_app.inspection.table_type) + L")";
         }
     } else if (id == BTN_WSL_REGISTER_DOCKER) {
-        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_docker_replacement.cmd\"", nullptr, SW_HIDE);
+        std::wstring script = ExeDirW() + L"\\register_docker_replacement.cmd";
+        if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            script = L"C:\\Users\\Administrator\\Documents\\NoWare\\register_docker_replacement.cmd";
+        }
+        std::wstring args = L"/c \"" + script + L"\"";
+        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", args.c_str(), ExeDirW().c_str(), SW_HIDE);
         Sleep(400);
         RefreshHostStatus();
         g_app.toast = L"Registered NoWare as Windows Docker Engine Replacement (DOCKER_HOST + context 'noware' + docker-compose.yml)!";
@@ -2922,7 +3119,12 @@ void HandleButtonClick(int id, int tag = 0) {
     } else if (id == BTN_MIN_TRAY) {
         MinimizeToTray();
     } else if (id == BTN_REG_CONTEXT_MENU) {
-        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_context_menu.cmd\"", nullptr, SW_HIDE);
+        std::wstring script = ExeDirW() + L"\\register_context_menu.cmd";
+        if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            script = L"C:\\Users\\Administrator\\Documents\\NoWare\\register_context_menu.cmd";
+        }
+        std::wstring args = L"/c \"" + script + L"\"";
+        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", args.c_str(), ExeDirW().c_str(), SW_HIDE);
         Sleep(350);
         g_app.toast = L"Registered 'Boot with NoWare' context menu for all 15 VM/disk/ISO/DMG/OVA formats!";
     } else if (id == BTN_FULLSCREEN) {
@@ -3465,6 +3667,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (wp == VK_OEM_PLUS || wp == VK_ADD)      { SetUiScale(g_app.ui.ui_scale + 0.10f); return 0; }
                     if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT){ SetUiScale(g_app.ui.ui_scale - 0.10f); return 0; }
                     if (wp == '0' || wp == VK_NUMPAD0)          { SetUiScale(1.0f); return 0; }
+                    if (wp == 'T')                              { SetLightTheme(!g_app.ui.light_theme); return 0; }
                 }
                 if (wp == VK_F11) { HandleButtonClick(BTN_FULLSCREEN); return 0; }
                 if (wp == VK_F12) { HandleButtonClick(BTN_SCREENSHOT); return 0; }
@@ -3558,10 +3761,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
+    // Auto-run as Administrator fallback (in addition to embedded requireAdministrator UAC manifest)
+    if (TrySelfElevateAsAdmin(cmdline, show)) {
+        return 0;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_app.ui = noware::share::LoadUiSettings();
+
+    // Automatically register (start=auto) and start the Ring-0 NoWareHV driver on launch
+    std::string drv_startup_msg;
+    bool drv_auto_started = noware::accel::EnsureNowareDriverRunning(&drv_startup_msg);
     InitDefaultVms();
+    if (!g_app.ring0_ok && !drv_startup_msg.empty()) {
+        g_app.toast = Utf8ToW("Driver auto-start note: " + drv_startup_msg);
+    } else if (drv_auto_started && g_app.ring0_ok) {
+        g_app.toast = L"Welcome to NoWare! Ring-0 VT-x/EPT driver is ACTIVE (auto-start). Press Ctrl+T for Light/Dark theme, Ctrl+K for Command Palette.";
+    }
     // Load any saved .nwvm profiles from user library or portable USB folder
     for (const auto& savedCfg : noware::features::LoadAllSavedVmProfiles()) {
         auto vm = std::make_unique<ManagedVm>();
@@ -3614,6 +3830,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
                 } else if (_wcsicmp(argv[i], L"--scale") == 0 && i + 1 < argc) {
                     int pct = _wtoi(argv[++i]);
                     if (pct >= 75 && pct <= 175) g_app.ui.ui_scale = (float)pct / 100.0f;
+                } else if (_wcsicmp(argv[i], L"--theme") == 0 && i + 1 < argc) {
+                    const wchar_t* tv = argv[++i];
+                    if (_wcsicmp(tv, L"light") == 0) g_app.ui.light_theme = true;
+                    else if (_wcsicmp(tv, L"dark") == 0) g_app.ui.light_theme = false;
+                } else if (_wcsicmp(argv[i], L"--no-elevate") == 0 || _wcsicmp(argv[i], L"--elevated-retry") == 0) {
+                    // handled at startup
                 } else if (_wcsicmp(argv[i], L"--isolated") == 0 && i + 1 < argc) {
                     std::wstring want = argv[++i];
                     for (int k = 0; k < (int)g_app.vms.size(); ++k) {
@@ -3630,10 +3852,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
         }
     }
 
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-    DWORD backdrop = 2;
-    DwmSetWindowAttribute(hwnd, 38, &backdrop, sizeof(backdrop));
+    ApplyWindowTheme(hwnd);
 
     RECT cr{};
     GetClientRect(hwnd, &cr);

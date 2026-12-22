@@ -70,6 +70,7 @@ enum {
     BTN_SCREENSHOT   = 117,
     BTN_TEXT_MINUS   = 118,
     BTN_TEXT_PLUS    = 119,
+    BTN_TOGGLE_THEME = 120,
 };
 
 struct XpDockerService {
@@ -142,6 +143,7 @@ struct AppState {
     int buttonCount;
     int hoverBtn;
     int fontScalePct;
+    int lightTheme;
     int vmFocused;
     RECT vgaRect;
 };
@@ -728,23 +730,23 @@ static void ParseDockerComposeXp(const wchar_t* path) {
 }
 
 static int BuildDockerHttpReply(const char* req, char* out) {
-    const char* body = "{\"message\":\"NoWare XP v2.8.0 Docker Engine\"}";
+    const char* body = "{\"message\":\"NoWare XP v2.9.0 Docker Engine\"}";
     const char* ctype = "application/json";
     for (int i = 0; req[i] && i < 240; ++i) {
         if (req[i]=='/'&&req[i+1]=='_'&&req[i+2]=='p'&&req[i+3]=='i'&&req[i+4]=='n'&&req[i+5]=='g') { body = "OK"; ctype = "text/plain"; break; }
         if (req[i]=='/'&&req[i+1]=='v'&&req[i+2]=='e'&&req[i+3]=='r'&&req[i+4]=='s'&&req[i+5]=='i') {
-            body = "{\"Platform\":{\"Name\":\"NoWare XP v2.8.0 Docker Engine\"},\"Version\":\"28.0.0-noware-2.8.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
+            body = "{\"Platform\":{\"Name\":\"NoWare XP v2.9.0 Docker Engine\"},\"Version\":\"28.0.0-noware-2.9.0-xp\",\"ApiVersion\":\"1.47\",\"Os\":\"linux\",\"Arch\":\"386\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='n'&&req[i+3]=='f'&&req[i+4]=='o') {
-            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v2.8.0\"}";
+            body = "{\"ID\":\"NOWARE-XP-ENGINE\",\"Driver\":\"overlay2\",\"Name\":\"noware-xp\",\"OperatingSystem\":\"NoWare XP SP3 v2.9.0\"}";
             break;
         }
         if (req[i]=='/'&&req[i+1]=='c'&&req[i+2]=='o'&&req[i+3]=='n'&&req[i+4]=='t'&&req[i+5]=='a') { body = "[]"; break; }
         if (req[i]=='/'&&req[i+1]=='i'&&req[i+2]=='m'&&req[i+3]=='a'&&req[i+4]=='g'&&req[i+5]=='e') { body = "[{\"RepoTags\":[\"alpine:3.24\"]}]"; break; }
     }
     return wsprintfA(out,
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/2.8.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nApi-Version: 1.47\r\nServer: NoWare-XP/2.9.0\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
         ctype, lstrlenA(body), body);
 }
 
@@ -1039,6 +1041,7 @@ static void LayoutButtons(int w) {
         { L"Snap F12",        BTN_SCREENSHOT,    74, RGB(14, 165, 233) },
         { L"A-",              BTN_TEXT_MINUS,    34, RGB(51, 65, 85)   },
         { L"A+",              BTN_TEXT_PLUS,     34, RGB(51, 65, 85)   },
+        { g_app.lightTheme ? L"Dark" : L"Light", BTN_TOGGLE_THEME, 52, RGB(37, 99, 235) },
         { L"Tray",            BTN_MIN_TRAY,      52, RGB(71, 85, 105)  },
     };
     int count = sizeof(defs) / sizeof(defs[0]);
@@ -1092,27 +1095,28 @@ static void PaintWindow(HWND hwnd) {
     HBITMAP hbm = CreateCompatibleBitmap(hdcScreen, w, h);
     HBITMAP hbmOld = (HBITMAP)SelectObject(hdc, hbm);
 
+    int lt = g_app.lightTheme;
     SetBkMode(hdc, TRANSPARENT);
-    FillSolid(hdc, 0, 0, w, h, RGB(15, 23, 42));
+    FillSolid(hdc, 0, 0, w, h, lt ? RGB(241, 245, 249) : RGB(15, 23, 42));
 
     // Header Bar + Live Telemetry Sparkline
-    FillSolid(hdc, 0, 0, w, 60, RGB(30, 41, 59));
-    FillSolid(hdc, 0, 59, w, 60, RGB(51, 65, 85));
+    FillSolid(hdc, 0, 0, w, 60, lt ? RGB(255, 255, 255) : RGB(30, 41, 59));
+    FillSolid(hdc, 0, 59, w, 60, lt ? RGB(203, 213, 225) : RGB(51, 65, 85));
     if (g_app.hIcon) DrawIconEx(hdc, 14, 12, g_app.hIcon, 36, 36, 0, NULL, DI_NORMAL);
 
     SelectObject(hdc, g_app.hFontTitle);
-    SetTextColor(hdc, RGB(248, 250, 252));
-    TextOutW(hdc, 60, 8, L"NoWare Workstation v2.8.0  [Windows XP SP3 / 5.01]", 50);
+    SetTextColor(hdc, lt ? RGB(15, 23, 42) : RGB(248, 250, 252));
+    TextOutW(hdc, 60, 8, L"NoWare Workstation v2.9.0  [Windows XP SP3 / 5.01]", 50);
     SelectObject(hdc, g_app.hFontSub);
-    SetTextColor(hdc, RGB(148, 163, 184));
+    SetTextColor(hdc, lt ? RGB(71, 85, 105) : RGB(148, 163, 184));
     TextOutW(hdc, 60, 35, g_app.hvStatus, lstrlenW(g_app.hvStatus));
 
     // Pack 5: GDI Telemetry Sparkline (top right)
     int sx = w - 180, sy = 10, sw = 162, sh = 40;
     if (sx > 520) {
-        FillSolid(hdc, sx, sy, sx + sw, sy + sh, RGB(11, 15, 25));
-        FrameBox(hdc, sx, sy, sx + sw, sy + sh, RGB(56, 189, 248));
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(52, 211, 153));
+        FillSolid(hdc, sx, sy, sx + sw, sy + sh, lt ? RGB(248, 250, 252) : RGB(11, 15, 25));
+        FrameBox(hdc, sx, sy, sx + sw, sy + sh, lt ? RGB(2, 132, 199) : RGB(56, 189, 248));
+        HPEN pen = CreatePen(PS_SOLID, 2, lt ? RGB(5, 150, 105) : RGB(52, 211, 153));
         HPEN oldPen = (HPEN)SelectObject(hdc, pen);
         for (int i = 0; i < SPARK_POINTS; ++i) {
             int idx = (g_app.sparkIdx + i) % SPARK_POINTS;
@@ -1131,7 +1135,7 @@ static void PaintWindow(HWND hwnd) {
         UiButton& b = g_app.buttons[i];
         COLORREF fill = (g_app.hoverBtn == b.id) ? RGB(96, 165, 250) : b.accent;
         FillSolid(hdc, b.rc.left, b.rc.top, b.rc.right, b.rc.bottom, fill);
-        FrameBox(hdc, b.rc.left, b.rc.top, b.rc.right, b.rc.bottom, RGB(148, 163, 184));
+        FrameBox(hdc, b.rc.left, b.rc.top, b.rc.right, b.rc.bottom, lt ? RGB(100, 116, 139) : RGB(148, 163, 184));
         SetTextColor(hdc, RGB(255, 255, 255));
         DrawTextW(hdc, b.label, -1, &b.rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -1139,14 +1143,14 @@ static void PaintWindow(HWND hwnd) {
     int topY = (g_app.buttonCount > 0) ? (g_app.buttons[g_app.buttonCount - 1].rc.bottom + 10) : 136;
 
     // Status Banner
-    FillSolid(hdc, 18, topY, w - 18, topY + 60, RGB(30, 41, 59));
-    FrameBox(hdc, 18, topY, w - 18, topY + 60, RGB(56, 189, 248));
+    FillSolid(hdc, 18, topY, w - 18, topY + 60, lt ? RGB(255, 255, 255) : RGB(30, 41, 59));
+    FrameBox(hdc, 18, topY, w - 18, topY + 60, lt ? RGB(2, 132, 199) : RGB(56, 189, 248));
     SelectObject(hdc, g_app.hFontUi);
-    SetTextColor(hdc, RGB(56, 189, 248));
+    SetTextColor(hdc, lt ? RGB(3, 105, 161) : RGB(56, 189, 248));
     TextOutW(hdc, 28, topY + 6, L"DRAG & DROP: Files, Folders, VHD/VHDX/VMDK/QCOW2/VDI/ISO, or docker-compose.yml  |  Type to send VM keys!", 104);
-    SetTextColor(hdc, RGB(226, 232, 240));
+    SetTextColor(hdc, lt ? RGB(30, 41, 59) : RGB(226, 232, 240));
     TextOutW(hdc, 28, topY + 24, g_app.lastDiskInfo, lstrlenW(g_app.lastDiskInfo));
-    SetTextColor(hdc, RGB(192, 132, 252));
+    SetTextColor(hdc, lt ? RGB(126, 34, 206) : RGB(192, 132, 252));
     TextOutW(hdc, 28, topY + 41, g_app.dockerStatus, lstrlenW(g_app.dockerStatus));
 
     int splitY = topY + 70;
@@ -1181,13 +1185,13 @@ static void PaintWindow(HWND hwnd) {
 
     // Left-bottom: Activity & Serial Log
     int logY = splitY + vgaH + 8;
-    FillSolid(hdc, 18, logY, 18 + leftW, botY, RGB(11, 15, 25));
-    FrameBox(hdc, 18, logY, 18 + leftW, botY, RGB(51, 65, 85));
+    FillSolid(hdc, 18, logY, 18 + leftW, botY, lt ? RGB(255, 255, 255) : RGB(11, 15, 25));
+    FrameBox(hdc, 18, logY, 18 + leftW, botY, lt ? RGB(203, 213, 225) : RGB(51, 65, 85));
     SelectObject(hdc, g_app.hFontUi);
-    SetTextColor(hdc, RGB(148, 163, 184));
+    SetTextColor(hdc, lt ? RGB(71, 85, 105) : RGB(148, 163, 184));
     TextOutW(hdc, 28, logY + 6, L"Serial Console & Activity Log", 29);
     SelectObject(hdc, g_app.hFontMono);
-    SetTextColor(hdc, RGB(203, 213, 225));
+    SetTextColor(hdc, lt ? RGB(30, 41, 59) : RGB(203, 213, 225));
     int y = logY + 26;
     int maxVis = (botY - y - 6) / 16;
     int start = (g_app.logCount > maxVis) ? (g_app.logCount - maxVis) : 0;
@@ -1199,13 +1203,13 @@ static void PaintWindow(HWND hwnd) {
 
     // Right-top: Docker Compose Service Cards (Pack 3)
     int svcH = 148;
-    FillSolid(hdc, rightX, splitY, w - 18, splitY + svcH, RGB(20, 18, 40));
-    FrameBox(hdc, rightX, splitY, w - 18, splitY + svcH, RGB(168, 85, 247));
+    FillSolid(hdc, rightX, splitY, w - 18, splitY + svcH, lt ? RGB(250, 245, 255) : RGB(20, 18, 40));
+    FrameBox(hdc, rightX, splitY, w - 18, splitY + svcH, lt ? RGB(147, 51, 234) : RGB(168, 85, 247));
     SelectObject(hdc, g_app.hFontUi);
-    SetTextColor(hdc, RGB(216, 180, 254));
+    SetTextColor(hdc, lt ? RGB(107, 33, 168) : RGB(216, 180, 254));
     TextOutW(hdc, rightX + 10, splitY + 6, L"Docker Compose Services (XP Engine)", 35);
     SelectObject(hdc, g_app.hFontMono);
-    SetTextColor(hdc, RGB(226, 232, 240));
+    SetTextColor(hdc, lt ? RGB(30, 41, 59) : RGB(226, 232, 240));
     if (g_app.serviceCount == 0) {
         TextOutW(hdc, rightX + 10, splitY + 28, L"(Drop docker-compose.yml / Dockerfile)", 38);
     } else {
@@ -1219,13 +1223,13 @@ static void PaintWindow(HWND hwnd) {
     }
 
     // Right-bottom: Live Auto-Watched Shared Folder (Pack 6)
-    FillSolid(hdc, rightX, logY, w - 18, botY, RGB(17, 24, 39));
-    FrameBox(hdc, rightX, logY, w - 18, botY, RGB(51, 65, 85));
+    FillSolid(hdc, rightX, logY, w - 18, botY, lt ? RGB(255, 255, 255) : RGB(17, 24, 39));
+    FrameBox(hdc, rightX, logY, w - 18, botY, lt ? RGB(203, 213, 225) : RGB(51, 65, 85));
     SelectObject(hdc, g_app.hFontUi);
-    SetTextColor(hdc, RGB(52, 211, 153));
+    SetTextColor(hdc, lt ? RGB(5, 150, 105) : RGB(52, 211, 153));
     TextOutW(hdc, rightX + 10, logY + 6, L"Host <-> Guest Shared Folder (Auto-Sync)", 40);
     SelectObject(hdc, g_app.hFontMono);
-    SetTextColor(hdc, RGB(203, 213, 225));
+    SetTextColor(hdc, lt ? RGB(30, 41, 59) : RGB(203, 213, 225));
     int sy2 = logY + 26;
     if (g_app.shareCount == 0) {
         TextOutW(hdc, rightX + 10, sy2, L"(Drop files or folders to transfer)", 36);
@@ -1345,6 +1349,7 @@ static LRESULT CALLBACK XpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         case BTN_SCREENSHOT:   CaptureXpScreenshot(hwnd); break;
                         case BTN_TEXT_MINUS:   g_app.fontScalePct -= 10; RebuildXpFonts(); break;
                         case BTN_TEXT_PLUS:    g_app.fontScalePct += 10; RebuildXpFonts(); break;
+                        case BTN_TOGGLE_THEME: g_app.lightTheme = !g_app.lightTheme; AddLog(g_app.lightTheme ? L"[Theme] Switched to Light Theme" : L"[Theme] Switched to Dark Theme"); break;
                         case BTN_MIN_TRAY:     MinimizeToTrayXp(hwnd); break;
                     }
                     g_app.vmFocused = 0;
@@ -1392,7 +1397,7 @@ extern "C" void WINAPI XpWinMainEntry() {
     SoftVmReset();
     RefreshShareItems();
 
-    AddLog(L"NoWare Workstation v2.8.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
+    AddLog(L"NoWare Workstation v2.9.0 XP SP3 Edition (Subsystem 5.01, Zero Vista+ Imports)");
     AddLog(L"All 6 Packs Active: Soft-x86 BIOS, VGA 80x25, Docker Compose, VHD Creator, Snapshots, Tray & Auto-Sync!");
 
     HINSTANCE hInst = GetModuleHandleW(NULL);
@@ -1410,7 +1415,7 @@ extern "C" void WINAPI XpWinMainEntry() {
 
     HWND hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES, L"NoWareXpWndClass",
-        L"NoWare Workstation v2.8.0 - Windows XP SP3 / 32-bit x86",
+        L"NoWare Workstation v2.9.0 - Windows XP SP3 / 32-bit x86",
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1060, 680,
         NULL, NULL, hInst, NULL);
     g_app.hwnd = hwnd;
