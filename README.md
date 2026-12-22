@@ -262,21 +262,21 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
 <!-- latest-release:start -->
 ## Latest release: NoWare v2.9.0 — Auto-Start Driver, Auto-Admin & Light Theme
 
-Released 2026-12-21. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.9.0)
+Released 2026-12-22. [Release notes](https://gitlab.com/ibay770/noware/-/releases/v2.9.0)
 
 Downloads:
-- [RELEASE-NOTES-v2.9.0.md](https://gitlab.com/-/project/90210031/uploads/cbccbaf3ff01b4f7cdf9eb68257a2fc4/RELEASE-NOTES-v2.9.0.md)
 - [SHA256SUMS.txt](https://gitlab.com/-/project/90210031/uploads/eb6e1ac8f9bebc8e80bfb2b55131d346/SHA256SUMS.txt)
-- [NoWare-v2.9.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/eac5b427cd26f839374a62177d6084f7/NoWare-v2.9.0-Setup-x64.exe)
-- [NoWare-v2.9.0-Setup-x64-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/c7b84c65ba18b74276789ed3209cda4e/NoWare-v2.9.0-Setup-x64-PerUser.exe)
-- [NoWare-v2.9.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/44b216d84a49029cb1e118e8df5b0b01/NoWare-v2.9.0-Setup-x86.exe)
-- [NoWare-v2.9.0-Setup-x86-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/d74acfa047689979ebcd465f56f5d8d1/NoWare-v2.9.0-Setup-x86-PerUser.exe)
-- [NoWare-v2.9.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/d8050be18800cf5566a579b92f0354a9/NoWare-v2.9.0-x64-Portable.zip)
-- [NoWare-v2.9.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/cc89a74811d0e2270bde8d15dc26fdf8/NoWare-v2.9.0-x64.exe)
-- [NoWare-v2.9.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/f248086f063dabdfeccd31e25eed1e67/NoWare-v2.9.0-x86-Portable.zip)
-- [NoWare-v2.9.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/7a4b0dea910a3cffe1806402ecc3c390/NoWare-v2.9.0-x86.exe)
-- [NoWare-v2.9.0-XP-Portable.zip](https://gitlab.com/-/project/90210031/uploads/1fa8513a9909cd786640597467149840/NoWare-v2.9.0-XP-Portable.zip)
-- [NoWare-v2.9.0-XP.exe](https://gitlab.com/-/project/90210031/uploads/746e77314fe787c4f6b4296a165d8495/NoWare-v2.9.0-XP.exe)
+- [RELEASE-NOTES-v2.9.0.md](https://gitlab.com/-/project/90210031/uploads/cbccbaf3ff01b4f7cdf9eb68257a2fc4/RELEASE-NOTES-v2.9.0.md)
 - [NoWare-v2.9.0-source.zip](https://gitlab.com/-/project/90210031/uploads/35a28a118c37ce4b53b05c12bfc4c1f5/NoWare-v2.9.0-source.zip)
+- [NoWare-v2.9.0-XP.exe](https://gitlab.com/-/project/90210031/uploads/746e77314fe787c4f6b4296a165d8495/NoWare-v2.9.0-XP.exe)
+- [NoWare-v2.9.0-XP-Portable.zip](https://gitlab.com/-/project/90210031/uploads/1fa8513a9909cd786640597467149840/NoWare-v2.9.0-XP-Portable.zip)
+- [NoWare-v2.9.0-x86.exe](https://gitlab.com/-/project/90210031/uploads/7a4b0dea910a3cffe1806402ecc3c390/NoWare-v2.9.0-x86.exe)
+- [NoWare-v2.9.0-x86-Portable.zip](https://gitlab.com/-/project/90210031/uploads/f248086f063dabdfeccd31e25eed1e67/NoWare-v2.9.0-x86-Portable.zip)
+- [NoWare-v2.9.0-x64.exe](https://gitlab.com/-/project/90210031/uploads/cc89a74811d0e2270bde8d15dc26fdf8/NoWare-v2.9.0-x64.exe)
+- [NoWare-v2.9.0-x64-Portable.zip](https://gitlab.com/-/project/90210031/uploads/d8050be18800cf5566a579b92f0354a9/NoWare-v2.9.0-x64-Portable.zip)
+- [NoWare-v2.9.0-Setup-x86-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/d74acfa047689979ebcd465f56f5d8d1/NoWare-v2.9.0-Setup-x86-PerUser.exe)
+- [NoWare-v2.9.0-Setup-x86.exe](https://gitlab.com/-/project/90210031/uploads/44b216d84a49029cb1e118e8df5b0b01/NoWare-v2.9.0-Setup-x86.exe)
+- [NoWare-v2.9.0-Setup-x64-PerUser.exe](https://gitlab.com/-/project/90210031/uploads/c7b84c65ba18b74276789ed3209cda4e/NoWare-v2.9.0-Setup-x64-PerUser.exe)
+- [NoWare-v2.9.0-Setup-x64.exe](https://gitlab.com/-/project/90210031/uploads/eac5b427cd26f839374a62177d6084f7/NoWare-v2.9.0-Setup-x64.exe)
 
 <!-- latest-release:end -->
