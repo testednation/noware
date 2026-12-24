@@ -45,6 +45,12 @@ public:
         std::string* err = nullptr) = 0;
 
     virtual std::unique_ptr<IVcpu> CreateVcpu(uint32_t vcpu_id, std::string* err = nullptr) = 0;
+
+    virtual bool SetNestedVirtualization(bool enabled, std::string* err = nullptr) {
+        if (!enabled) return true;
+        if (err) *err = "Nested virtualization is not supported by this accelerator backend";
+        return false;
+    }
 };
 
 // Factory: tries Ring-0 \\.\NoWareHV first (when Auto), falls back to WHPX if Hyper-V is active.

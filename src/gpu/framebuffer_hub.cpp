@@ -2,7 +2,54 @@
 #include <algorithm>
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+#endif
+
 namespace noware::gpu {
+
+std::vector<HostGpuInfo> EnumerateHostGpus() {
+    std::vector<HostGpuInfo> out;
+#ifdef _WIN32
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.GetAddressOf())))) {
+        return out;
+    }
+    for (UINT i = 0; i < 16; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc))) continue;
+        HostGpuInfo info{};
+        int n = WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, nullptr, 0, nullptr, nullptr);
+        if (n > 1) {
+            info.adapter_name.resize((size_t)n - 1);
+            WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, info.adapter_name.data(), n - 1, nullptr, nullptr);
+        }
+        info.dedicated_vram_mb = (uint64_t)(desc.DedicatedVideoMemory / (1024ULL * 1024ULL));
+        info.vendor_id = desc.VendorId;
+        info.device_id = desc.DeviceId;
+        info.is_hardware = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0;
+        info.feature_level = "Direct3D 11";
+        out.push_back(std::move(info));
+    }
+    // Prefer discrete/hardware adapters first, sorted by dedicated VRAM descending
+    std::stable_sort(out.begin(), out.end(), [](const HostGpuInfo& a, const HostGpuInfo& b) {
+        if (a.is_hardware != b.is_hardware) return a.is_hardware > b.is_hardware;
+        return a.dedicated_vram_mb > b.dedicated_vram_mb;
+    });
+#endif
+    return out;
+}
 
 void FramebufferHub::Resize(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) return;

@@ -288,6 +288,23 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
             break;
         }
 
+        case IOCTL_NW_SET_VM_CONFIG: {
+            if (in_len < sizeof(struct nw_vm_config)) { status = STATUS_INVALID_PARAMETER; break; }
+            const struct nw_vm_config* cfg = (const struct nw_vm_config*)buf;
+            NW_VM* vm = NwAcquireVm(cfg->vm_id, fo);
+            if (!vm) { status = STATUS_NOT_FOUND; break; }
+            ExAcquireFastMutex(&vm->lock);
+            if ((cfg->flags & NW_VM_FLAG_NESTED_VTX) && ((g_nw.capabilities & NW_CAP_NESTED_VTX) == 0)) {
+                status = STATUS_NOT_SUPPORTED;
+            } else {
+                vm->nested_vtx_enabled = (cfg->flags & NW_VM_FLAG_NESTED_VTX) != 0;
+                status = STATUS_SUCCESS;
+            }
+            ExReleaseFastMutex(&vm->lock);
+            NwReleaseVm(vm);
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

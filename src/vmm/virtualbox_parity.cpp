@@ -263,12 +263,15 @@ bool ExportVmToVbox(const VmConfig& cfg, const std::wstring& out_vbox_path,
     f << "      <CPU count=\"" << (cfg.vcpus ? cfg.vcpus : 2) << "\">\n";
     f << "        <PAE enabled=\"true\"/>\n";
     f << "        <LongMode enabled=\"true\"/>\n";
+    f << "        <HardwareVirtExLargePages enabled=\"true\"/>\n";
+    f << "        <NestedHWVirt enabled=\"" << (cfg.enable_nested_virt ? "true" : "false") << "\"/>\n";
     f << "      </CPU>\n";
     f << "      <Memory RAMSize=\"" << (cfg.memory_mb ? cfg.memory_mb : 1024) << "\"/>\n";
     f << "      <Firmware type=\"" << (cfg.firmware == FirmwareMode::Uefi ? "EFI" : "BIOS") << "\"/>\n";
     f << "      <TPM type=\"" << (cfg.enable_tpm2 ? "v2_0" : "None") << "\"/>\n";
     f << "      <Display controller=\"" << (cfg.gpu_mode == gpu::GpuMode::Svga3d ? "VBoxSVGA" : "VMSVGA")
-      << "\" VRAMSize=\"128\" accelerate3D=\"" << (cfg.enable_3d ? "true" : "false") << "\"/>\n";
+      << "\" VRAMSize=\"" << (cfg.vram_mb ? cfg.vram_mb : 128)
+      << "\" accelerate3D=\"" << (cfg.enable_3d ? "true" : "false") << "\"/>\n";
     f << "      <Clipboard mode=\"" << ShareModeName(clipboard_mode) << "\"/>\n";
     f << "      <DragAndDrop mode=\"" << ShareModeName(dnd_mode) << "\"/>\n";
     f << "      <USB>\n";

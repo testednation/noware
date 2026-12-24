@@ -180,6 +180,15 @@
 #define VMX_EXIT_CPUID                   10
 #define VMX_EXIT_HLT                     12
 #define VMX_EXIT_VMCALL                  18
+#define VMX_EXIT_VMCLEAR                 19
+#define VMX_EXIT_VMLAUNCH                20
+#define VMX_EXIT_VMPTRLD                 21
+#define VMX_EXIT_VMPTRST                 22
+#define VMX_EXIT_VMREAD                  23
+#define VMX_EXIT_VMRESUME                24
+#define VMX_EXIT_VMWRITE                 25
+#define VMX_EXIT_VMXOFF                  26
+#define VMX_EXIT_VMXON                   27
 #define VMX_EXIT_CR_ACCESS               28
 #define VMX_EXIT_IO_INSTRUCTION          30
 #define VMX_EXIT_RDMSR                   31
@@ -187,7 +196,11 @@
 #define VMX_EXIT_ENTRY_FAIL_GUEST        33
 #define VMX_EXIT_EPT_VIOLATION           48
 #define VMX_EXIT_EPT_MISCONFIG           49
+#define VMX_EXIT_INVEPT                  50
+#define VMX_EXIT_INVVPID                 53
 #define VMX_EXIT_XSETBV                  55
+
+#define NW_NESTED_VMCS12_REVISION        0x10000001u
 
 #define NW_MAX_VMS        16
 #define NW_MAX_VCPUS      16
@@ -212,6 +225,96 @@ typedef struct _NW_GUEST_GPRS {
     ULONG64 r15; /* 0x70 */
     ULONG64 launched; /* 0x78: 0 = VMLAUNCH, 1 = VMRESUME */
 } NW_GUEST_GPRS;
+
+/* Software VMCS12 backing an L1 guest hypervisor's L2 virtual machine */
+typedef struct _NW_VMCS12 {
+    ULONG32 revision_id;
+    ULONG32 abort_indicator;
+    ULONG32 launched;
+    ULONG32 vm_instr_error;
+
+    /* Controls */
+    USHORT  vpid;
+    USHORT  pad0;
+    ULONG32 pin_based_ctls;
+    ULONG32 cpu_based_ctls;
+    ULONG32 cpu_based_ctls2;
+    ULONG32 exception_bitmap;
+    ULONG32 vm_exit_ctls;
+    ULONG32 vm_entry_ctls;
+    ULONG32 vm_entry_intr_info;
+    ULONG32 vm_entry_exception_err;
+    ULONG32 vm_entry_instr_len;
+    ULONG64 msr_bitmap;
+    ULONG64 ept_pointer;
+    ULONG64 cr0_guest_host_mask;
+    ULONG64 cr4_guest_host_mask;
+    ULONG64 cr0_read_shadow;
+    ULONG64 cr4_read_shadow;
+
+    /* VM-Exit Information */
+    ULONG32 exit_reason;
+    ULONG32 exit_intr_info;
+    ULONG32 exit_instr_len;
+    ULONG32 exit_instr_info;
+    ULONG64 exit_qualification;
+    ULONG64 guest_linear_addr;
+    ULONG64 guest_phys_addr;
+
+    /* L2 Guest State */
+    struct nw_sregs guest_sregs;
+    ULONG64 guest_rip;
+    ULONG64 guest_rsp;
+    ULONG64 guest_rflags;
+    ULONG64 guest_dr7;
+    ULONG64 guest_debugctl;
+    ULONG64 guest_link_pointer;
+    ULONG32 guest_interruptibility;
+    ULONG32 guest_activity_state;
+    ULONG32 guest_sysenter_cs;
+    ULONG32 pad1;
+    ULONG64 guest_sysenter_esp;
+    ULONG64 guest_sysenter_eip;
+
+    /* L1 Host State (restored on L2 -> L1 VM-Exit) */
+    USHORT  host_es_sel, host_cs_sel, host_ss_sel, host_ds_sel;
+    USHORT  host_fs_sel, host_gs_sel, host_tr_sel, pad2;
+    ULONG64 host_cr0;
+    ULONG64 host_cr3;
+    ULONG64 host_cr4;
+    ULONG64 host_fs_base;
+    ULONG64 host_gs_base;
+    ULONG64 host_tr_base;
+    ULONG64 host_gdtr_base;
+    ULONG64 host_idtr_base;
+    ULONG32 host_sysenter_cs;
+    ULONG32 pad3;
+    ULONG64 host_sysenter_esp;
+    ULONG64 host_sysenter_eip;
+    ULONG64 host_rsp;
+    ULONG64 host_rip;
+    ULONG64 host_efer;
+} NW_VMCS12;
+
+typedef struct _NW_NESTED_VMX {
+    BOOLEAN vmxon_active;
+    BOOLEAN vmcs12_loaded;
+    BOOLEAN in_l2;
+    BOOLEAN pad0;
+    ULONG64 vmxon_gpa;
+    ULONG64 current_vmcs12_gpa;
+    ULONG64 guest_feature_control;
+    PVOID   vmcs02_va;
+    ULONG64 vmcs02_pa;
+    ULONG64 vmcs02_launched;
+    NW_VMCS12 vmcs12;
+    /* Saved L1 state while L2 is executing on vmcs02 */
+    struct nw_sregs l1_sregs;
+    ULONG64 l1_rip;
+    ULONG64 l1_rsp;
+    ULONG64 l1_rflags;
+    ULONG64 l1_cr2;
+} NW_NESTED_VMX;
 
 typedef struct _NW_EPT_PAGE {
     LIST_ENTRY list;
@@ -261,12 +364,14 @@ typedef struct _NW_VCPU {
     struct nw_irq_inject pending_irq;
     BOOLEAN vmcs_initialized;
     struct nw_sregs cached_sregs;
+    NW_NESTED_VMX nested;
     FAST_MUTEX lock;
 } NW_VCPU;
 
 typedef struct _NW_VM {
     BOOLEAN active;
     BOOLEAN destroying;
+    BOOLEAN nested_vtx_enabled;
     volatile LONG ref_count;
     ULONG32 vm_id;
     PFILE_OBJECT owner_file;
@@ -329,6 +434,7 @@ NTSTATUS NwEptInitVm(NW_VM* vm);
 void     NwEptDestroyVm(NW_VM* vm);
 NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req);
 BOOLEAN  NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len);
+BOOLEAN  NwEptWriteGuestBytes(NW_VM* vm, ULONG64 gpa, const VOID* src, ULONG32 len);
 BOOLEAN  NwTranslateGvaToGpa(NW_VM* vm, ULONG64 cr0, ULONG64 cr3, ULONG64 cr4, ULONG64 efer, ULONG64 gva, ULONG64* out_gpa);
 
 /* VMX functions (vmx.c) */
@@ -341,3 +447,15 @@ NTSTATUS NwVcpuSetRegs(NW_VCPU* vcpu, const struct nw_regs* regs);
 NTSTATUS NwVcpuGetSregs(NW_VCPU* vcpu, struct nw_sregs* sregs);
 NTSTATUS NwVcpuSetSregs(NW_VCPU* vcpu, const struct nw_sregs* sregs);
 NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run);
+void     NwProgramVmcsHostStatePublic(void);
+void     NwProgramVmcsControlsAndGuestPublic(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN request_irq_win);
+void     NwSyncGuestStateFromVmcsPublic(NW_VCPU* vcpu);
+ULONG64* NwGuestGprPtrPublic(NW_VCPU* vcpu, ULONG32 idx);
+
+/* Nested VT-x functions (nested_vmx.c) */
+void     NwNestedVmxInitVcpu(NW_VCPU* vcpu);
+void     NwNestedVmxDestroyVcpu(NW_VCPU* vcpu);
+BOOLEAN  NwNestedReadMsr(NW_VM* vm, NW_VCPU* vcpu, ULONG32 msr, ULONG64* out_val);
+BOOLEAN  NwNestedWriteMsr(NW_VM* vm, NW_VCPU* vcpu, ULONG32 msr, ULONG64 val);
+BOOLEAN  NwNestedHandleVmxInstruction(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, ULONG64 qual, ULONG32 instr_info, ULONG32 ilen);
+BOOLEAN  NwNestedReflectL2Exit(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, ULONG64 qual, ULONG32 ilen, ULONG32 exit_intr_info);

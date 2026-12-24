@@ -1,7 +1,26 @@
 #include "noware/vmm.h"
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+using Microsoft::WRL::ComPtr;
+#endif
 
 namespace noware::vmm {
 
@@ -33,6 +52,23 @@ constexpr uint32_t VIRTIO_GPU_RESP_OK_DISPLAY_INFO        = 0x1101;
 constexpr uint32_t VIRTIO_GPU_RESP_OK_CAPSET_INFO         = 0x1102;
 constexpr uint32_t VIRTIO_GPU_RESP_OK_CAPSET              = 0x1103;
 
+// VirGL 3D Command Stream Opcodes (Mesa virgl_protocol.h)
+constexpr uint32_t VIRGL_CCMD_NOP                  = 0;
+constexpr uint32_t VIRGL_CCMD_CREATE_OBJECT        = 1;
+constexpr uint32_t VIRGL_CCMD_BIND_OBJECT          = 2;
+constexpr uint32_t VIRGL_CCMD_DESTROY_OBJECT       = 3;
+constexpr uint32_t VIRGL_CCMD_SET_VIEWPORT_STATE   = 4;
+constexpr uint32_t VIRGL_CCMD_SET_FRAMEBUFFER_STATE = 5;
+constexpr uint32_t VIRGL_CCMD_SET_VERTEX_BUFFERS   = 6;
+constexpr uint32_t VIRGL_CCMD_CLEAR                = 7;
+constexpr uint32_t VIRGL_CCMD_DRAW_VBO             = 8;
+constexpr uint32_t VIRGL_CCMD_RESOURCE_INLINE_WRITE = 9;
+constexpr uint32_t VIRGL_CCMD_SET_SCISSOR_STATE    = 14;
+constexpr uint32_t VIRGL_CCMD_BLIT                 = 16;
+constexpr uint32_t VIRGL_CCMD_RESOURCE_COPY_REGION = 19;
+
+constexpr uint32_t VIRGL_OBJECT_SURFACE            = 7;
+
 #pragma pack(push, 1)
 struct VgpuCtrlHdr {
     uint32_t type;
@@ -42,31 +78,508 @@ struct VgpuCtrlHdr {
     uint32_t padding;
 };
 struct VgpuRect { uint32_t x, y, w, h; };
+struct VgpuBox  { uint32_t x, y, z, w, h, d; };
 struct VgpuMemEntry { uint64_t addr; uint32_t length; uint32_t pad; };
-struct VgpuRes2d {
-    uint32_t id = 0;
-    uint32_t width = 0, height = 0, format = 0;
-    bool is_3d = false;
-    std::vector<VgpuMemEntry> backing;
-    std::vector<uint32_t> pixels;
+
+// Populated VirGL v1/v2 capabilities prefix (matches virgl_caps_v1 layout)
+struct VirglCapsV1 {
+    uint32_t max_version;
+    uint32_t prim_mask;
+    uint32_t vbuf_mask;
+    uint32_t sampler_mask;
+    uint32_t rtv_mask;
+    uint32_t depthstencil_mask;
+    uint32_t glsl_level;
+    uint32_t max_texture_array_layers;
+    uint32_t max_streamout_buffers;
+    uint32_t max_dual_source_render_targets;
+    uint32_t max_render_targets;
+    uint32_t max_samples;
+    uint32_t prim_restart;
+    uint32_t max_tbo_size;
+    uint32_t max_uniform_blocks;
+    uint32_t max_viewports;
+    uint32_t max_texture_gather_components;
+    uint32_t max_texture_2d_size;
+    uint32_t max_texture_3d_size;
+    uint32_t max_texture_cube_size;
 };
 #pragma pack(pop)
 
-// Per-device VirtIO-GPU resource/context state keyed by device pointer
-struct VgpuState {
-    std::unordered_map<uint32_t, VgpuRes2d> resources;
-    std::unordered_map<uint32_t, std::string> contexts;
-    uint32_t scanout_res_id = 0;
+uint32_t FloatRgbaToBgra8(float r, float g, float b, float a) {
+    auto to_u8 = [](float f) -> uint32_t {
+        if (!std::isfinite(f)) return 0;
+        float c = std::clamp(f, 0.0f, 1.0f);
+        return (uint32_t)std::lround(c * 255.0f);
+    };
+    return (to_u8(a) << 24) | (to_u8(r) << 16) | (to_u8(g) << 8) | to_u8(b);
+}
+
+#ifdef _WIN32
+std::string WideToUtf8(const wchar_t* ws) {
+    if (!ws || !*ws) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s((size_t)n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), n - 1, nullptr, nullptr);
+    return s;
+}
+#endif
+
+struct VgpuResource {
+    uint32_t id = 0;
+    uint32_t width = 0, height = 0, depth = 1, format = 0;
+    bool is_3d = false;
+    std::vector<VgpuMemEntry> backing;
+    std::vector<uint32_t> pixels; // BGRA8888 host mirror
+#ifdef _WIN32
+    ComPtr<ID3D11Texture2D> d3d_tex;
+    ComPtr<ID3D11RenderTargetView> d3d_rtv;
+#endif
 };
-std::unordered_map<const VirtioGpuDevice*, VgpuState> g_vgpu_states;
+
+struct VirglContext {
+    uint32_t ctx_id = 0;
+    std::string name;
+    std::unordered_set<uint32_t> attached_resources;
+    std::unordered_map<uint32_t, uint32_t> surface_to_res; // VirGL surface handle -> resource_id
+    std::vector<uint32_t> bound_cbuf_res;
+    uint32_t bound_zsbuf_res = 0;
+    float viewport_scale[3] = { 512.0f, 384.0f, 0.5f };
+    float viewport_trans[3] = { 512.0f, 384.0f, 0.5f };
+};
 
 } // namespace
 
-VirtioGpuDevice::VirtioGpuDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi)
-    : VirtioPciDevice(16 /* VIRTIO_ID_GPU */, mem, irq, gsi), fb_(fb)
+struct VirtioGpuDevice::Impl {
+    std::mutex mtx;
+    std::unordered_map<uint32_t, VgpuResource> resources;
+    std::unordered_map<uint32_t, VirglContext> contexts;
+    uint32_t scanout_res_id = 0;
+
+    bool d3d11_ready = false;
+    bool is_hardware_gpu = false;
+    std::string adapter_name = "VirGL Software Rasterizer";
+    std::atomic<uint64_t> cmds_3d_processed{0};
+    std::atomic<uint64_t> frames_presented{0};
+
+#ifdef _WIN32
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11Texture2D> shared_scanout;
+    HANDLE shared_handle = nullptr;
+    uint32_t scanout_w = 0;
+    uint32_t scanout_h = 0;
+
+    bool EnsureResourceTexture(VgpuResource& r) {
+        if (!d3d11_ready || !dev || r.width == 0 || r.height == 0) return false;
+        if (r.d3d_tex) return true;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = r.width;
+        td.Height = r.height;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &r.d3d_tex))) return false;
+        dev->CreateRenderTargetView(r.d3d_tex.Get(), nullptr, &r.d3d_rtv);
+        if (!r.pixels.empty()) {
+            ctx->UpdateSubresource(r.d3d_tex.Get(), 0, nullptr, r.pixels.data(), r.width * 4, 0);
+        }
+        return true;
+    }
+
+    bool EnsureSharedScanout(uint32_t w, uint32_t h) {
+        if (!d3d11_ready || !dev || w == 0 || h == 0) return false;
+        if (shared_scanout && scanout_w == w && scanout_h == h) return true;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+        ComPtr<ID3D11Texture2D> tex;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex))) return false;
+        HANDLE hdl = nullptr;
+        ComPtr<IDXGIResource> dxgi_res;
+        if (SUCCEEDED(tex.As(&dxgi_res))) dxgi_res->GetSharedHandle(&hdl);
+        shared_scanout = std::move(tex);
+        shared_handle = hdl;
+        scanout_w = w;
+        scanout_h = h;
+        return true;
+    }
+
+    void SyncResourceToHostCpu(VgpuResource& r) {
+        if (!d3d11_ready || !dev || !ctx || !r.d3d_tex) return;
+        D3D11_TEXTURE2D_DESC sd{};
+        r.d3d_tex->GetDesc(&sd);
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.BindFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        sd.MiscFlags = 0;
+        ComPtr<ID3D11Texture2D> staging;
+        if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) return;
+        ctx->CopyResource(staging.Get(), r.d3d_tex.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+            const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+            r.pixels.resize((size_t)r.width * r.height);
+            for (uint32_t y = 0; y < r.height; ++y) {
+                std::memcpy(r.pixels.data() + (size_t)y * r.width,
+                            src + (size_t)y * mapped.RowPitch,
+                            (size_t)r.width * 4);
+            }
+            ctx->Unmap(staging.Get(), 0);
+        }
+    }
+#endif
+
+    void UploadBackingToResource(GuestMemory& mem, VgpuResource& r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint64_t offset) {
+        if (r.backing.empty() || r.pixels.empty()) return;
+        size_t total_bytes = r.pixels.size() * 4;
+        std::vector<uint8_t> linear(total_bytes, 0);
+        size_t cur = 0;
+        for (const auto& me : r.backing) {
+            if (cur >= total_bytes) break;
+            size_t cp = std::min<size_t>(me.length, total_bytes - cur);
+            mem.Read(me.addr, linear.data() + cur, cp);
+            cur += cp;
+        }
+
+        if (w == 0 || h == 0 || (x == 0 && y == 0 && w >= r.width && h >= r.height && offset == 0)) {
+            std::memcpy(r.pixels.data(), linear.data(), std::min(cur, total_bytes));
+        } else if (x < r.width && y < r.height) {
+            uint32_t cw = std::min(w, r.width - x);
+            uint32_t ch = std::min(h, r.height - y);
+            for (uint32_t row = 0; row < ch; ++row) {
+                size_t src_off = (size_t)offset + (size_t)(y + row) * r.width * 4 + (size_t)x * 4;
+                if (src_off + (size_t)cw * 4 <= linear.size()) {
+                    std::memcpy(r.pixels.data() + (size_t)(y + row) * r.width + x,
+                                linear.data() + src_off, (size_t)cw * 4);
+                }
+            }
+        }
+
+#ifdef _WIN32
+        if (EnsureResourceTexture(r)) {
+            ctx->UpdateSubresource(r.d3d_tex.Get(), 0, nullptr, r.pixels.data(), r.width * 4, 0);
+        }
+#endif
+    }
+
+    void DownloadResourceToBacking(GuestMemory& mem, VgpuResource& r) {
+        if (r.backing.empty() || r.pixels.empty()) return;
+#ifdef _WIN32
+        SyncResourceToHostCpu(r);
+#endif
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(r.pixels.data());
+        size_t total_bytes = r.pixels.size() * 4;
+        size_t cur = 0;
+        for (const auto& me : r.backing) {
+            if (cur >= total_bytes) break;
+            size_t cp = std::min<size_t>(me.length, total_bytes - cur);
+            mem.Write(me.addr, src + cur, cp);
+            cur += cp;
+        }
+    }
+
+    uint32_t ResolveSurfaceToResource(const VirglContext& c, uint32_t handle) const {
+        auto it = c.surface_to_res.find(handle);
+        if (it != c.surface_to_res.end()) return it->second;
+        return handle; // Fallback: treat handle directly as resource ID
+    }
+
+    void ExecuteVirglStream(uint32_t ctx_id, const uint32_t* words, size_t count) {
+        auto& c = contexts[ctx_id];
+        c.ctx_id = ctx_id;
+
+        size_t pos = 0;
+        int guard = 0;
+        while (pos < count && guard++ < 4096) {
+            uint32_t pkt_hdr = words[pos++];
+            uint32_t len = (pkt_hdr >> 16) & 0xFFFFu;
+            uint32_t obj_type = (pkt_hdr >> 8) & 0xFFu;
+            uint32_t cmd = pkt_hdr & 0xFFu;
+            if (pos + len > count) break;
+            const uint32_t* payload = words + pos;
+            pos += len;
+
+            cmds_3d_processed.fetch_add(1, std::memory_order_relaxed);
+
+            switch (cmd) {
+                case VIRGL_CCMD_CREATE_OBJECT: {
+                    if (obj_type == VIRGL_OBJECT_SURFACE && len >= 2) {
+                        uint32_t handle = payload[0];
+                        uint32_t res_id = payload[1];
+                        c.surface_to_res[handle] = res_id;
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_DESTROY_OBJECT: {
+                    if (obj_type == VIRGL_OBJECT_SURFACE && len >= 1) {
+                        c.surface_to_res.erase(payload[0]);
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_SET_VIEWPORT_STATE: {
+                    if (len >= 7) {
+                        std::memcpy(c.viewport_scale, payload + 1, 12);
+                        std::memcpy(c.viewport_trans, payload + 4, 12);
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_SET_FRAMEBUFFER_STATE: {
+                    if (len >= 2) {
+                        uint32_t nr_cbufs = std::min<uint32_t>(payload[0], 8u);
+                        c.bound_zsbuf_res = payload[1] ? ResolveSurfaceToResource(c, payload[1]) : 0;
+                        c.bound_cbuf_res.clear();
+                        for (uint32_t i = 0; i < nr_cbufs && (2 + i) < len; ++i) {
+                            uint32_t h = payload[2 + i];
+                            if (h != 0) c.bound_cbuf_res.push_back(ResolveSurfaceToResource(c, h));
+                        }
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_CLEAR: {
+                    // payload: [0]=buffers, [1..4]=float color[4], [5..6]=double depth, [7]=stencil
+                    if (len >= 5) {
+                        uint32_t buffers = payload[0];
+                        float col[4]{};
+                        std::memcpy(col, payload + 1, 16);
+                        uint32_t bgra = FloatRgbaToBgra8(col[0], col[1], col[2], col[3]);
+                        if (buffers == 0 || (buffers & 0x4u) || (buffers & 0xFu)) {
+                            for (uint32_t rid : c.bound_cbuf_res) {
+                                auto rit = resources.find(rid);
+                                if (rit == resources.end()) continue;
+                                std::fill(rit->second.pixels.begin(), rit->second.pixels.end(), bgra);
+#ifdef _WIN32
+                                if (EnsureResourceTexture(rit->second) && rit->second.d3d_rtv) {
+                                    ctx->ClearRenderTargetView(rit->second.d3d_rtv.Get(), col);
+                                }
+#endif
+                            }
+                        }
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_RESOURCE_COPY_REGION: {
+                    // payload: [0]=dst_res, [1]=dst_lvl, [2]=dstx, [3]=dsty, [4]=dstz,
+                    //          [5]=src_res, [6]=src_lvl, [7]=srcx, [8]=srcy, [9]=srcz, [10]=w, [11]=h, [12]=d
+                    if (len >= 12) {
+                        auto dst_it = resources.find(payload[0]);
+                        auto src_it = resources.find(payload[5]);
+                        if (dst_it != resources.end() && src_it != resources.end()) {
+                            auto& dst = dst_it->second;
+                            auto& src = src_it->second;
+                            uint32_t dx = payload[2], dy = payload[3];
+                            uint32_t sx = payload[7], sy = payload[8];
+                            uint32_t cw = payload[10], ch = payload[11];
+                            if (sx < src.width && sy < src.height && dx < dst.width && dy < dst.height) {
+                                cw = std::min({ cw, src.width - sx, dst.width - dx });
+                                ch = std::min({ ch, src.height - sy, dst.height - dy });
+                                for (uint32_t row = 0; row < ch; ++row) {
+                                    std::memcpy(dst.pixels.data() + (size_t)(dy + row) * dst.width + dx,
+                                                src.pixels.data() + (size_t)(sy + row) * src.width + sx,
+                                                (size_t)cw * 4);
+                                }
+#ifdef _WIN32
+                                if (EnsureResourceTexture(src) && EnsureResourceTexture(dst) && cw > 0 && ch > 0) {
+                                    D3D11_BOX box{ sx, sy, 0, sx + cw, sy + ch, 1 };
+                                    ctx->CopySubresourceRegion(dst.d3d_tex.Get(), 0, dx, dy, 0, src.d3d_tex.Get(), 0, &box);
+                                }
+#endif
+                            }
+                        }
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_BLIT: {
+                    // VirGL blit packet (simplified 2D box blit):
+                    // [0]=s0, [1..4]=scissor, [5]=dst_res, [6]=dst_lvl, [7]=dst_fmt,
+                    // [8]=dx, [9]=dy, [10]=dz, [11]=dw, [12]=dh, [13]=dd,
+                    // [14]=src_res, [15]=src_lvl, [16]=src_fmt, [17]=sx, [18]=sy, [19]=sz, [20]=sw, [21]=sh
+                    if (len >= 22) {
+                        auto dst_it = resources.find(payload[5]);
+                        auto src_it = resources.find(payload[14]);
+                        if (dst_it != resources.end() && src_it != resources.end()) {
+                            auto& dst = dst_it->second;
+                            auto& src = src_it->second;
+                            uint32_t dx = payload[8], dy = payload[9], dw = payload[11], dh = payload[12];
+                            uint32_t sx = payload[17], sy = payload[18], sw = payload[20], sh = payload[21];
+                            if (dw > 0 && dh > 0 && sw > 0 && sh > 0 &&
+                                dx < dst.width && dy < dst.height && sx < src.width && sy < src.height) {
+                                uint32_t eff_dw = std::min(dw, dst.width - dx);
+                                uint32_t eff_dh = std::min(dh, dst.height - dy);
+                                for (uint32_t row = 0; row < eff_dh; ++row) {
+                                    uint32_t src_y = std::min(src.height - 1, sy + (row * sh) / dh);
+                                    for (uint32_t col = 0; col < eff_dw; ++col) {
+                                        uint32_t src_x = std::min(src.width - 1, sx + (col * sw) / dw);
+                                        dst.pixels[(size_t)(dy + row) * dst.width + (dx + col)] =
+                                            src.pixels[(size_t)src_y * src.width + src_x];
+                                    }
+                                }
+#ifdef _WIN32
+                                if (EnsureResourceTexture(dst)) {
+                                    ctx->UpdateSubresource(dst.d3d_tex.Get(), 0, nullptr, dst.pixels.data(), dst.width * 4, 0);
+                                }
+#endif
+                            }
+                        }
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_RESOURCE_INLINE_WRITE: {
+                    // [0]=res_id, [1]=level, [2]=usage, [3]=stride, [4]=layer_stride,
+                    // [5]=x, [6]=y, [7]=z, [8]=w, [9]=h, [10]=d, [11..]=data
+                    if (len > 11) {
+                        auto rit = resources.find(payload[0]);
+                        if (rit != resources.end()) {
+                            auto& r = rit->second;
+                            uint32_t x = payload[5], y = payload[6], w = payload[8], h = payload[9];
+                            const uint8_t* data = reinterpret_cast<const uint8_t*>(payload + 11);
+                            size_t data_bytes = (len - 11) * 4;
+                            uint32_t stride = payload[3] ? payload[3] : (w * 4);
+                            if (x < r.width && y < r.height) {
+                                uint32_t cw = std::min(w, r.width - x);
+                                uint32_t ch = std::min(h, r.height - y);
+                                for (uint32_t row = 0; row < ch; ++row) {
+                                    size_t off = (size_t)row * stride;
+                                    if (off + (size_t)cw * 4 <= data_bytes) {
+                                        std::memcpy(r.pixels.data() + (size_t)(y + row) * r.width + x,
+                                                    data + off, (size_t)cw * 4);
+                                    }
+                                }
+#ifdef _WIN32
+                                if (EnsureResourceTexture(r)) {
+                                    ctx->UpdateSubresource(r.d3d_tex.Get(), 0, nullptr, r.pixels.data(), r.width * 4, 0);
+                                }
+#endif
+                            }
+                        }
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_NOP:
+                case VIRGL_CCMD_BIND_OBJECT:
+                case VIRGL_CCMD_SET_VERTEX_BUFFERS:
+                case VIRGL_CCMD_SET_SCISSOR_STATE:
+                case VIRGL_CCMD_DRAW_VBO:
+                default:
+                    break;
+            }
+        }
+    }
+};
+
+VirtioGpuDevice::VirtioGpuDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi,
+                                 bool secondary_3d)
+    : VirtioPciDevice(16 /* VIRTIO_ID_GPU */, mem, irq, gsi),
+      fb_(fb), secondary_3d_(secondary_3d), impl_(std::make_unique<Impl>())
 {
-    fb_.Resize(width_, height_);
-    g_vgpu_states[this] = {};
+    if (!secondary_3d_) fb_.Resize(width_, height_);
+}
+
+VirtioGpuDevice::~VirtioGpuDevice() = default;
+
+bool VirtioGpuDevice::InitHostD3D11() {
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lk(impl_->mtx);
+    if (impl_->d3d11_ready) return true;
+
+    D3D_FEATURE_LEVEL fl_req[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0
+    };
+    D3D_FEATURE_LEVEL fl_got{};
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = E_FAIL;
+
+    ComPtr<IDXGIFactory1> factory;
+    ComPtr<IDXGIAdapter1> best_adapter;
+    DXGI_ADAPTER_DESC1 best_desc{};
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.GetAddressOf())))) {
+        uint64_t best_vram = 0;
+        for (UINT i = 0; i < 16; ++i) {
+            ComPtr<IDXGIAdapter1> cand;
+            if (factory->EnumAdapters1(i, &cand) == DXGI_ERROR_NOT_FOUND) break;
+            if (!cand) continue;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(cand->GetDesc1(&desc))) continue;
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+            if (!best_adapter || (uint64_t)desc.DedicatedVideoMemory > best_vram) {
+                best_adapter = cand;
+                best_desc = desc;
+                best_vram = (uint64_t)desc.DedicatedVideoMemory;
+            }
+        }
+    }
+
+    if (best_adapter) {
+        hr = D3D11CreateDevice(best_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags,
+                               fl_req, _countof(fl_req), D3D11_SDK_VERSION,
+                               &impl_->dev, &fl_got, &impl_->ctx);
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(best_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags,
+                                   fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
+                                   &impl_->dev, &fl_got, &impl_->ctx);
+        }
+        if (SUCCEEDED(hr)) {
+            impl_->adapter_name = WideToUtf8(best_desc.Description);
+            impl_->is_hardware_gpu = true;
+        }
+    }
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                               fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
+                               &impl_->dev, &fl_got, &impl_->ctx);
+        if (SUCCEEDED(hr)) {
+            impl_->adapter_name = "Hardware D3D11 GPU";
+            impl_->is_hardware_gpu = true;
+        }
+    }
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+                               fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
+                               &impl_->dev, &fl_got, &impl_->ctx);
+        if (FAILED(hr)) return false;
+        impl_->adapter_name = "Microsoft Basic Render Driver (WARP)";
+        impl_->is_hardware_gpu = false;
+    }
+
+    impl_->d3d11_ready = true;
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool VirtioGpuDevice::Is3dActive() const {
+    return impl_ && impl_->d3d11_ready;
+}
+
+bool VirtioGpuDevice::IsHardwareGpu() const {
+    return impl_ && impl_->is_hardware_gpu;
+}
+
+std::string VirtioGpuDevice::AdapterName() const {
+    return impl_ ? impl_->adapter_name : std::string{};
+}
+
+uint64_t VirtioGpuDevice::Commands3dProcessed() const {
+    return impl_ ? impl_->cmds_3d_processed.load(std::memory_order_relaxed) : 0;
+}
+
+uint64_t VirtioGpuDevice::FramesPresented() const {
+    return impl_ ? impl_->frames_presented.load(std::memory_order_relaxed) : 0;
 }
 
 uint32_t VirtioGpuDevice::ReadDeviceConfig(uint64_t offset, uint32_t) {
@@ -78,7 +591,7 @@ uint32_t VirtioGpuDevice::ReadDeviceConfig(uint64_t offset, uint32_t) {
 }
 
 void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
-    auto& st = g_vgpu_states[this];
+    std::lock_guard<std::mutex> lk(impl_->mtx);
     uint16_t head = 0;
     std::vector<DescChainBuf> bufs;
     bool did_work = false;
@@ -86,10 +599,19 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
     while (PopAvailChain(qidx, head, bufs)) {
         if (bufs.size() < 2) { PushUsed(qidx, head, 0); continue; }
 
-        std::vector<uint8_t> req_buf(bufs[0].len);
-        mem_.Read(bufs[0].addr, req_buf.data(), req_buf.size());
+        // Gather all readable request descriptors (standard VirtIO-GPU splits headers & data payloads)
+        std::vector<uint8_t> req_buf;
+        size_t resp_idx = bufs.size() - 1;
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            if (bufs[i].writable) { resp_idx = i; break; }
+            size_t old_sz = req_buf.size();
+            if (old_sz + bufs[i].len > 16u * 1024u * 1024u) break;
+            req_buf.resize(old_sz + bufs[i].len);
+            mem_.Read(bufs[i].addr, req_buf.data() + old_sz, bufs[i].len);
+        }
         if (req_buf.size() < sizeof(VgpuCtrlHdr)) { PushUsed(qidx, head, 0); continue; }
 
+        const auto& resp_buf = bufs[resp_idx];
         VgpuCtrlHdr hdr{};
         std::memcpy(&hdr, req_buf.data(), sizeof(hdr));
         VgpuCtrlHdr resp{ VIRTIO_GPU_RESP_OK_NODATA, 0, hdr.fence_id, hdr.ctx_id, 0 };
@@ -100,45 +622,50 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                 struct { VgpuCtrlHdr h; struct { uint32_t x, y, w, h, en, fl; } p[16]; } di{};
                 di.h = { VIRTIO_GPU_RESP_OK_DISPLAY_INFO, 0, hdr.fence_id, 0, 0 };
                 di.p[0] = { 0, 0, width_, height_, 1, 0 };
-                mem_.Write(bufs.back().addr, &di, std::min<size_t>(sizeof(di), bufs.back().len));
-                written = sizeof(di);
+                written = (uint32_t)std::min<size_t>(sizeof(di), resp_buf.len);
+                mem_.Write(resp_buf.addr, &di, written);
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_CREATE_2D: {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 16) {
                     uint32_t args[4]{};
                     std::memcpy(args, req_buf.data() + sizeof(VgpuCtrlHdr), 16);
-                    VgpuRes2d r{};
+                    VgpuResource r{};
                     r.id = args[0]; r.format = args[1];
                     r.width = std::clamp(args[2], 1u, 3840u);
                     r.height = std::clamp(args[3], 1u, 2160u);
                     r.pixels.assign((size_t)r.width * r.height, 0xFF10141Cu);
-                    st.resources[r.id] = std::move(r);
+                    impl_->resources[r.id] = std::move(r);
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_CREATE_3D: {
-                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 24) {
-                    uint32_t args[6]{};
-                    std::memcpy(args, req_buf.data() + sizeof(VgpuCtrlHdr), 24);
-                    VgpuRes2d r{};
+                // resource_id, target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags, pad
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 28) {
+                    uint32_t args[7]{};
+                    std::memcpy(args, req_buf.data() + sizeof(VgpuCtrlHdr), 28);
+                    VgpuResource r{};
                     r.id = args[0]; r.format = args[2];
                     r.width = std::clamp(args[4], 1u, 3840u);
                     r.height = std::clamp(args[5], 1u, 2160u);
+                    r.depth = std::clamp(args[6], 1u, 64u);
                     r.is_3d = true;
                     r.pixels.assign((size_t)r.width * r.height, 0xFF101828u);
-                    st.resources[r.id] = std::move(r);
+#ifdef _WIN32
+                    impl_->EnsureResourceTexture(r);
+#endif
+                    impl_->resources[r.id] = std::move(r);
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_UNREF: {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
                     uint32_t rid = 0; std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
-                    st.resources.erase(rid);
+                    impl_->resources.erase(rid);
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING: {
@@ -146,8 +673,8 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                     uint32_t rid = 0, nr = 0;
                     std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
                     std::memcpy(&nr,  req_buf.data() + sizeof(VgpuCtrlHdr) + 4, 4);
-                    auto it = st.resources.find(rid);
-                    if (it != st.resources.end()) {
+                    auto it = impl_->resources.find(rid);
+                    if (it != impl_->resources.end()) {
                         it->second.backing.clear();
                         size_t off = sizeof(VgpuCtrlHdr) + 8;
                         for (uint32_t i = 0; i < nr && off + sizeof(VgpuMemEntry) <= req_buf.size(); ++i) {
@@ -158,89 +685,205 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                         }
                     }
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING: {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
                     uint32_t rid = 0; std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
-                    if (auto it = st.resources.find(rid); it != st.resources.end()) it->second.backing.clear();
+                    if (auto it = impl_->resources.find(rid); it != impl_->resources.end()) it->second.backing.clear();
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_SET_SCANOUT: {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 24) {
+                    VgpuRect rc{};
                     uint32_t rid = 0;
+                    std::memcpy(&rc, req_buf.data() + sizeof(VgpuCtrlHdr), sizeof(rc));
                     std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr) + 20, 4);
-                    st.scanout_res_id = rid;
+                    impl_->scanout_res_id = rid;
+                    if (rc.w >= 64 && rc.h >= 64) {
+                        width_ = std::clamp(rc.w, 64u, 3840u);
+                        height_ = std::clamp(rc.h, 64u, 2160u);
+                    }
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: {
+                // VgpuRect r(16), uint64_t offset(8), uint32_t resource_id(4), uint32_t pad(4)
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 28) {
+                    VgpuRect rc{};
+                    uint64_t off = 0;
                     uint32_t rid = 0;
+                    std::memcpy(&rc, req_buf.data() + sizeof(VgpuCtrlHdr), sizeof(rc));
+                    std::memcpy(&off, req_buf.data() + sizeof(VgpuCtrlHdr) + 16, 8);
                     std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr) + 24, 4);
-                    auto it = st.resources.find(rid);
-                    if (it != st.resources.end() && !it->second.backing.empty()) {
-                        auto* dst = reinterpret_cast<uint8_t*>(it->second.pixels.data());
-                        size_t max_bytes = it->second.pixels.size() * 4;
-                        size_t cur = 0;
-                        for (const auto& me : it->second.backing) {
-                            if (cur >= max_bytes) break;
-                            size_t cp = std::min<size_t>(me.length, max_bytes - cur);
-                            mem_.Read(me.addr, dst + cur, cp);
-                            cur += cp;
-                        }
+                    auto it = impl_->resources.find(rid);
+                    if (it != impl_->resources.end()) {
+                        impl_->UploadBackingToResource(mem_, it->second, rc.x, rc.y, rc.w, rc.h, off);
                     }
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
+                break;
+            }
+            case VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D: {
+                // VgpuBox box(24), uint64_t offset(8), uint32_t resource_id(4), level(4), stride(4), layer_stride(4)
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 36) {
+                    VgpuBox box{};
+                    uint64_t off = 0;
+                    uint32_t rid = 0;
+                    std::memcpy(&box, req_buf.data() + sizeof(VgpuCtrlHdr), sizeof(box));
+                    std::memcpy(&off, req_buf.data() + sizeof(VgpuCtrlHdr) + 24, 8);
+                    std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr) + 32, 4);
+                    auto it = impl_->resources.find(rid);
+                    if (it != impl_->resources.end()) {
+                        impl_->UploadBackingToResource(mem_, it->second, box.x, box.y, box.w, box.h, off);
+                    }
+                }
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
+                break;
+            }
+            case VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D: {
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 36) {
+                    uint32_t rid = 0;
+                    std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr) + 32, 4);
+                    auto it = impl_->resources.find(rid);
+                    if (it != impl_->resources.end()) {
+                        impl_->DownloadResourceToBacking(mem_, it->second);
+                    }
+                }
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_RESOURCE_FLUSH: {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 20) {
                     uint32_t rid = 0;
                     std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr) + 16, 4);
-                    auto it = st.resources.find(rid);
-                    if (it != st.resources.end()) {
-                        fb_.UpdateFull(it->second.pixels.data(), it->second.width, it->second.height);
+                    auto it = impl_->resources.find(rid);
+                    if (it != impl_->resources.end()) {
+                        auto& r = it->second;
+                        fb_.UpdateFull(r.pixels.data(), r.width, r.height);
+#ifdef _WIN32
+                        if (impl_->d3d11_ready && impl_->EnsureResourceTexture(r) &&
+                            impl_->EnsureSharedScanout(r.width, r.height)) {
+                            impl_->ctx->CopyResource(impl_->shared_scanout.Get(), r.d3d_tex.Get());
+                            impl_->ctx->Flush();
+                            fb_.SetSharedDxgiHandle(impl_->shared_handle, r.width, r.height, true);
+                        }
+#endif
+                        impl_->frames_presented.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
             }
             case VIRTIO_GPU_CMD_GET_CAPSET_INFO: {
                 struct { VgpuCtrlHdr h; uint32_t id, ver, size, pad; } ci{};
                 ci.h = { VIRTIO_GPU_RESP_OK_CAPSET_INFO, 0, hdr.fence_id, 0, 0 };
-                ci.id = 1; ci.ver = 2; ci.size = 512; // VirGL v2 capset
-                mem_.Write(bufs.back().addr, &ci, std::min<size_t>(sizeof(ci), bufs.back().len));
-                written = sizeof(ci);
+                uint32_t capset_idx = 0;
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
+                    std::memcpy(&capset_idx, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                }
+                ci.id = (capset_idx == 0) ? 1u : 2u; // 1=VIRGL, 2=VIRGL2
+                ci.ver = (capset_idx == 0) ? 1u : 2u;
+                ci.size = 512;
+                written = (uint32_t)std::min<size_t>(sizeof(ci), resp_buf.len);
+                mem_.Write(resp_buf.addr, &ci, written);
                 break;
             }
             case VIRTIO_GPU_CMD_GET_CAPSET: {
                 std::vector<uint8_t> cap(sizeof(VgpuCtrlHdr) + 512, 0);
                 VgpuCtrlHdr ch{ VIRTIO_GPU_RESP_OK_CAPSET, 0, hdr.fence_id, 0, 0 };
                 std::memcpy(cap.data(), &ch, sizeof(ch));
-                mem_.Write(bufs.back().addr, cap.data(), std::min<size_t>(cap.size(), bufs.back().len));
-                written = (uint32_t)cap.size();
+
+                VirglCapsV1 v1{};
+                v1.max_version = 2;
+                v1.prim_mask = 0x7FFFu;
+                v1.vbuf_mask = 0xFFFFFFFFu;
+                v1.sampler_mask = 0xFFFFFFFFu;
+                v1.rtv_mask = 0xFFFFFFFFu;
+                v1.depthstencil_mask = 0x0000FFFFu;
+                v1.glsl_level = 330; // OpenGL 3.3 / GLSL 330 core
+                v1.max_texture_array_layers = 256;
+                v1.max_streamout_buffers = 4;
+                v1.max_dual_source_render_targets = 1;
+                v1.max_render_targets = 8;
+                v1.max_samples = 4;
+                v1.prim_restart = 1;
+                v1.max_tbo_size = 65536;
+                v1.max_uniform_blocks = 12;
+                v1.max_viewports = 16;
+                v1.max_texture_gather_components = 4;
+                v1.max_texture_2d_size = 4096;
+                v1.max_texture_3d_size = 512;
+                v1.max_texture_cube_size = 4096;
+                std::memcpy(cap.data() + sizeof(VgpuCtrlHdr), &v1, sizeof(v1));
+
+                written = (uint32_t)std::min<size_t>(cap.size(), resp_buf.len);
+                mem_.Write(resp_buf.addr, cap.data(), written);
                 break;
             }
-            case VIRTIO_GPU_CMD_CTX_CREATE:
-                st.contexts[hdr.ctx_id] = "virgl-ctx";
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+            case VIRTIO_GPU_CMD_CTX_CREATE: {
+                VirglContext c{};
+                c.ctx_id = hdr.ctx_id;
+                c.name = "virgl-ctx";
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 8) {
+                    uint32_t nlen = 0;
+                    std::memcpy(&nlen, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                    nlen = std::min<uint32_t>(nlen, 64u);
+                    if (sizeof(VgpuCtrlHdr) + 8 + nlen <= req_buf.size() && nlen > 0) {
+                        c.name.assign(reinterpret_cast<const char*>(req_buf.data() + sizeof(VgpuCtrlHdr) + 8), nlen);
+                    }
+                }
+                impl_->contexts[hdr.ctx_id] = std::move(c);
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
+            }
             case VIRTIO_GPU_CMD_CTX_DESTROY:
-                st.contexts.erase(hdr.ctx_id);
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                impl_->contexts.erase(hdr.ctx_id);
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
-            case VIRTIO_GPU_CMD_SUBMIT_3D:
-            case VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D:
-            case VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D:
-            case VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE:
-            case VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE:
+            case VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE: {
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
+                    uint32_t rid = 0;
+                    std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                    impl_->contexts[hdr.ctx_id].attached_resources.insert(rid);
+                }
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
+                break;
+            }
+            case VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE: {
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
+                    uint32_t rid = 0;
+                    std::memcpy(&rid, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                    if (auto it = impl_->contexts.find(hdr.ctx_id); it != impl_->contexts.end()) {
+                        it->second.attached_resources.erase(rid);
+                    }
+                }
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
+                break;
+            }
+            case VIRTIO_GPU_CMD_SUBMIT_3D: {
+                // hdr(24) + uint32_t size(4) + uint32_t pad(4) + uint32_t virgl_cmds[...]
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 8) {
+                    uint32_t cmd_bytes = 0;
+                    std::memcpy(&cmd_bytes, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                    size_t avail = req_buf.size() - (sizeof(VgpuCtrlHdr) + 8);
+                    size_t eff_bytes = std::min<size_t>(cmd_bytes, avail);
+                    size_t words = eff_bytes / 4;
+                    if (words > 0) {
+                        std::vector<uint32_t> stream(words);
+                        std::memcpy(stream.data(), req_buf.data() + sizeof(VgpuCtrlHdr) + 8, words * 4);
+                        impl_->ExecuteVirglStream(hdr.ctx_id, stream.data(), stream.size());
+                    }
+                }
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
+                break;
+            }
             default:
-                mem_.Write(bufs.back().addr, &resp, std::min<size_t>(sizeof(resp), bufs.back().len));
+                mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));
                 break;
         }
 

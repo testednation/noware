@@ -260,7 +260,7 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
 }
 
 BOOLEAN NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len) {
-    if (!dst || len == 0 || len > 16) return FALSE;
+    if (!dst || len == 0 || len > PAGE_SIZE) return FALSE;
     BOOLEAN ok = FALSE;
     KIRQL irql;
     KeAcquireSpinLock(&vm->slots_spinlock, &irql);
@@ -269,6 +269,24 @@ BOOLEAN NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len) {
         if (!s->active || !s->sys_va) continue;
         if (gpa >= s->gpa && (gpa - s->gpa) <= s->size && (ULONG64)len <= s->size - (gpa - s->gpa)) {
             RtlCopyMemory(dst, (PUCHAR)s->sys_va + (gpa - s->gpa), len);
+            ok = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&vm->slots_spinlock, irql);
+    return ok;
+}
+
+BOOLEAN NwEptWriteGuestBytes(NW_VM* vm, ULONG64 gpa, const VOID* src, ULONG32 len) {
+    if (!src || len == 0 || len > PAGE_SIZE) return FALSE;
+    BOOLEAN ok = FALSE;
+    KIRQL irql;
+    KeAcquireSpinLock(&vm->slots_spinlock, &irql);
+    for (ULONG32 i = 0; i < NW_MAX_MEM_SLOTS; ++i) {
+        NW_MEM_SLOT* s = &vm->slots[i];
+        if (!s->active || !s->sys_va || (s->flags & NW_MEM_READONLY)) continue;
+        if (gpa >= s->gpa && (gpa - s->gpa) <= s->size && (ULONG64)len <= s->size - (gpa - s->gpa)) {
+            RtlCopyMemory((PUCHAR)s->sys_va + (gpa - s->gpa), src, len);
             ok = TRUE;
             break;
         }

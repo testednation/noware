@@ -29,10 +29,16 @@ struct VmTelemetry {
     uint64_t vsock_rx_bytes = 0;
     uint64_t vsock_tx_bytes = 0;
     uint32_t gpu_fps = 0;
+    bool gpu_3d_active = false;
+    bool gpu_hardware = false;
+    bool nested_virt_active = false;
+    uint64_t gpu_3d_cmds = 0;
+    uint64_t gpu_frames_presented = 0;
     bool running = false;
     bool paused = false;
     std::string accel_name;
     std::string gpu_name;
+    std::string gpu_adapter;
 };
 
 // x86-64 MMIO instruction emulator (handles EPT violation exits from Ring-0 & WHPX)
@@ -256,20 +262,30 @@ private:
 // GPU Devices (declared here, implemented in src/gpu/)
 class Svga3dPciDevice : public IPciDevice, public IIoDevice {
 public:
-    Svga3dPciDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi);
+    using BarMapCallback = std::function<void(int bar_index, uint64_t addr, uint64_t size, bool is_io)>;
+
+    Svga3dPciDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi,
+                    bool secondary_3d = false, uint32_t vram_mb = 128);
     ~Svga3dPciDevice() override;
     const char* Name() const override { return "NoWare-SVGA3D-DX11"; }
     uint16_t VendorId() const override { return 0x15AD; } // VMware SVGA-II PCI VID
     uint16_t DeviceId() const override { return 0x0405; } // SVGA-II PCI DID
     uint8_t  ClassCode() const override { return 0x03; }  // Display controller
-    uint8_t  SubClass() const override { return 0x00; }
+    uint8_t  SubClass() const override { return secondary_3d_ ? 0x02 : 0x00; } // 0x02=3D controller (UEFI coexistence)
 
     void OnBarMapped(int bar_index, uint64_t addr, uint64_t size, bool is_io) override;
+    void SetBarMapCallback(BarMapCallback cb) { bar_map_cb_ = std::move(cb); }
+    IIoDevice* FifoMmioDevice();
+
     uint64_t Read(uint64_t offset, uint32_t size) override;
     void Write(uint64_t offset, uint32_t size, uint64_t value) override;
 
     bool InitHostD3D11();
     bool Is3dActive() const { return d3d11_ready_; }
+    bool IsHardwareGpu() const;
+    std::string AdapterName() const;
+    uint64_t Commands3dProcessed() const;
+    uint64_t FramesPresented() const;
     void RenderDemo3DFrame(float time_sec); // Renders real D3D11 hardware 3D frame into shared surface
 
 private:
@@ -278,17 +294,30 @@ private:
     gpu::FramebufferHub& fb_;
     IIrqSink& irq_;
     uint32_t gsi_ = 10;
+    bool secondary_3d_ = false;
+    uint32_t vram_mb_ = 128;
     uint32_t index_reg_ = 0;
     uint32_t regs_[64]{};
     bool d3d11_ready_ = false;
+    BarMapCallback bar_map_cb_;
     std::unique_ptr<Impl> impl_;
 };
 
 class VirtioGpuDevice : public VirtioPciDevice {
 public:
-    VirtioGpuDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi);
+    VirtioGpuDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi,
+                    bool secondary_3d = false);
+    ~VirtioGpuDevice() override;
     const char* Name() const override { return "virtio-gpu-2d3d"; }
     uint8_t ClassCode() const override { return 0x03; }
+    uint8_t SubClass() const override { return secondary_3d_ ? 0x02 : 0x00; }
+
+    bool InitHostD3D11();
+    bool Is3dActive() const;
+    bool IsHardwareGpu() const;
+    std::string AdapterName() const;
+    uint64_t Commands3dProcessed() const;
+    uint64_t FramesPresented() const;
 
 protected:
     uint64_t DeviceFeatures() const override { return (1ULL << 32) | (1ULL << 0); /* VERSION_1 | VIRGL */ }
@@ -296,9 +325,12 @@ protected:
     void OnQueueNotify(uint16_t qidx) override;
 
 private:
+    struct Impl;
     gpu::FramebufferHub& fb_;
+    bool secondary_3d_ = false;
     uint32_t width_ = 1024;
     uint32_t height_ = 768;
+    std::unique_ptr<Impl> impl_;
 };
 
 // UEFI / Platform Factory Helpers (implemented in uefi_platform.cpp & storage_ide.cpp)
@@ -461,6 +493,7 @@ private:
 
     gpu::FramebufferHub fb_;
     Uart16550::TxCallback serial_cb_;
+    bool nested_virt_active_ = false;
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<uint64_t> exits_{0};

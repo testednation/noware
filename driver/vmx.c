@@ -216,6 +216,7 @@ NTSTATUS NwVmxGlobalInit(void) {
         g_nw.capabilities = 0;
         return STATUS_SUCCESS;
     }
+    g_nw.capabilities |= NW_CAP_NESTED_VTX;
 
     g_nw.cpu_count = NwCpuCount();
     g_nw.cpus = (NW_CPU_STATE*)NwAllocZeroedNonPaged(sizeof(NW_CPU_STATE) * g_nw.cpu_count, NW_POOL_TAG);
@@ -314,6 +315,7 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     v->guest_mtrr_def_type = 0ULL; /* Reset state: MTRR disabled until firmware programs it */
     v->guest_pat = 0x0007040600070406ULL;
     NwInitDefaultSregs(&v->cached_sregs);
+    NwNestedVmxInitVcpu(v);
     v->active = TRUE;
     ExReleaseFastMutex(&vm->lock);
     return STATUS_SUCCESS;
@@ -321,6 +323,7 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
 
 void NwVcpuDestroy(NW_VCPU* vcpu) {
     if (!vcpu || !vcpu->active) return;
+    NwNestedVmxDestroyVcpu(vcpu);
     if (vcpu->vmcs_va) {
         MmFreeContiguousMemory(vcpu->vmcs_va);
         vcpu->vmcs_va = NULL;
@@ -585,6 +588,13 @@ static ULONG64* NwGuestGprPtr(NW_VCPU* vcpu, ULONG32 idx) {
     return &vcpu->gprs.rax;
 }
 
+void NwProgramVmcsHostStatePublic(void) { NwProgramVmcsHostState(); }
+void NwProgramVmcsControlsAndGuestPublic(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN request_irq_win) {
+    NwProgramVmcsControlsAndGuest(vm, vcpu, request_irq_win);
+}
+void NwSyncGuestStateFromVmcsPublic(NW_VCPU* vcpu) { NwSyncGuestStateFromVmcs(vcpu); }
+ULONG64* NwGuestGprPtrPublic(NW_VCPU* vcpu, ULONG32 idx) { return NwGuestGprPtr(vcpu, idx); }
+
 NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     if (!g_nw.vmx_supported) return STATUS_NOT_SUPPORTED;
 
@@ -604,7 +614,8 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     NwAsmSgdt(&saved_gdtr);
     NwAsmSidt(&saved_idtr);
 
-    if (__vmx_vmclear(&vcpu->vmcs_pa) != 0 || __vmx_vmptrld(&vcpu->vmcs_pa) != 0) {
+    ULONG64* active_vmcs_pa = vcpu->nested.in_l2 ? &vcpu->nested.vmcs02_pa : &vcpu->vmcs_pa;
+    if (__vmx_vmclear(active_vmcs_pa) != 0 || __vmx_vmptrld(active_vmcs_pa) != 0) {
         KeLowerIrql(old_irql);
         NwUnpinCpu(&prev);
         ExReleaseFastMutex(&vcpu->lock);
@@ -666,18 +677,32 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
         if (rc != 0) {
             size_t err_code = 0;
             __vmx_vmread(VMCS_VM_INSTR_ERROR, &err_code);
+            if (vcpu->nested.in_l2) {
+                /* Reflect L2 VM-entry failure cleanly back to L1 guest hypervisor */
+                NwNestedReflectL2Exit(vm, vcpu, (ULONG32)(VMX_EXIT_ENTRY_FAIL_GUEST | (1u << 31)),
+                                      (ULONG64)err_code, 0, 0);
+                continue;
+            }
             run->exit_reason = NW_EXIT_FAIL_ENTRY;
             run->u.fail_entry.hardware_entry_failure_reason = (rc << 32) | (ULONG64)err_code;
             break;
         }
 
-        size_t reason_raw = 0, qual = 0, ilen = 0;
+        size_t reason_raw = 0, qual = 0, ilen = 0, iinfo = 0, exit_intr = 0;
         __vmx_vmread(VMCS_EXIT_REASON, &reason_raw);
         __vmx_vmread(VMCS_EXIT_QUALIFICATION, &qual);
         __vmx_vmread(VMCS_EXIT_INSTR_LEN, &ilen);
+        __vmx_vmread(VMCS_EXIT_INSTR_INFO, &iinfo);
+        __vmx_vmread(VMCS_EXIT_INTR_INFO, &exit_intr);
 
         ULONG32 basic_reason = (ULONG32)(reason_raw & 0xFFFFu);
         NwSyncGuestStateFromVmcs(vcpu);
+
+        /* If an L2 nested guest exited, reflect it back to L1's VM-exit handler */
+        if (vcpu->nested.in_l2 &&
+            NwNestedReflectL2Exit(vm, vcpu, basic_reason, (ULONG64)qual, (ULONG32)ilen, (ULONG32)exit_intr)) {
+            continue;
+        }
 
         /* Keep VM_ENTRY_IA32E_MODE synchronized whenever guest transitions 32-bit <-> 64-bit */
         {
@@ -719,7 +744,11 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                     __cpuidex(regs, (int)leaf, (int)sub);
                     if (leaf == 1) {
                         regs[1] = (regs[1] & 0x0000FFFF) | ((int)(vcpu->vcpu_id & 0xFF) << 24) | (1 << 16); /* APIC ID = vcpu_id */
-                        regs[2] &= ~(1 << 5);  /* Hide VMX */
+                        if (vm->nested_vtx_enabled) {
+                            regs[2] |= (1 << 5);  /* Expose Nested Intel VT-x to L1 guest! */
+                        } else {
+                            regs[2] &= ~(1 << 5); /* Hide VMX */
+                        }
                         regs[2] &= ~(1 << 12); /* Hide FMA */
                         regs[2] &= ~(1 << 17); /* Hide PCID */
                         regs[2] &= ~(1 << 21); /* Hide x2APIC so guest uses standard MMIO xAPIC */
@@ -755,14 +784,32 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                 break;
             }
 
+            case VMX_EXIT_VMCLEAR:
+            case VMX_EXIT_VMLAUNCH:
+            case VMX_EXIT_VMPTRLD:
+            case VMX_EXIT_VMPTRST:
+            case VMX_EXIT_VMREAD:
+            case VMX_EXIT_VMRESUME:
+            case VMX_EXIT_VMWRITE:
+            case VMX_EXIT_VMXOFF:
+            case VMX_EXIT_VMXON:
+            case VMX_EXIT_INVEPT:
+            case VMX_EXIT_INVVPID: {
+                if (!NwNestedHandleVmxInstruction(vm, vcpu, basic_reason, (ULONG64)qual, (ULONG32)iinfo, (ULONG32)ilen)) {
+                    run->exit_reason = NW_EXIT_UNKNOWN;
+                    keep_running = FALSE;
+                }
+                break;
+            }
+
             case VMX_EXIT_CR_ACCESS: {
                 ULONG32 cr_num  = (ULONG32)(qual & 0xFu);
                 ULONG32 ac_type = (ULONG32)((qual >> 4) & 0x3u);
                 ULONG32 gpr_idx = (ULONG32)((qual >> 8) & 0xFu);
                 ULONG64* gpr = NwGuestGprPtr(vcpu, gpr_idx);
                 if (cr_num == 4 && ac_type == 0) {
-                    /* MOV CR4, reg: preserve hidden host VMXE bit while updating guest shadow */
-                    ULONG64 val = *gpr & ~(1ULL << 13);
+                    /* MOV CR4, reg: preserve guest CR4.VMXE shadow when nested VT-x is enabled */
+                    ULONG64 val = vm->nested_vtx_enabled ? *gpr : (*gpr & ~(1ULL << 13));
                     ULONG64 cr4_f0 = NwReadMsr(IA32_VMX_CR4_FIXED0);
                     ULONG64 cr4_f1 = NwReadMsr(IA32_VMX_CR4_FIXED1);
                     vcpu->cached_sregs.cr4 = val;
@@ -850,25 +897,27 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
             case VMX_EXIT_RDMSR: {
                 ULONG32 idx = (ULONG32)vcpu->gprs.rcx;
                 ULONG64 val = 0;
-                switch (idx) {
-                    case 0x00000010u:         val = __rdtsc(); break; /* IA32_TSC */
-                    case IA32_APIC_BASE:      val = vcpu->guest_apic_base; break;
-                    case 0x000000FEu:         val = 0x00000508ULL; break; /* IA32_MTRR_CAP */
-                    case 0x000001A0u:         val = 0x00000001ULL; break; /* IA32_MISC_ENABLE */
-                    case IA32_PAT:            val = vcpu->guest_pat; break;
-                    case 0x000002FFu:         val = vcpu->guest_mtrr_def_type; break; /* IA32_MTRR_DEF_TYPE */
-                    case IA32_SYSENTER_CS:    val = vcpu->guest_sysenter_cs; break;
-                    case IA32_SYSENTER_ESP:   val = vcpu->guest_sysenter_esp; break;
-                    case IA32_SYSENTER_EIP:   val = vcpu->guest_sysenter_eip; break;
-                    case IA32_EFER:           val = vcpu->cached_sregs.efer; break;
-                    case IA32_STAR:           val = vcpu->guest_star; break;
-                    case IA32_LSTAR:          val = vcpu->guest_lstar; break;
-                    case IA32_CSTAR:          val = vcpu->guest_cstar; break;
-                    case IA32_FMASK:          val = vcpu->guest_fmask; break;
-                    case IA32_FS_BASE:        val = vcpu->cached_sregs.fs.base; break;
-                    case IA32_GS_BASE:        val = vcpu->cached_sregs.gs.base; break;
-                    case IA32_KERNEL_GS_BASE: val = vcpu->guest_kernel_gs_base; break;
-                    default:                  val = 0; break; /* Safe zero for MTRR/probe MSRs */
+                if (!NwNestedReadMsr(vm, vcpu, idx, &val)) {
+                    switch (idx) {
+                        case 0x00000010u:         val = __rdtsc(); break; /* IA32_TSC */
+                        case IA32_APIC_BASE:      val = vcpu->guest_apic_base; break;
+                        case 0x000000FEu:         val = 0x00000508ULL; break; /* IA32_MTRR_CAP */
+                        case 0x000001A0u:         val = 0x00000001ULL; break; /* IA32_MISC_ENABLE */
+                        case IA32_PAT:            val = vcpu->guest_pat; break;
+                        case 0x000002FFu:         val = vcpu->guest_mtrr_def_type; break; /* IA32_MTRR_DEF_TYPE */
+                        case IA32_SYSENTER_CS:    val = vcpu->guest_sysenter_cs; break;
+                        case IA32_SYSENTER_ESP:   val = vcpu->guest_sysenter_esp; break;
+                        case IA32_SYSENTER_EIP:   val = vcpu->guest_sysenter_eip; break;
+                        case IA32_EFER:           val = vcpu->cached_sregs.efer; break;
+                        case IA32_STAR:           val = vcpu->guest_star; break;
+                        case IA32_LSTAR:          val = vcpu->guest_lstar; break;
+                        case IA32_CSTAR:          val = vcpu->guest_cstar; break;
+                        case IA32_FMASK:          val = vcpu->guest_fmask; break;
+                        case IA32_FS_BASE:        val = vcpu->cached_sregs.fs.base; break;
+                        case IA32_GS_BASE:        val = vcpu->cached_sregs.gs.base; break;
+                        case IA32_KERNEL_GS_BASE: val = vcpu->guest_kernel_gs_base; break;
+                        default:                  val = 0; break; /* Safe zero for MTRR/probe MSRs */
+                    }
                 }
                 vcpu->gprs.rax = (ULONG32)(val & 0xFFFFFFFFULL);
                 vcpu->gprs.rdx = (ULONG32)(val >> 32);
@@ -880,27 +929,29 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
             case VMX_EXIT_WRMSR: {
                 ULONG32 idx = (ULONG32)vcpu->gprs.rcx;
                 ULONG64 val = (vcpu->gprs.rax & 0xFFFFFFFFULL) | ((vcpu->gprs.rdx & 0xFFFFFFFFULL) << 32);
-                switch (idx) {
-                    case IA32_EFER: {
-                        if ((val & (1ULL << 8)) && (vcpu->cached_sregs.cr0 & (1ULL << 31))) val |= (1ULL << 10);
-                        vcpu->cached_sregs.efer = val;
-                        __vmx_vmwrite(VMCS_GUEST_IA32_EFER, val);
-                        break;
+                if (!NwNestedWriteMsr(vm, vcpu, idx, val)) {
+                    switch (idx) {
+                        case IA32_EFER: {
+                            if ((val & (1ULL << 8)) && (vcpu->cached_sregs.cr0 & (1ULL << 31))) val |= (1ULL << 10);
+                            vcpu->cached_sregs.efer = val;
+                            __vmx_vmwrite(VMCS_GUEST_IA32_EFER, val);
+                            break;
+                        }
+                        case IA32_APIC_BASE:      vcpu->guest_apic_base = val; break;
+                        case IA32_PAT:            vcpu->guest_pat = val; break;
+                        case 0x000002FFu:         vcpu->guest_mtrr_def_type = val; break;
+                        case IA32_SYSENTER_CS:    vcpu->guest_sysenter_cs = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, val); break;
+                        case IA32_SYSENTER_ESP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_esp = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, val); } break;
+                        case IA32_SYSENTER_EIP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_eip = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, val); } break;
+                        case IA32_STAR:           vcpu->guest_star = val; break;
+                        case IA32_LSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_lstar = val; break;
+                        case IA32_CSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_cstar = val; break;
+                        case IA32_FMASK:          vcpu->guest_fmask = val & 0xFFFFFFFFULL; break;
+                        case IA32_FS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.fs.base = val; __vmx_vmwrite(VMCS_GUEST_FS_BASE, val); } break;
+                        case IA32_GS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.gs.base = val; __vmx_vmwrite(VMCS_GUEST_GS_BASE, val); } break;
+                        case IA32_KERNEL_GS_BASE: if (NwIsCanonicalAddr(val)) vcpu->guest_kernel_gs_base = val; break;
+                        default:                  break; /* Accept benign MTRR/PAT/BIOS_SIGN writes */
                     }
-                    case IA32_APIC_BASE:      vcpu->guest_apic_base = val; break;
-                    case IA32_PAT:            vcpu->guest_pat = val; break;
-                    case 0x000002FFu:         vcpu->guest_mtrr_def_type = val; break;
-                    case IA32_SYSENTER_CS:    vcpu->guest_sysenter_cs = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, val); break;
-                    case IA32_SYSENTER_ESP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_esp = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, val); } break;
-                    case IA32_SYSENTER_EIP:   if (NwIsCanonicalAddr(val)) { vcpu->guest_sysenter_eip = val; __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, val); } break;
-                    case IA32_STAR:           vcpu->guest_star = val; break;
-                    case IA32_LSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_lstar = val; break;
-                    case IA32_CSTAR:          if (NwIsCanonicalAddr(val)) vcpu->guest_cstar = val; break;
-                    case IA32_FMASK:          vcpu->guest_fmask = val & 0xFFFFFFFFULL; break;
-                    case IA32_FS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.fs.base = val; __vmx_vmwrite(VMCS_GUEST_FS_BASE, val); } break;
-                    case IA32_GS_BASE:        if (NwIsCanonicalAddr(val)) { vcpu->cached_sregs.gs.base = val; __vmx_vmwrite(VMCS_GUEST_GS_BASE, val); } break;
-                    case IA32_KERNEL_GS_BASE: if (NwIsCanonicalAddr(val)) vcpu->guest_kernel_gs_base = val; break;
-                    default:                  break; /* Accept benign MTRR/PAT/BIOS_SIGN writes */
                 }
                 vcpu->guest_rip += ilen;
                 __vmx_vmwrite(VMCS_GUEST_RIP, vcpu->guest_rip);
@@ -923,7 +974,8 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
         run->exit_reason = NW_EXIT_CANCELLED;
     }
 
-    __vmx_vmclear(&vcpu->vmcs_pa);
+    active_vmcs_pa = vcpu->nested.in_l2 ? &vcpu->nested.vmcs02_pa : &vcpu->vmcs_pa;
+    __vmx_vmclear(active_vmcs_pa);
     vcpu->gprs.launched = 0;
 
     KeLowerIrql(old_irql);

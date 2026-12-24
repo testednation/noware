@@ -78,6 +78,17 @@ bool VmMachine::Start(std::string* err) {
     accel_ = accel::CreateAccelerator(cfg_.accelerator, err);
     if (!accel_) return false;
 
+    nested_virt_active_ = false;
+    if (cfg_.enable_nested_virt) {
+        std::string nest_err;
+        if (accel_->SetNestedVirtualization(true, &nest_err)) {
+            nested_virt_active_ = true;
+        } else if (serial_cb_) {
+            std::string note = "[NoWare VMM] Nested VT-x requested but unavailable: " + nest_err + "\r\n";
+            for (char c : note) serial_cb_(c);
+        }
+    }
+
     uint64_t ram_bytes = cfg_.memory_mb * 1024ULL * 1024ULL;
     if (ram_bytes < 64ULL * 1024 * 1024) ram_bytes = 64ULL * 1024 * 1024;
     if (ram_bytes > 0xB0000000ULL) ram_bytes = 0xB0000000ULL; // Keep below 3GB PCI MMIO hole
@@ -167,20 +178,32 @@ bool VmMachine::Start(std::string* err) {
     pci_->AttachDeviceFn(2, 0, bochs_vga, false);
     if (bochs_vbe_io) pio_.Register(0x01CE, 0x03, bochs_vbe_io);
 
-    // Attach 3D GPU (SVGA3D-DX11 for 3D Sandbox / non-UEFI, or VirtIO-GPU 2D/3D) at PCI 0:3.0.
-    // Note: In UEFI mode, avoid attaching a second competing VGA device (0x15AD:0x0405) so OVMF
-    // QemuVideoDxe and Windows GOP cleanly drive the single 16 MB Bochs linear framebuffer at 00:02.0.
+    // Attach 3D GPU (SVGA3D-DX11 or VirtIO-GPU 2D/3D) at PCI 0:3.0.
+    // In UEFI mode with 3D enabled, attach as PCI subclass 0x02 (3D Controller) so OVMF
+    // QemuVideoDxe and Windows GOP cleanly drive the single 16 MB Bochs linear framebuffer
+    // at 00:02.0 while the guest OS loads hardware 3D acceleration on 00:03.0.
     uint8_t next_pci_dev = 3;
-    if (cfg_.firmware != FirmwareMode::Uefi) {
+    bool attach_3d_gpu = (cfg_.firmware != FirmwareMode::Uefi) || cfg_.enable_3d;
+    bool secondary_3d = (cfg_.firmware == FirmwareMode::Uefi);
+    if (attach_3d_gpu) {
         if (cfg_.gpu_mode == gpu::GpuMode::Svga3d) {
-            svga3d_ = std::make_shared<Svga3dPciDevice>(mem_, fb_, *irq_, 10);
+            svga3d_ = std::make_shared<Svga3dPciDevice>(mem_, fb_, *irq_, 10, secondary_3d, cfg_.vram_mb);
             if (cfg_.enable_3d) svga3d_->InitHostD3D11();
+            auto last_fifo_bar = std::make_shared<uint64_t>(0xE8000000ULL);
+            mmio_.Register(*last_fifo_bar, 0x00200000ULL, svga3d_->FifoMmioDevice());
+            svga3d_->SetBarMapCallback([this, last_fifo_bar](int bar_idx, uint64_t addr, uint64_t size, bool is_io) {
+                if (is_io || bar_idx != 2 || addr == 0 || !svga3d_) return;
+                if (*last_fifo_bar && *last_fifo_bar != addr) mmio_.Unregister(*last_fifo_bar);
+                mmio_.Register(addr, size, svga3d_->FifoMmioDevice());
+                *last_fifo_bar = addr;
+            });
             pci_->AttachDevice(next_pci_dev, svga3d_);
             mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, svga3d_.get());
             pio_.Register(0x1070, 0x08, svga3d_.get());
             next_pci_dev++;
         } else {
-            vgpu_ = std::make_shared<VirtioGpuDevice>(mem_, fb_, *irq_, 10);
+            vgpu_ = std::make_shared<VirtioGpuDevice>(mem_, fb_, *irq_, 10, secondary_3d);
+            if (cfg_.enable_3d) vgpu_->InitHostD3D11();
             pci_->AttachDevice(next_pci_dev, vgpu_);
             mmio_.Register(0xC0000000ULL + (uint64_t)next_pci_dev * 0x100000ULL, 0x10000, vgpu_.get());
             next_pci_dev++;
@@ -472,6 +495,7 @@ void VmMachine::StartApVcpu(uint32_t ap_id, uint8_t sipi_vector) {
 void VmMachine::CleanupResources() {
     pio_.Clear();
     mmio_.Clear();
+    nested_virt_active_ = false;
     bochs_vga_flush_ = nullptr;
     lapic_tick_ = nullptr;
     hpet_tick_ = nullptr;
@@ -883,10 +907,33 @@ VmTelemetry VmMachine::GetTelemetry() const {
     }
     t.running = running_.load();
     t.paused = paused_.load();
+    t.nested_virt_active = nested_virt_active_;
     t.accel_name = accel_ ? accel_->Name() : "Stopped";
-    t.gpu_name = (cfg_.firmware == FirmwareMode::Uefi)
-        ? "UEFI GOP + SVGA3D (Direct3D 11)"
-        : (svga3d_ ? (svga3d_->Is3dActive() ? "SVGA3D (Direct3D 11 Hardware)" : "SVGA-II (2D)") : "virtio-gpu");
+    if (nested_virt_active_) t.accel_name += " [Nested VT-x]";
+
+    if (svga3d_) {
+        t.gpu_3d_active = svga3d_->Is3dActive();
+        t.gpu_hardware = svga3d_->IsHardwareGpu();
+        t.gpu_3d_cmds = svga3d_->Commands3dProcessed();
+        t.gpu_frames_presented = svga3d_->FramesPresented();
+        t.gpu_adapter = svga3d_->AdapterName();
+        std::string mode = t.gpu_3d_active
+            ? (t.gpu_hardware ? "SVGA3D (D3D11 Hardware)" : "SVGA3D (D3D11 WARP)")
+            : "SVGA-II (2D)";
+        t.gpu_name = (cfg_.firmware == FirmwareMode::Uefi) ? ("UEFI GOP + " + mode) : mode;
+    } else if (vgpu_) {
+        t.gpu_3d_active = vgpu_->Is3dActive();
+        t.gpu_hardware = vgpu_->IsHardwareGpu();
+        t.gpu_3d_cmds = vgpu_->Commands3dProcessed();
+        t.gpu_frames_presented = vgpu_->FramesPresented();
+        t.gpu_adapter = vgpu_->AdapterName();
+        std::string mode = t.gpu_3d_active
+            ? (t.gpu_hardware ? "VirtIO-GPU VirGL (D3D11 Hardware)" : "VirtIO-GPU VirGL (WARP)")
+            : "VirtIO-GPU (VirGL Software)";
+        t.gpu_name = (cfg_.firmware == FirmwareMode::Uefi) ? ("UEFI GOP + " + mode) : mode;
+    } else {
+        t.gpu_name = (cfg_.firmware == FirmwareMode::Uefi) ? "UEFI GOP (Bochs VBE)" : "Standard VGA";
+    }
     return t;
 }
 

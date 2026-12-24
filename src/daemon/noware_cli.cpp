@@ -20,8 +20,8 @@ static void PrintUsage() {
     std::printf(
         "noware-cli — NoWare KVM-Class Hypervisor CLI\n"
         "Usage:\n"
-        "  noware-cli status                   Show Ring-0 VT-x/EPT & WHPX status\n"
-        "  noware-cli run [--mem MB] [--vcpus N] [--disk PATH] [--kernel BZIMAGE] [--initrd PATH] [--seconds N]\n"
+        "  noware-cli status                   Show Ring-0 VT-x/EPT, Nested VT-x, WHPX & Host GPU status\n"
+        "  noware-cli run [--mem MB] [--vcpus N] [--nested] [--gpu svga3d|virtio] [--no-3d] [--disk PATH] [--kernel BZIMAGE] [--initrd PATH] [--seconds N]\n"
         "  noware-cli ping                     Ping running nowared daemon\n"
         "  noware-cli list-disks               List physical disks (\\\\.\\PhysicalDriveN, read-only probe)\n"
         "  noware-cli wizard --status|--reset|--complete [--state FILE]\n"
@@ -1165,12 +1165,13 @@ int wmain(int argc, wchar_t** argv) {
         bool r0 = noware::accel::IsNowareDriverAvailable(&c);
         bool wh = noware::accel::IsWhpxAvailable();
         if (r0) {
-            std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : ACTIVE (API v%u, caps=0x%llX: %s%s%s%s, max_vcpus=%u)",
+            std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : ACTIVE (API v%u, caps=0x%llX: %s%s%s%s%s, max_vcpus=%u)",
                 c.api_version, (unsigned long long)c.capabilities,
                 (c.capabilities & NW_CAP_VTX) ? "VT-x " : "",
                 (c.capabilities & NW_CAP_EPT) ? "EPT " : "",
                 (c.capabilities & NW_CAP_UNRESTRICTED_GUEST) ? "UG " : "",
-                (c.capabilities & NW_CAP_VPID) ? "VPID" : "",
+                (c.capabilities & NW_CAP_VPID) ? "VPID " : "",
+                (c.capabilities & NW_CAP_NESTED_VTX) ? "NESTED-VTX" : "",
                 c.max_vcpus);
         } else if (c.api_version != 0) {
             std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : LOADED (passive mode: VT-x/EPT unavailable or Hyper-V active)");
@@ -1178,6 +1179,17 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : Not loaded");
         }
         std::printf("\nWindows Hypervisor Platform (WHPX)  : %s\n", wh ? "AVAILABLE" : "Unavailable (Hyper-V Off)");
+        auto gpus = noware::gpu::EnumerateHostGpus();
+        if (gpus.empty()) {
+            std::printf("Host 3D GPU Acceleration (DXGI)     : None detected (WARP software fallback)\n");
+        } else {
+            for (size_t i = 0; i < gpus.size(); ++i) {
+                const auto& g = gpus[i];
+                std::printf("Host 3D GPU [%zu]                     : %s (%llu MB VRAM, %s, %s)\n",
+                    i, g.adapter_name.c_str(), (unsigned long long)g.dedicated_vram_mb,
+                    g.is_hardware ? "Hardware" : "Software/WARP", g.feature_level.c_str());
+            }
+        }
         return 0;
     }
 
@@ -1292,6 +1304,12 @@ int wmain(int argc, wchar_t** argv) {
             std::wstring a = argv[i];
             if (a == L"--mem" && i + 1 < argc) cfg.memory_mb = _wtoi(argv[++i]);
             else if (a == L"--vcpus" && i + 1 < argc) cfg.vcpus = _wtoi(argv[++i]);
+            else if (a == L"--nested") cfg.enable_nested_virt = true;
+            else if (a == L"--no-3d") cfg.enable_3d = false;
+            else if (a == L"--gpu" && i + 1 < argc) {
+                std::wstring g = argv[++i];
+                cfg.gpu_mode = (g == L"virtio" || g == L"virgl") ? noware::gpu::GpuMode::VirtioGpu : noware::gpu::GpuMode::Svga3d;
+            }
             else if (a == L"--uefi") cfg.firmware = noware::FirmwareMode::Uefi;
             else if (a == L"--monitor") cfg.firmware = noware::FirmwareMode::BuiltInMonitor;
             else if (a == L"--iso" && i + 1 < argc) cfg.iso_path = argv[++i];

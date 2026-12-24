@@ -74,6 +74,8 @@ bool SaveVmProfileFile(const std::wstring& path, const VmConfig& cfg, std::strin
     f << "firmware=" << (int)cfg.firmware << "\n";
     f << "gpu_mode=" << (int)cfg.gpu_mode << "\n";
     f << "enable_3d=" << (cfg.enable_3d ? 1 : 0) << "\n";
+    f << "vram_mb=" << cfg.vram_mb << "\n";
+    f << "enable_nested_virt=" << (cfg.enable_nested_virt ? 1 : 0) << "\n";
     f << "enable_tpm2=" << (cfg.enable_tpm2 ? 1 : 0) << "\n";
     f << "enable_audio=" << (cfg.enable_audio ? 1 : 0) << "\n";
     f << "enable_usb_xhci=" << (cfg.enable_usb_xhci ? 1 : 0) << "\n";
@@ -109,6 +111,8 @@ bool LoadVmProfileFile(const std::wstring& path, VmConfig& out_cfg, std::string*
         else if (k == "firmware") out_cfg.firmware = (FirmwareMode)std::atoi(v.c_str());
         else if (k == "gpu_mode") out_cfg.gpu_mode = (gpu::GpuMode)std::atoi(v.c_str());
         else if (k == "enable_3d") out_cfg.enable_3d = (v == "1");
+        else if (k == "vram_mb") out_cfg.vram_mb = (uint32_t)std::max(32, std::atoi(v.c_str()));
+        else if (k == "enable_nested_virt") out_cfg.enable_nested_virt = (v == "1");
         else if (k == "enable_tpm2") out_cfg.enable_tpm2 = (v == "1");
         else if (k == "enable_audio") out_cfg.enable_audio = (v == "1");
         else if (k == "enable_usb_xhci") out_cfg.enable_usb_xhci = (v == "1");

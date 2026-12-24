@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace noware::gpu {
@@ -11,6 +12,18 @@ enum class GpuMode {
     Svga3d,     // VMware SVGA-II / SVGA3D -> Host Direct3D 11 (Windows guest 3D primary)
     VirtioGpu,  // virtio-gpu 2D/3D (VirGL/Venus -> Host D3D11/OpenGL)
 };
+
+struct HostGpuInfo {
+    std::string adapter_name;
+    uint64_t dedicated_vram_mb = 0;
+    uint32_t vendor_id = 0;
+    uint32_t device_id = 0;
+    bool is_hardware = false;
+    std::string feature_level;
+};
+
+// Enumerates host GPUs via DXGI (Windows) or returns an empty list on non-Windows hosts.
+std::vector<HostGpuInfo> EnumerateHostGpus();
 
 struct DisplaySurface {
     uint32_t width = 1024;

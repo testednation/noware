@@ -282,14 +282,20 @@ public:
         WHV_PARTITION_PROPERTY prop{};
         prop.ProcessorCount = 4;
         g_whpx.SetPartitionProperty(part_, WHvPartitionPropertyCodeProcessorCount, &prop, sizeof(prop));
+        caps_.api_version = NOWARE_HV_API_VERSION;
+        caps_.max_vcpus = 16;
+        caps_.max_memory_slots = 32;
+        caps_.capabilities = NW_CAP_VTX | NW_CAP_EPT | NW_CAP_UNRESTRICTED_GUEST | NW_CAP_NESTED_VTX;
+        return true;
+    }
+
+    bool EnsureSetup(std::string* err) {
+        if (setup_done_) return true;
         if (FAILED(g_whpx.SetupPartition(part_))) {
             if (err) *err = "WHvSetupPartition failed";
             return false;
         }
-        caps_.api_version = NOWARE_HV_API_VERSION;
-        caps_.max_vcpus = 16;
-        caps_.max_memory_slots = 32;
-        caps_.capabilities = NW_CAP_VTX | NW_CAP_EPT | NW_CAP_UNRESTRICTED_GUEST;
+        setup_done_ = true;
         return true;
     }
 
@@ -297,7 +303,25 @@ public:
     const char* Name() const override { return "Windows Hypervisor Platform (WHPX)"; }
     nw_caps_info Caps() const override { return caps_; }
 
+    bool SetNestedVirtualization(bool enabled, std::string* err) override {
+        if (!enabled) return true;
+        if (setup_done_) {
+            if (err) *err = "WHPX nested virtualization must be configured before creating vCPUs";
+            return false;
+        }
+        // WHvPartitionPropertyCodeNestedVirtualization = 0x00001012 (Win10 2004+ / Win11)
+        BOOL nest = TRUE;
+        HRESULT hr = g_whpx.SetPartitionProperty(
+            part_, static_cast<WHV_PARTITION_PROPERTY_CODE>(0x00001012), &nest, sizeof(nest));
+        if (FAILED(hr)) {
+            if (err) *err = "WHPX host refused nested virtualization (needs Win10 2004+/Win11 + VT-x/SVM)";
+            return false;
+        }
+        return true;
+    }
+
     bool SetMemoryRegion(uint32_t, uint64_t gpa, uint64_t size, void* host_ptr, uint32_t flags, std::string* err) override {
+        if (!EnsureSetup(err)) return false;
         WHV_MAP_GPA_RANGE_FLAGS f = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute;
         if ((flags & NW_MEM_READONLY) == 0) f |= WHvMapGpaRangeFlagWrite;
         if (FAILED(g_whpx.MapGpaRange(part_, host_ptr, gpa, size, f))) {
@@ -308,6 +332,7 @@ public:
     }
 
     std::unique_ptr<IVcpu> CreateVcpu(uint32_t vcpu_id, std::string* err) override {
+        if (!EnsureSetup(err)) return false;
         if (FAILED(g_whpx.CreateVirtualProcessor(part_, vcpu_id, 0))) {
             if (err) *err = "WHvCreateVirtualProcessor failed";
             return nullptr;
@@ -317,6 +342,7 @@ public:
 
 private:
     WHV_PARTITION_HANDLE part_ = nullptr;
+    bool setup_done_ = false;
     nw_caps_info caps_{};
 };
 

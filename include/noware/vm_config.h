@@ -38,6 +38,8 @@ struct VmConfig {
     gpu::GpuMode gpu_mode = gpu::GpuMode::Svga3d;
     FirmwareMode firmware = FirmwareMode::Uefi;
     bool enable_3d = true;
+    uint32_t vram_mb = 128;
+    bool enable_nested_virt = false;
     bool enable_tpm2 = true;
     bool enable_audio = true;
     bool enable_usb_xhci = true;

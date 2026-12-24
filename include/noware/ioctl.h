@@ -60,6 +60,7 @@ typedef uint64_t nw_u64;
 #define IOCTL_NW_SET_MSRS              CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x80F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NW_REGISTER_IOEVENT      CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NW_SIGNAL_MSI            CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NW_SET_VM_CONFIG         CTL_CODE(FILE_DEVICE_NOWARE_HV, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #endif
 
 /* Capability flags returned by IOCTL_NW_CHECK_CAPS */
@@ -70,6 +71,10 @@ typedef uint64_t nw_u64;
 #define NW_CAP_AMD_SVM             (1ULL << 4)
 #define NW_CAP_IN_KERNEL_LAPIC     (1ULL << 5)
 #define NW_CAP_DIRTY_LOG           (1ULL << 6)
+#define NW_CAP_NESTED_VTX          (1ULL << 7)
+
+/* VM configuration flags for IOCTL_NW_SET_VM_CONFIG */
+#define NW_VM_FLAG_NESTED_VTX      (1U << 0)
 
 /* Memory region flags */
 #define NW_MEM_READONLY            (1U << 0)
@@ -106,6 +111,12 @@ struct nw_caps_info {
 struct nw_create_vm_out {
     nw_u32 vm_id;
     nw_u32 reserved;
+};
+
+struct nw_vm_config {
+    nw_u32 vm_id;
+    nw_u32 flags;
+    nw_u64 reserved;
 };
 
 struct nw_memory_region {

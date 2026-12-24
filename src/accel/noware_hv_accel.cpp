@@ -246,6 +246,18 @@ public:
         return std::make_unique<NowareRing0Vcpu>(hdev_, vm_id_, vcpu_id);
     }
 
+    bool SetNestedVirtualization(bool enabled, std::string* err) override {
+        nw_vm_config cfg{};
+        cfg.vm_id = vm_id_;
+        cfg.flags = enabled ? NW_VM_FLAG_NESTED_VTX : 0u;
+        DWORD ret = 0;
+        if (!DeviceIoControl(hdev_, IOCTL_NW_SET_VM_CONFIG, &cfg, sizeof(cfg), nullptr, 0, &ret, nullptr)) {
+            if (err) *err = "IOCTL_NW_SET_VM_CONFIG(nested VT-x) failed (" + std::to_string(GetLastError()) + ")";
+            return false;
+        }
+        return true;
+    }
+
 private:
     HANDLE hdev_ = INVALID_HANDLE_VALUE;
     uint32_t vm_id_ = 0;

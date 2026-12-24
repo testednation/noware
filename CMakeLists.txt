@@ -26,15 +26,21 @@ if(WIN32)
     target_link_libraries(noware_livehw PUBLIC wintrust wininet)
 endif()
 
-# Real PC-class devices: AHCI + NVMe + e1000 (portable register models)
+# Real PC-class devices: AHCI + NVMe + e1000 + VirtIO-GPU 3D (portable register models)
 add_library(noware_devices STATIC
     src/vmm/devices_ahci.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp
     src/vmm/devices_nvme.cpp
     src/vmm/devices_e1000.cpp
     src/vmm/memory_bus.cpp
+    src/vmm/virtio_core.cpp
+    src/gpu/framebuffer_hub.cpp
+    src/gpu/virtio_gpu.cpp
 )
 target_include_directories(noware_devices PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_devices PUBLIC noware_blk)
+if(WIN32)
+    target_link_libraries(noware_devices PUBLIC d3d11 dxgi)
+endif()
 
 enable_testing()
 add_executable(test_live_hardware tests/test_live_hardware.cpp)

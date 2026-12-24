@@ -279,8 +279,9 @@ bool ExportVmToVmx(const VmConfig& cfg, const std::wstring& out_vmx_path, std::s
     f << "numvcpus = \"" << cfg.vcpus << "\"\n";
     f << "firmware = \"" << (cfg.firmware == FirmwareMode::Uefi ? "efi" : "bios") << "\"\n";
     f << "guestOS = \"windows11-64\"\n";
+    f << "vhv.enable = \"" << (cfg.enable_nested_virt ? "TRUE" : "FALSE") << "\"\n";
     f << "mks.enable3d = \"" << (cfg.enable_3d ? "TRUE" : "FALSE") << "\"\n";
-    f << "svga.vramSize = \"16777216\"\n";
+    f << "svga.vramSize = \"" << ((uint64_t)(cfg.vram_mb ? cfg.vram_mb : 128) * 1024ULL * 1024ULL) << "\"\n";
     f << "vtpm.present = \"" << (cfg.enable_tpm2 ? "TRUE" : "FALSE") << "\"\n";
     f << "sound.present = \"" << (cfg.enable_audio ? "TRUE" : "FALSE") << "\"\n";
     f << "usb_xhci.present = \"" << (cfg.enable_usb_xhci ? "TRUE" : "FALSE") << "\"\n";

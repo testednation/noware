@@ -37,7 +37,7 @@ build_driver() {
     -D_KERNEL_MODE $defs -DPOOL_ZERO_DOWN_LEVEL_SUPPORT
     -I$TC/$triple/include/ddk -Iinclude"
   echo "-- $arch ($triple) --"
-  for f in driver vmx ept; do
+  for f in driver vmx nested_vmx ept; do
     $cc $flags -c "driver/$f.c" -o "$out/$f.o"
   done
   $cc -c driver/vmx_asm_gas.S -o "$out/vmx_asm.o"
@@ -49,7 +49,7 @@ build_driver() {
     -Wl,--major-os-version,"${sysver%.*}" \
     -Wl,--minor-os-version,"${sysver#*.}" \
     -o "$out/noware_hv.sys" \
-    "$out/driver.o" "$out/vmx.o" "$out/ept.o" "$out/vmx_asm.o" \
+    "$out/driver.o" "$out/vmx.o" "$out/nested_vmx.o" "$out/ept.o" "$out/vmx_asm.o" \
     "$out/noware_hv.res.o" -lntoskrnl -lhal
   cp driver/noware_hv.inf driver/install_driver.cmd \
      driver/install_autostart.cmd driver/uninstall_driver.cmd \

@@ -129,6 +129,8 @@ enum BtnId {
     BTN_TOGGLE_TPM2,
     BTN_TOGGLE_AUDIO,
     BTN_TOGGLE_USB,
+    BTN_TOGGLE_NESTED,
+    BTN_TOGGLE_3D,
     BTN_ADD_PORT_FWD,
     BTN_WSL_START_DAEMON,
     BTN_WSL_LAUNCH_DOCKER,
@@ -309,6 +311,7 @@ struct AppState {
     std::vector<InfoHitZone> info_zones;
     std::wstring toast = L"Welcome to NoWare! Press Ctrl+K for Command Palette, click '? Guide' for beginners, or hover any item for tips.";
     nw_caps_info drv_caps{};
+    std::vector<noware::gpu::HostGpuInfo> host_gpus;
     bool ring0_ok = false;
     bool whpx_ok = false;
     uint64_t frame_counter = 0;
@@ -359,6 +362,7 @@ void SetupShareWatcher() {
 void RefreshHostStatus() {
     g_app.ring0_ok = noware::accel::IsNowareDriverAvailable(&g_app.drv_caps);
     g_app.whpx_ok  = noware::accel::IsWhpxAvailable();
+    g_app.host_gpus = noware::gpu::EnumerateHostGpus();
     g_app.wsl_status = noware::features::QueryWslReloadedStatus();
     if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
         g_app.shared_items = noware::features::ListVmShareItems(g_app.vms[g_app.selected_vm]->config.id);
@@ -1124,18 +1128,18 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
     if (!cur) return;
 
     float cw = (vp.right - vp.left - 64.0f) / 3.0f;
-    float ch = 96.0f;
-    float x0 = vp.left + 20, y0 = vp.top + 76;
+    float ch = 84.0f;
+    float x0 = vp.left + 20, y0 = vp.top + 74;
 
     auto draw_chip = [&](int col, int row, int btn_id, const std::wstring& title, const std::wstring& val,
                          const std::wstring& tip_body, uint32_t accent) {
-        D2D1_RECT_F r = D2D1::RectF(x0 + col * (cw + 12), y0 + row * (ch + 12),
-                                    x0 + col * (cw + 12) + cw, y0 + row * (ch + 12) + ch);
+        D2D1_RECT_F r = D2D1::RectF(x0 + col * (cw + 12), y0 + row * (ch + 10),
+                                    x0 + col * (cw + 12) + cw, y0 + row * (ch + 10) + ch);
         bool hov = (g_app.hover_btn == btn_id && btn_id != 0);
         DrawPanel(r, 10.0f, hov ? D2D1::ColorF(0x1B2638, 1.0f) : D2D1::ColorF(0x111724, 1.0f),
                   D2D1::ColorF(accent, hov ? 1.0f : 0.65f), hov ? 1.5f : 1.0f);
-        DrawTextBox(title, g_app.font_small.Get(), D2D1::RectF(r.left + 12, r.top + 10, r.right - 12, r.top + 28), D2D1::ColorF(accent, 1.0f));
-        DrawTextBox(val, g_app.font_bold.Get(), D2D1::RectF(r.left + 12, r.top + 32, r.right - 12, r.bottom - 10), D2D1::ColorF(0xF0F6FC, 1.0f));
+        DrawTextBox(title, g_app.font_small.Get(), D2D1::RectF(r.left + 12, r.top + 8, r.right - 12, r.top + 24), D2D1::ColorF(accent, 1.0f));
+        DrawTextBox(val, g_app.font_bold.Get(), D2D1::RectF(r.left + 12, r.top + 28, r.right - 12, r.bottom - 8), D2D1::ColorF(0xF0F6FC, 1.0f));
         if (btn_id != 0) {
             g_app.buttons.push_back({ r, L"", title, tip_body, btn_id });
         } else {
@@ -1145,7 +1149,7 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
 
     draw_chip(0, 0, BTN_VCPU_CYCLE, L"CPU • INTEL VT-x / EPT",
               std::to_wstring(cur->config.vcpus) + L" Virtual Cores\n(Click to cycle 1/2/4)",
-              L"Runs guest instructions directly on your Intel i7-3840QM CPU via NoWare's Ring-0 VT-x/EPT kernel driver.", 0x58A6FF);
+              L"Runs guest instructions directly on your host CPU via NoWare's Ring-0 VT-x/EPT kernel driver or WHPX.", 0x58A6FF);
     draw_chip(1, 0, BTN_RAM_CYCLE, L"MEMORY • EPT + BALLOON",
               std::to_wstring(cur->config.memory_mb) + L" MB Guest RAM\n(Click to cycle)",
               L"Pinned guest RAM mapped through 4-level Extended Page Tables. VirtIO-Balloon automatically reclaims unused pages!", 0x3FB950);
@@ -1153,9 +1157,11 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
               std::wstring(L"OVMF x64 UEFI\nvTPM 2.0: ") + (cur->config.enable_tpm2 ? L"ENABLED" : L"OFF"),
               L"Virtual TPM 2.0 CRB chip at 0xFED40000 lets Windows 11 installers and BitLocker detect hardware TPM 2.0.", 0xA371F7);
 
-    draw_chip(0, 1, BTN_TOGGLE_GPU, L"3D GPU ACCELERATOR",
-              cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d ? L"SVGA3D (Direct3D 11)\nWindows 3D Primary" : L"VirtIO-GPU (VirGL)\nLinux 3D Primary",
-              L"Click to switch between Windows-first SVGA3D (Direct3D 11 FIFO) and Linux VirtIO-GPU 2D/3D.", 0xF0883E);
+    draw_chip(0, 1, BTN_TOGGLE_GPU, L"3D GPU CONTROLLER",
+              cur->config.gpu_mode == noware::gpu::GpuMode::Svga3d
+                  ? (L"SVGA3D (D3D11) • " + std::to_wstring(cur->config.vram_mb) + L" MB\nWindows 3D Primary")
+                  : L"VirtIO-GPU (VirGL D3D11)\nLinux 3D Primary",
+              L"Click to switch between Windows-first SVGA3D (Direct3D 11 FIFO) and Linux VirtIO-GPU (VirGL + D3D11 hardware accel).", 0xF0883E);
     draw_chip(1, 1, BTN_TOGGLE_AUDIO, L"AUDIO • VIRTIO-SND",
               std::wstring(L"Windows Audio Sink:\n") + (cur->config.enable_audio ? L"ENABLED (48kHz)" : L"MUTED"),
               L"Routes guest VirtIO-SND PCM audio streams straight to your host Windows speakers.", 0x79C0FF);
@@ -1163,8 +1169,36 @@ void RenderHardwareView(const D2D1_RECT_F& vp, ManagedVm* cur) {
               std::wstring(L"USB xHCI: ") + (cur->config.enable_usb_xhci ? L"ON\n" : L"OFF\n") + L"Share: NoWareShare",
               L"4-port USB 3.0 xHCI controller with virtual HID tablet plus VirtIO-FS host folder sharing (Documents\\NoWareShare).", 0x56D364);
 
+    // Hardware Acceleration Bar: Nested VT-x + 3D GPU Accel + Detected Host GPU
+    float ay = y0 + 2 * (ch + 10) + 4;
+    D2D1_RECT_F acc_bar = D2D1::RectF(vp.left + 20, ay, vp.right - 20, ay + 42.0f);
+    DrawPanel(acc_bar, 8.0f, D2D1::ColorF(0x0E1522, 1.0f), D2D1::ColorF(0x2F4464, 1.0f));
+    bool host_nested_cap = (g_app.drv_caps.capabilities & NW_CAP_NESTED_VTX) != 0 || g_app.whpx_ok;
+    std::wstring nest_lbl = std::wstring(L"Nested VT-x: ") + (cur->config.enable_nested_virt ? L"ON" : L"OFF");
+    AddAndDrawButton({ D2D1::RectF(acc_bar.left + 10, acc_bar.top + 7, acc_bar.left + 162, acc_bar.bottom - 7),
+                       nest_lbl, L"Toggle Nested Virtualization (VT-x / EPT)",
+                       host_nested_cap
+                           ? L"Exposes virtual Intel VT-x/EPT (L1 -> L2 VMCS12/VMCS02) so hypervisors like KVM, Docker/WSL2, or nested VMs can run inside this guest."
+                           : L"Enables Nested VT-x on supported Ring-0 VT-x or WHPX hosts. (Host Ring-0 driver/WHPX currently inactive.)",
+                       BTN_TOGGLE_NESTED, 0, cur->config.enable_nested_virt, false, !cur->config.enable_nested_virt });
+    std::wstring gpu3d_lbl = std::wstring(L"3D GPU Accel: ") + (cur->config.enable_3d ? L"ON" : L"OFF");
+    AddAndDrawButton({ D2D1::RectF(acc_bar.left + 170, acc_bar.top + 7, acc_bar.left + 322, acc_bar.bottom - 7),
+                       gpu3d_lbl, L"Toggle Hardware 3D GPU Acceleration",
+                       L"Enables host Direct3D 11 hardware acceleration for SVGA3D and VirtIO-GPU (works in UEFI mode too via PCI 3D controller subclass).",
+                       BTN_TOGGLE_3D, 0, cur->config.enable_3d, false, !cur->config.enable_3d });
+    std::wstring host_gpu_txt = L"Host GPU: WARP Software Fallback";
+    if (!g_app.host_gpus.empty()) {
+        const auto& g0 = g_app.host_gpus[0];
+        host_gpu_txt = L"Host GPU: " + Utf8ToW(g0.adapter_name) + L" (" + std::to_wstring(g0.dedicated_vram_mb) +
+                       L" MB, " + (g0.is_hardware ? L"HW D3D11" : L"WARP") + L")";
+    }
+    if (host_nested_cap) host_gpu_txt += L"  •  Nested VT-x Ready";
+    DrawTextBox(host_gpu_txt, g_app.font_mono.Get(),
+                D2D1::RectF(acc_bar.left + 334, acc_bar.top + 11, acc_bar.right - 12, acc_bar.bottom - 7),
+                D2D1::ColorF(0x79C0FF, 1.0f));
+
     // Virtual Network Editor (VMnet0 / VMnet1 / VMnet8 / LAN-1) + Traffic Shaper + Port Forwarding
-    float ny = y0 + 2 * (ch + 12) + 8;
+    float ny = acc_bar.bottom + 8;
     D2D1_RECT_F net_card = D2D1::RectF(vp.left + 20, ny, vp.right - 20, vp.bottom - 134);
     DrawPanel(net_card, 10.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x28354D, 1.0f));
     DrawTextBox(L"VIRTUAL NETWORK EDITOR (VMnet0 Bridged • VMnet1 Host-Only • VMnet8 NAT • LAN Segments)",
@@ -1772,19 +1806,24 @@ void RenderFrame() {
         float sy = row2_y + 34.0f * std::min(sc, 1.25f);
         D2D1_RECT_F sbox = D2D1::RectF(insp.left + 12, sy, insp.right - 12, sy + 144.0f * std::min(sc, 1.35f));
         DrawPanel(sbox, 8.0f, D2D1::ColorF(0x0E131C, 1.0f), D2D1::ColorF(0x232D3F, 1.0f));
-        wchar_t stats[512]{};
+        wchar_t stats[640]{};
+        std::wstring gpu_disp = running
+            ? (Utf8ToW(tel.gpu_name) + (tel.gpu_adapter.empty() ? L"" : (L" [" + Utf8ToW(tel.gpu_adapter) + L"]")))
+            : (cur->config.enable_3d ? L"3D Accel Ready (D3D11)" : L"2D Display (3D Off)");
         swprintf_s(stats,
             L"State     : %ls\n"
             L"Accel     : %ls\n"
             L"Display   : %ls\n"
-            L"vCPUs     : %u/%u (SMP Ready)\n"
+            L"vCPUs     : %u/%u%ls\n"
             L"VM-Exits  : %llu\n"
             L"IO / MMIO : %llu / %llu\n"
             L"Snapshots : %zu tree node(s)",
             running ? (tel.paused ? L"Paused" : L"Running") : L"Powered Off",
-            running ? Utf8ToW(tel.accel_name).c_str() : L"Standby (VT-x Ready)",
-            running ? Utf8ToW(tel.gpu_name).c_str() : (cur->config.firmware == noware::FirmwareMode::Uefi ? L"GUI Boot (UEFI GOP)" : L"SVGA3D-DX11"),
+            running ? Utf8ToW(tel.accel_name).c_str()
+                    : (cur->config.enable_nested_virt ? L"Standby (Nested VT-x)" : L"Standby (VT-x Ready)"),
+            gpu_disp.c_str(),
             running ? cur->machine->ActiveVcpuCount() : 0u, cur->config.vcpus,
+            cur->config.enable_nested_virt ? L" (Nested VT-x)" : L" (SMP Ready)",
             (unsigned long long)tel.vm_exits_total,
             (unsigned long long)tel.io_exits, (unsigned long long)tel.mmio_exits,
             cur->snap_tree.nodes.size());
@@ -2397,6 +2436,16 @@ void HandleButtonClick(int id, int tag = 0) {
     } else if (id == BTN_TOGGLE_USB) {
         cur->config.enable_usb_xhci = !cur->config.enable_usb_xhci;
         g_app.toast = cur->config.enable_usb_xhci ? L"USB 3.0 xHCI controller enabled" : L"USB 3.0 xHCI disabled";
+    } else if (id == BTN_TOGGLE_NESTED) {
+        cur->config.enable_nested_virt = !cur->config.enable_nested_virt;
+        g_app.toast = cur->config.enable_nested_virt
+            ? L"Nested Virtualization (VT-x/EPT) ENABLED (takes effect on next Power On)"
+            : L"Nested Virtualization disabled";
+    } else if (id == BTN_TOGGLE_3D) {
+        cur->config.enable_3d = !cur->config.enable_3d;
+        g_app.toast = cur->config.enable_3d
+            ? L"Hardware 3D GPU Acceleration (Direct3D 11) ENABLED"
+            : L"3D GPU Acceleration disabled (2D software display)";
     } else if (id == BTN_ADD_PORT_FWD) {
         noware::net::AddNatPortForward({ "tcp", 3000, "10.0.2.15", 3000, "Dev Server :3000", true });
         g_app.toast = L"Added NAT Port Forward: Host 127.0.0.1:3000 -> Guest 10.0.2.15:3000";

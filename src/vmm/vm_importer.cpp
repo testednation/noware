@@ -83,6 +83,13 @@ bool ImportVmxFile(const std::wstring& vmx_path, VmConfig& out_cfg, std::string*
         } else if (lkey == "numvcpus") {
             int c = std::atoi(val.c_str());
             if (c >= 1 && c <= 16) out_cfg.vcpus = (uint32_t)c;
+        } else if (lkey == "vhv.enable") {
+            out_cfg.enable_nested_virt = (_stricmp(val.c_str(), "true") == 0 || val == "1");
+        } else if (lkey == "mks.enable3d") {
+            out_cfg.enable_3d = (_stricmp(val.c_str(), "true") == 0 || val == "1");
+        } else if (lkey == "svga.vramsize") {
+            uint64_t bytes = std::strtoull(val.c_str(), nullptr, 10);
+            if (bytes >= 32ULL * 1024 * 1024) out_cfg.vram_mb = (uint32_t)std::clamp<uint64_t>(bytes / (1024ULL * 1024ULL), 32, 1024);
         } else if (lkey == "guestos") {
             std::string lo = val;
             std::transform(lo.begin(), lo.end(), lo.begin(), [](unsigned char c) { return (char)std::tolower(c); });
@@ -155,6 +162,11 @@ bool ImportVboxFile(const std::wstring& vbox_path, VmConfig& out_cfg, std::strin
         int v = std::atoi(ExtractXmlAttr(cputag, "count").c_str());
         if (v >= 1 && v <= 16) out_cfg.vcpus = (uint32_t)v;
     }
+    std::string nesttag = tag_slice("<NestedHWVirt ", 0, pos);
+    if (!nesttag.empty()) {
+        std::string en = ExtractXmlAttr(nesttag, "enabled");
+        if (!en.empty()) out_cfg.enable_nested_virt = (_stricmp(en.c_str(), "true") == 0);
+    }
     std::string fwtag = tag_slice("<Firmware ", 0, pos);
     if (!fwtag.empty()) {
         std::string ft = ExtractXmlAttr(fwtag, "type");
@@ -170,6 +182,11 @@ bool ImportVboxFile(const std::wstring& vbox_path, VmConfig& out_cfg, std::strin
     if (!disptag.empty()) {
         std::string a3d = ExtractXmlAttr(disptag, "accelerate3D");
         if (!a3d.empty()) out_cfg.enable_3d = (_stricmp(a3d.c_str(), "true") == 0);
+        std::string vr = ExtractXmlAttr(disptag, "VRAMSize");
+        if (!vr.empty()) {
+            int mb = std::atoi(vr.c_str());
+            if (mb >= 32) out_cfg.vram_mb = (uint32_t)std::clamp(mb, 32, 1024);
+        }
     }
     for (size_t p = 0; p != std::string::npos;) {
         std::string hd = tag_slice("<HardDisk ", p, p);

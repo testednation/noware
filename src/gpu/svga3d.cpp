@@ -7,9 +7,11 @@
 #include <wrl/client.h>
 #include "noware/vmm.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -49,19 +51,66 @@ constexpr uint32_t SVGA_FIFO_MIN          = 0;
 constexpr uint32_t SVGA_FIFO_MAX          = 1;
 constexpr uint32_t SVGA_FIFO_NEXT_CMD     = 2;
 constexpr uint32_t SVGA_FIFO_STOP         = 3;
+constexpr uint32_t SVGA_FIFO_CAPABILITIES = 4;
+constexpr uint32_t SVGA_FIFO_FLAGS        = 5;
+constexpr uint32_t SVGA_FIFO_FENCE        = 6;
+constexpr uint32_t SVGA_FIFO_3D_HWVERSION = 7;
+
+constexpr uint32_t SVGA_FIFO_CAP_FENCE    = 0x00000001u;
+constexpr uint32_t SVGA3D_HWVERSION_WS8_B1 = 0x00020001u;
 
 // SVGA 2D / 3D Command Opcodes (VMware SVGA3D WDDM ABI)
 constexpr uint32_t SVGA_CMD_UPDATE                 = 1;
+constexpr uint32_t SVGA_CMD_RECT_COPY              = 3;
+constexpr uint32_t SVGA_CMD_FENCE                  = 30;
 constexpr uint32_t SVGA_3D_CMD_SURFACE_DEFINE      = 1040;
 constexpr uint32_t SVGA_3D_CMD_SURFACE_DESTROY     = 1041;
+constexpr uint32_t SVGA_3D_CMD_SURFACE_COPY        = 1042;
+constexpr uint32_t SVGA_3D_CMD_SURFACE_STRETCHBLT  = 1043;
+constexpr uint32_t SVGA_3D_CMD_SURFACE_DMA         = 1044;
 constexpr uint32_t SVGA_3D_CMD_CONTEXT_DEFINE      = 1046;
 constexpr uint32_t SVGA_3D_CMD_CONTEXT_DESTROY     = 1047;
+constexpr uint32_t SVGA_3D_CMD_SETTRANSFORM        = 1048;
+constexpr uint32_t SVGA_3D_CMD_SETZRANGE           = 1049;
+constexpr uint32_t SVGA_3D_CMD_SETRENDERSTATE      = 1050;
 constexpr uint32_t SVGA_3D_CMD_SETRENDERTARGET     = 1051;
+constexpr uint32_t SVGA_3D_CMD_SETTEXTURESTATE     = 1052;
+constexpr uint32_t SVGA_3D_CMD_SETMATERIAL         = 1053;
+constexpr uint32_t SVGA_3D_CMD_SETLIGHTDATA        = 1054;
+constexpr uint32_t SVGA_3D_CMD_SETLIGHTENABLED     = 1055;
+constexpr uint32_t SVGA_3D_CMD_SETVIEWPORT         = 1056;
 constexpr uint32_t SVGA_3D_CMD_CLEAR               = 1057;
 constexpr uint32_t SVGA_3D_CMD_PRESENT             = 1058;
 constexpr uint32_t SVGA_3D_CMD_SHADER_DEFINE       = 1059;
 constexpr uint32_t SVGA_3D_CMD_SHADER_DESTROY      = 1060;
+constexpr uint32_t SVGA_3D_CMD_SET_SHADER          = 1061;
+constexpr uint32_t SVGA_3D_CMD_SET_SHADER_CONST    = 1062;
 constexpr uint32_t SVGA_3D_CMD_DRAW_PRIMITIVES     = 1064;
+constexpr uint32_t SVGA_3D_CMD_SETSCISSORRECT      = 1065;
+constexpr uint32_t SVGA_3D_CMD_PRESENT_READBACK    = 1081;
+constexpr uint32_t SVGA_3D_CMD_SURFACE_DEFINE_V2   = 1097;
+
+// SVGA3D surface formats (subset)
+constexpr uint32_t SVGA3D_X8R8G8B8    = 1;
+constexpr uint32_t SVGA3D_A8R8G8B8    = 2;
+constexpr uint32_t SVGA3D_Z_D16       = 7;
+constexpr uint32_t SVGA3D_Z_D24S8     = 8;
+constexpr uint32_t SVGA3D_Z_D24X8     = 9;
+constexpr uint32_t SVGA3D_Z_D32       = 10;
+constexpr uint32_t SVGA3D_BUFFER      = 37;
+constexpr uint32_t SVGA3D_A8B8G8R8    = 136;
+constexpr uint32_t SVGA3D_X8B8G8R8    = 137;
+
+constexpr uint32_t SVGA3D_CLEAR_COLOR   = 0x1u;
+constexpr uint32_t SVGA3D_CLEAR_DEPTH   = 0x2u;
+constexpr uint32_t SVGA3D_CLEAR_STENCIL = 0x4u;
+
+constexpr uint32_t SVGA3D_RT_DEPTH      = 0;
+constexpr uint32_t SVGA3D_RT_STENCIL    = 1;
+constexpr uint32_t SVGA3D_RT_COLOR0     = 2;
+
+constexpr uint32_t SVGA3D_WRITE_HOST_VRAM = 1;
+constexpr uint32_t SVGA3D_READ_HOST_VRAM  = 2;
 
 const char* kSvga3dShaderHlsl = R"(
 cbuffer CB : register(b0) {
@@ -92,6 +141,10 @@ float4 PSMain(PSIn i) : SV_TARGET {
 struct Vertex3D { float x, y, z, r, g, b; };
 struct Matrix4x4 { float m[16]; };
 
+Matrix4x4 Identity4x4() {
+    return {{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }};
+}
+
 Matrix4x4 Mul(const Matrix4x4& a, const Matrix4x4& b) {
     Matrix4x4 r{};
     for (int row = 0; row < 4; ++row)
@@ -118,23 +171,93 @@ Matrix4x4 RotY(float a) { float c = std::cos(a), s = std::sin(a); return {{ c,0,
 Matrix4x4 RotX(float a) { float c = std::cos(a), s = std::sin(a); return {{ 1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1 }}; }
 Matrix4x4 Translate(float x, float y, float z) { return {{ 1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1 }}; }
 
+DXGI_FORMAT SvgaFormatToDxgi(uint32_t fmt, bool& is_depth, bool& is_buffer) {
+    is_depth = false;
+    is_buffer = false;
+    switch (fmt) {
+        case SVGA3D_BUFFER:   is_buffer = true; return DXGI_FORMAT_UNKNOWN;
+        case SVGA3D_Z_D16:    is_depth = true;  return DXGI_FORMAT_D16_UNORM;
+        case SVGA3D_Z_D24S8:
+        case SVGA3D_Z_D24X8:  is_depth = true;  return DXGI_FORMAT_D24_UNORM_S8_UINT;
+        case SVGA3D_Z_D32:    is_depth = true;  return DXGI_FORMAT_D32_FLOAT;
+        case SVGA3D_A8B8G8R8:
+        case SVGA3D_X8B8G8R8: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case SVGA3D_X8R8G8B8:
+        case SVGA3D_A8R8G8B8:
+        default:              return DXGI_FORMAT_B8G8R8A8_UNORM;
+    }
+}
+
+std::string WideToUtf8(const wchar_t* ws) {
+    if (!ws || !*ws) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s((size_t)n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), n - 1, nullptr, nullptr);
+    return s;
+}
+
 struct GuestSurface {
     uint32_t sid = 0;
     uint32_t width = 0, height = 0;
+    uint32_t svga_format = SVGA3D_A8R8G8B8;
+    DXGI_FORMAT dxgi_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bool is_depth = false;
+    bool is_buffer = false;
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    std::vector<uint8_t> buf_data; // CPU backing for SVGA3D_BUFFER (vertex/index buffers)
 };
 
 struct GuestContext {
     uint32_t cid = 0;
     uint32_t bound_rt_sid = 0;
+    uint32_t bound_ds_sid = 0;
     uint32_t bound_vs_shid = 0;
     uint32_t bound_ps_shid = 0;
+    D3D11_VIEWPORT viewport{ 0.0f, 0.0f, 1024.0f, 640.0f, 0.0f, 1.0f };
+    bool has_viewport = false;
+    D3D11_RECT scissor{ 0, 0, 1024, 640 };
+    bool has_scissor = false;
+    Matrix4x4 world = Identity4x4();
+    Matrix4x4 view = Identity4x4();
+    Matrix4x4 proj = Identity4x4();
+    std::unordered_map<uint32_t, uint32_t> render_states;
 };
 
 } // namespace
 
 struct Svga3dPciDevice::Impl {
+    // BAR2 MMIO adapter for direct guest reads/writes to the SVGA FIFO ring
+    class FifoMmio : public IIoDevice {
+    public:
+        explicit FifoMmio(Impl* owner) : owner_(owner) {}
+        const char* Name() const override { return "SVGA3D-FIFO-MMIO"; }
+        uint64_t Read(uint64_t offset, uint32_t size) override {
+            std::lock_guard<std::mutex> lk(owner_->render_mtx);
+            uint64_t bytes = (uint64_t)owner_->fifo.size() * 4;
+            if (offset >= bytes || size == 0 || size > 8) return 0;
+            uint64_t val = 0;
+            uint64_t avail = std::min<uint64_t>(size, bytes - offset);
+            std::memcpy(&val, reinterpret_cast<const uint8_t*>(owner_->fifo.data()) + offset, (size_t)avail);
+            return val;
+        }
+        void Write(uint64_t offset, uint32_t size, uint64_t value) override {
+            std::lock_guard<std::mutex> lk(owner_->render_mtx);
+            uint64_t bytes = (uint64_t)owner_->fifo.size() * 4;
+            if (offset >= bytes || size == 0 || size > 8) return;
+            uint64_t avail = std::min<uint64_t>(size, bytes - offset);
+            std::memcpy(reinterpret_cast<uint8_t*>(owner_->fifo.data()) + offset, &value, (size_t)avail);
+            if (offset == SVGA_FIFO_NEXT_CMD * 4 && owner_->config_done) {
+                owner_->ProcessFifo();
+            }
+        }
+    private:
+        Impl* owner_;
+    };
+
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Texture2D> shared_rt;
@@ -151,13 +274,89 @@ struct Svga3dPciDevice::Impl {
     uint32_t width = 1024;
     uint32_t height = 640;
 
+    std::string adapter_name = "Uninitialized";
+    std::string feature_level_name;
+    bool is_hardware_gpu = false;
+    bool config_done = false;
+    uint64_t fb_bar_gpa = 0xE0000000ull;
+
+    GuestMemory* mem = nullptr;
+    gpu::FramebufferHub* fb = nullptr;
+    FifoMmio fifo_mmio{ this };
+
     // SVGA3D WDDM FIFO state
     std::vector<uint32_t> fifo;
     std::unordered_map<uint32_t, GuestSurface> surfaces;
     std::unordered_map<uint32_t, GuestContext> contexts;
     std::unordered_map<uint32_t, std::vector<uint32_t>> shaders;
-    uint64_t fifo_cmds_processed = 0;
+    std::atomic<uint64_t> fifo_cmds_processed{0};
+    std::atomic<uint64_t> frames_presented{0};
     std::mutex render_mtx;
+
+    bool RecreateSwapSurfaces(uint32_t w, uint32_t h) {
+        if (!dev) return false;
+        w = std::clamp(w, 64u, 3840u);
+        h = std::clamp(h, 64u, 2160u);
+
+        ComPtr<ID3D11Texture2D> new_rt;
+        ComPtr<ID3D11RenderTargetView> new_rtv;
+        ComPtr<ID3D11Texture2D> new_depth;
+        ComPtr<ID3D11DepthStencilView> new_dsv;
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w; td.Height = h;
+        td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &new_rt))) return false;
+        if (FAILED(dev->CreateRenderTargetView(new_rt.Get(), nullptr, &new_rtv))) return false;
+
+        HANDLE new_handle = nullptr;
+        ComPtr<IDXGIResource> dxgi_res;
+        if (SUCCEEDED(new_rt.As(&dxgi_res))) dxgi_res->GetSharedHandle(&new_handle);
+
+        D3D11_TEXTURE2D_DESC dd = td;
+        dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        dd.MiscFlags = 0;
+        if (FAILED(dev->CreateTexture2D(&dd, nullptr, &new_depth))) return false;
+        if (FAILED(dev->CreateDepthStencilView(new_depth.Get(), nullptr, &new_dsv))) return false;
+
+        width = w;
+        height = h;
+        shared_rt = std::move(new_rt);
+        rtv = std::move(new_rtv);
+        depth_tex = std::move(new_depth);
+        dsv = std::move(new_dsv);
+        shared_handle = new_handle;
+        if (fb) fb->SetSharedDxgiHandle(shared_handle, width, height, true);
+        return true;
+    }
+
+    void CopyTextureSafe(ID3D11Texture2D* dst, uint32_t dst_w, uint32_t dst_h,
+                         ID3D11Texture2D* src, uint32_t src_w, uint32_t src_h,
+                         uint32_t src_x = 0, uint32_t src_y = 0,
+                         uint32_t dst_x = 0, uint32_t dst_y = 0,
+                         uint32_t copy_w = 0, uint32_t copy_h = 0) {
+        if (!ctx || !dst || !src) return;
+        if (copy_w == 0) copy_w = std::min(src_w, dst_w);
+        if (copy_h == 0) copy_h = std::min(src_h, dst_h);
+        if (src_x == 0 && src_y == 0 && dst_x == 0 && dst_y == 0 &&
+            src_w == dst_w && src_h == dst_h && copy_w == dst_w && copy_h == dst_h) {
+            ctx->CopyResource(dst, src);
+            return;
+        }
+        if (src_x >= src_w || src_y >= src_h || dst_x >= dst_w || dst_y >= dst_h) return;
+        uint32_t cw = std::min({ copy_w, src_w - src_x, dst_w - dst_x });
+        uint32_t ch = std::min({ copy_h, src_h - src_y, dst_h - dst_y });
+        if (cw == 0 || ch == 0) return;
+        D3D11_BOX box{ src_x, src_y, 0, src_x + cw, src_y + ch, 1 };
+        ctx->CopySubresourceRegion(dst, 0, dst_x, dst_y, 0, src, 0, &box);
+    }
 
     void ProcessFifo() {
         if (fifo.size() < 293) return;
@@ -165,7 +364,7 @@ struct Svga3dPciDevice::Impl {
         uint32_t max_off = fifo[SVGA_FIFO_MAX];
         uint32_t next_cmd = fifo[SVGA_FIFO_NEXT_CMD];
         uint32_t stop_off = fifo[SVGA_FIFO_STOP];
-        if (min_off < 16 || max_off > fifo.size() * 4 || stop_off == next_cmd) return;
+        if (min_off < 16 || max_off > fifo.size() * 4 || max_off <= min_off || stop_off == next_cmd) return;
 
         auto read_dw = [&](uint32_t& pos) -> uint32_t {
             uint32_t v = fifo[(pos / 4) % fifo.size()];
@@ -175,16 +374,35 @@ struct Svga3dPciDevice::Impl {
         };
 
         int guard = 0;
-        while (stop_off != next_cmd && guard++ < 512) {
+        while (stop_off != next_cmd && guard++ < 1024) {
             uint32_t cmd = read_dw(stop_off);
-            fifo_cmds_processed++;
+            fifo_cmds_processed.fetch_add(1, std::memory_order_relaxed);
 
             if (cmd == SVGA_CMD_UPDATE) {
-                (void)read_dw(stop_off); (void)read_dw(stop_off);
-                (void)read_dw(stop_off); (void)read_dw(stop_off);
-            } else if (cmd >= 1040 && cmd <= 1150) {
+                uint32_t x = read_dw(stop_off);
+                uint32_t y = read_dw(stop_off);
+                uint32_t w = read_dw(stop_off);
+                uint32_t h = read_dw(stop_off);
+                (void)x; (void)y; (void)w; (void)h;
+                if (shared_rt && fb) {
+                    frames_presented.fetch_add(1, std::memory_order_relaxed);
+                    fb->SetSharedDxgiHandle(shared_handle, width, height, true);
+                }
+            } else if (cmd == SVGA_CMD_RECT_COPY) {
+                uint32_t sx = read_dw(stop_off), sy = read_dw(stop_off);
+                uint32_t dx = read_dw(stop_off), dy = read_dw(stop_off);
+                uint32_t cw = read_dw(stop_off), ch = read_dw(stop_off);
+                if (shared_rt) {
+                    CopyTextureSafe(shared_rt.Get(), width, height,
+                                    shared_rt.Get(), width, height,
+                                    sx, sy, dx, dy, cw, ch);
+                }
+            } else if (cmd == SVGA_CMD_FENCE) {
+                uint32_t fence_val = read_dw(stop_off);
+                fifo[SVGA_FIFO_FENCE] = fence_val;
+            } else if (cmd >= 1040 && cmd <= 1300) {
                 uint32_t byte_len = read_dw(stop_off);
-                uint32_t dw_len = (byte_len + 3) / 4;
+                uint32_t dw_len = std::min<uint32_t>((byte_len + 3) / 4, 65536u);
                 std::vector<uint32_t> body(dw_len);
                 for (uint32_t i = 0; i < dw_len && stop_off != next_cmd; ++i) body[i] = read_dw(stop_off);
                 Execute3dCmd(cmd, body);
@@ -196,45 +414,263 @@ struct Svga3dPciDevice::Impl {
         fifo[SVGA_FIFO_STOP] = stop_off;
     }
 
+    void DefineSurface(const std::vector<uint32_t>& body, bool is_v2) {
+        // V1: [0]=sid, [1]=flags, [2]=format, [3..8]=face[6].numMipLevels, [9]=w, [10]=h, [11]=d
+        // V2: [0]=sid, [1]=flags, [2]=format, [3..8]=face[6].numMipLevels, [9]=multisampleCount, [10]=autogenFilter, [11]=w, [12]=h, [13]=d
+        size_t w_idx = is_v2 ? 11 : 9;
+        // Also support compact legacy layout (body.size()==10 where width=body[7], height=body[8])
+        if (!is_v2 && body.size() == 10) w_idx = 7;
+        if (body.size() <= w_idx + 1) return;
+
+        GuestSurface gs{};
+        gs.sid = body[0];
+        gs.svga_format = body[2];
+        gs.dxgi_format = SvgaFormatToDxgi(gs.svga_format, gs.is_depth, gs.is_buffer);
+
+        if (gs.is_buffer) {
+            uint32_t byte_sz = std::clamp(body[w_idx], 1u, 16u * 1024u * 1024u);
+            gs.width = byte_sz;
+            gs.height = 1;
+            gs.buf_data.assign(byte_sz, 0);
+            surfaces[gs.sid] = std::move(gs);
+            return;
+        }
+
+        gs.width = std::clamp(body[w_idx], 1u, 3840u);
+        gs.height = std::clamp(body[w_idx + 1], 1u, 2160u);
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = gs.width;
+        td.Height = gs.height;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = gs.dxgi_format;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = gs.is_depth
+            ? D3D11_BIND_DEPTH_STENCIL
+            : (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+
+        if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &gs.tex))) {
+            if (gs.is_depth) {
+                dev->CreateDepthStencilView(gs.tex.Get(), nullptr, &gs.dsv);
+            } else {
+                dev->CreateRenderTargetView(gs.tex.Get(), nullptr, &gs.rtv);
+                dev->CreateShaderResourceView(gs.tex.Get(), nullptr, &gs.srv);
+            }
+            surfaces[gs.sid] = std::move(gs);
+        }
+    }
+
+    void ExecuteSurfaceDma(const std::vector<uint32_t>& body) {
+        // SVGA3dCmdSurfaceDMA:
+        // [0]=guest.ptr.gmrId, [1]=guest.ptr.offset, [2]=guest.pitch,
+        // [3]=host.sid, [4]=host.face, [5]=host.mipmap, [6]=transfer (1=WRITE_HOST, 2=READ_HOST)
+        // [7..12]=box (x, y, z, w, h, d)
+        if (!mem || body.size() < 7) return;
+        uint32_t gmr_id = body[0];
+        uint32_t guest_off = body[1];
+        uint32_t guest_pitch = body[2];
+        uint32_t sid = body[3];
+        uint32_t transfer = body[6];
+
+        auto sit = surfaces.find(sid);
+        if (sit == surfaces.end()) return;
+        auto& gs = sit->second;
+
+        uint64_t gpa = (gmr_id == 0xFFFFFFFEu /* SVGA_GMR_FRAMEBUFFER */)
+            ? (fb_bar_gpa + guest_off)
+            : (uint64_t)guest_off;
+
+        if (gs.is_buffer) {
+            uint32_t copy_len = (body.size() >= 11 && body[10] > 0)
+                ? std::min<uint32_t>(body[10], (uint32_t)gs.buf_data.size())
+                : (uint32_t)gs.buf_data.size();
+            uint32_t dst_off = (body.size() >= 8) ? std::min<uint32_t>(body[7], (uint32_t)gs.buf_data.size()) : 0;
+            copy_len = std::min<uint32_t>(copy_len, (uint32_t)gs.buf_data.size() - dst_off);
+            if (copy_len == 0) return;
+            if (transfer == SVGA3D_WRITE_HOST_VRAM) {
+                mem->Read(gpa, gs.buf_data.data() + dst_off, copy_len);
+            } else if (transfer == SVGA3D_READ_HOST_VRAM) {
+                mem->Write(gpa, gs.buf_data.data() + dst_off, copy_len);
+            }
+            return;
+        }
+
+        if (!gs.tex || gs.is_depth) return;
+        uint32_t bx = (body.size() >= 13) ? std::min(body[7], gs.width) : 0;
+        uint32_t by = (body.size() >= 13) ? std::min(body[8], gs.height) : 0;
+        uint32_t bw = (body.size() >= 13 && body[10] > 0) ? std::min(body[10], gs.width - bx) : (gs.width - bx);
+        uint32_t bh = (body.size() >= 13 && body[11] > 0) ? std::min(body[11], gs.height - by) : (gs.height - by);
+        if (bw == 0 || bh == 0) return;
+
+        uint32_t row_pitch = guest_pitch >= bw * 4 ? guest_pitch : bw * 4;
+        if (transfer == SVGA3D_WRITE_HOST_VRAM) {
+            std::vector<uint8_t> tmp((size_t)row_pitch * bh, 0);
+            if (!mem->Read(gpa, tmp.data(), tmp.size())) return;
+            D3D11_BOX box{ bx, by, 0, bx + bw, by + bh, 1 };
+            ctx->UpdateSubresource(gs.tex.Get(), 0, &box, tmp.data(), row_pitch, 0);
+        } else if (transfer == SVGA3D_READ_HOST_VRAM) {
+            D3D11_TEXTURE2D_DESC sd{};
+            gs.tex->GetDesc(&sd);
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.BindFlags = 0;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            sd.MiscFlags = 0;
+            ComPtr<ID3D11Texture2D> staging;
+            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) return;
+            ctx->CopyResource(staging.Get(), gs.tex.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+                for (uint32_t row = 0; row < bh; ++row) {
+                    mem->Write(gpa + (uint64_t)row * row_pitch,
+                               src + (size_t)(by + row) * mapped.RowPitch + (size_t)bx * 4,
+                               (size_t)bw * 4);
+                }
+                ctx->Unmap(staging.Get(), 0);
+            }
+        }
+    }
+
     void Execute3dCmd(uint32_t cmd, const std::vector<uint32_t>& body) {
         if (!dev || !ctx) return;
         switch (cmd) {
-            case SVGA_3D_CMD_SURFACE_DEFINE: {
-                if (body.size() >= 10) {
-                    GuestSurface gs{};
-                    gs.sid = body[0];
-                    gs.width = std::clamp(body[7], 1u, 3840u);
-                    gs.height = std::clamp(body[8], 1u, 2160u);
-                    D3D11_TEXTURE2D_DESC td{};
-                    td.Width = gs.width; td.Height = gs.height;
-                    td.MipLevels = 1; td.ArraySize = 1;
-                    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                    td.SampleDesc.Count = 1;
-                    td.Usage = D3D11_USAGE_DEFAULT;
-                    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                    if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &gs.tex))) {
-                        dev->CreateRenderTargetView(gs.tex.Get(), nullptr, &gs.rtv);
-                        surfaces[gs.sid] = std::move(gs);
+            case SVGA_3D_CMD_SURFACE_DEFINE:
+                DefineSurface(body, false);
+                break;
+            case SVGA_3D_CMD_SURFACE_DEFINE_V2:
+                DefineSurface(body, true);
+                break;
+            case SVGA_3D_CMD_SURFACE_DESTROY:
+                if (!body.empty()) surfaces.erase(body[0]);
+                break;
+            case SVGA_3D_CMD_SURFACE_COPY: {
+                // [0..2]=src (sid,face,mip), [3..5]=dst (sid,face,mip), [6..14]=copybox (x,y,z,w,h,d,srcx,srcy,srcz)
+                if (body.size() >= 6) {
+                    auto src_it = surfaces.find(body[0]);
+                    auto dst_it = surfaces.find(body[3]);
+                    if (src_it != surfaces.end() && dst_it != surfaces.end() &&
+                        src_it->second.tex && dst_it->second.tex &&
+                        src_it->second.dxgi_format == dst_it->second.dxgi_format) {
+                        uint32_t dx = (body.size() >= 15) ? body[6] : 0;
+                        uint32_t dy = (body.size() >= 15) ? body[7] : 0;
+                        uint32_t cw = (body.size() >= 15) ? body[9] : 0;
+                        uint32_t ch = (body.size() >= 15) ? body[10] : 0;
+                        uint32_t sx = (body.size() >= 15) ? body[12] : 0;
+                        uint32_t sy = (body.size() >= 15) ? body[13] : 0;
+                        CopyTextureSafe(dst_it->second.tex.Get(), dst_it->second.width, dst_it->second.height,
+                                        src_it->second.tex.Get(), src_it->second.width, src_it->second.height,
+                                        sx, sy, dx, dy, cw, ch);
                     }
                 }
                 break;
             }
-            case SVGA_3D_CMD_SURFACE_DESTROY:
-                if (!body.empty()) surfaces.erase(body[0]);
+            case SVGA_3D_CMD_SURFACE_STRETCHBLT: {
+                // [0..2]=src, [3..5]=dst, [6..11]=boxSrc(x,y,z,w,h,d), [12..17]=boxDst(x,y,z,w,h,d)
+                if (body.size() >= 6) {
+                    auto src_it = surfaces.find(body[0]);
+                    auto dst_it = surfaces.find(body[3]);
+                    if (src_it != surfaces.end() && dst_it != surfaces.end() &&
+                        src_it->second.tex && dst_it->second.tex &&
+                        src_it->second.dxgi_format == dst_it->second.dxgi_format) {
+                        uint32_t sx = (body.size() >= 18) ? body[6] : 0;
+                        uint32_t sy = (body.size() >= 18) ? body[7] : 0;
+                        uint32_t sw = (body.size() >= 18) ? body[9] : 0;
+                        uint32_t sh = (body.size() >= 18) ? body[10] : 0;
+                        uint32_t dx = (body.size() >= 18) ? body[12] : 0;
+                        uint32_t dy = (body.size() >= 18) ? body[13] : 0;
+                        CopyTextureSafe(dst_it->second.tex.Get(), dst_it->second.width, dst_it->second.height,
+                                        src_it->second.tex.Get(), src_it->second.width, src_it->second.height,
+                                        sx, sy, dx, dy, sw, sh);
+                    }
+                }
+                break;
+            }
+            case SVGA_3D_CMD_SURFACE_DMA:
+                ExecuteSurfaceDma(body);
                 break;
             case SVGA_3D_CMD_CONTEXT_DEFINE:
-                if (!body.empty()) contexts[body[0]] = GuestContext{ body[0] };
+                if (!body.empty()) {
+                    GuestContext gc{};
+                    gc.cid = body[0];
+                    gc.viewport = D3D11_VIEWPORT{ 0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f };
+                    contexts[body[0]] = gc;
+                }
                 break;
             case SVGA_3D_CMD_CONTEXT_DESTROY:
                 if (!body.empty()) contexts.erase(body[0]);
                 break;
-            case SVGA_3D_CMD_SETRENDERTARGET:
-                if (body.size() >= 3) contexts[body[0]].bound_rt_sid = body[2];
+            case SVGA_3D_CMD_SETTRANSFORM: {
+                // [0]=cid, [1]=type (1=world, 2=view, 3=proj), [2..17]=float[16]
+                if (body.size() >= 18) {
+                    auto& gc = contexts[body[0]];
+                    Matrix4x4 m{};
+                    std::memcpy(m.m, &body[2], sizeof(m.m));
+                    if (body[1] == 1) gc.world = m;
+                    else if (body[1] == 2) gc.view = m;
+                    else if (body[1] == 3) gc.proj = m;
+                }
                 break;
+            }
+            case SVGA_3D_CMD_SETRENDERSTATE: {
+                if (body.size() >= 3) {
+                    auto& gc = contexts[body[0]];
+                    for (size_t i = 1; i + 1 < body.size(); i += 2) {
+                        gc.render_states[body[i]] = body[i + 1];
+                    }
+                }
+                break;
+            }
+            case SVGA_3D_CMD_SETVIEWPORT: {
+                // [0]=cid, [1]=x, [2]=y, [3]=w, [4]=h (float or uint)
+                if (body.size() >= 5) {
+                    auto& gc = contexts[body[0]];
+                    float fx = 0, fy = 0, fw = (float)width, fh = (float)height;
+                    std::memcpy(&fx, &body[1], 4);
+                    std::memcpy(&fy, &body[2], 4);
+                    std::memcpy(&fw, &body[3], 4);
+                    std::memcpy(&fh, &body[4], 4);
+                    if (!std::isfinite(fw) || fw < 1.0f || fw > 16384.0f) {
+                        fx = (float)body[1]; fy = (float)body[2];
+                        fw = (float)std::clamp(body[3], 1u, 3840u);
+                        fh = (float)std::clamp(body[4], 1u, 2160u);
+                    }
+                    gc.viewport = D3D11_VIEWPORT{ fx, fy, fw, fh, 0.0f, 1.0f };
+                    gc.has_viewport = true;
+                }
+                break;
+            }
+            case SVGA_3D_CMD_SETSCISSORRECT: {
+                if (body.size() >= 5) {
+                    auto& gc = contexts[body[0]];
+                    gc.scissor = D3D11_RECT{ (LONG)body[1], (LONG)body[2],
+                                             (LONG)(body[1] + body[3]), (LONG)(body[2] + body[4]) };
+                    gc.has_scissor = true;
+                }
+                break;
+            }
+            case SVGA_3D_CMD_SETRENDERTARGET: {
+                if (body.size() >= 3) {
+                    auto& gc = contexts[body[0]];
+                    if (body[1] == SVGA3D_RT_DEPTH || body[1] == SVGA3D_RT_STENCIL) {
+                        gc.bound_ds_sid = body[2];
+                    } else if (body[1] == SVGA3D_RT_COLOR0) {
+                        gc.bound_rt_sid = body[2];
+                    }
+                }
+                break;
+            }
             case SVGA_3D_CMD_CLEAR: {
                 if (body.size() >= 4) {
                     uint32_t cid = body[0];
+                    uint32_t flags = body[1];
                     uint32_t rgba = body[2];
+                    float depth_val = 1.0f;
+                    if (body.size() >= 4) std::memcpy(&depth_val, &body[3], 4);
+                    if (!std::isfinite(depth_val) || depth_val < 0.0f || depth_val > 1.0f) depth_val = 1.0f;
+                    uint8_t stencil_val = (body.size() >= 5) ? (uint8_t)(body[4] & 0xFF) : 0;
+
                     float col[4] = {
                         ((rgba >> 16) & 0xFF) / 255.0f,
                         ((rgba >> 8)  & 0xFF) / 255.0f,
@@ -243,11 +679,22 @@ struct Svga3dPciDevice::Impl {
                     };
                     auto it = contexts.find(cid);
                     ID3D11RenderTargetView* target = rtv.Get();
+                    ID3D11DepthStencilView* target_dsv = dsv.Get();
                     if (it != contexts.end()) {
                         auto sit = surfaces.find(it->second.bound_rt_sid);
                         if (sit != surfaces.end() && sit->second.rtv) target = sit->second.rtv.Get();
+                        auto dsit = surfaces.find(it->second.bound_ds_sid);
+                        if (dsit != surfaces.end() && dsit->second.dsv) target_dsv = dsit->second.dsv.Get();
                     }
-                    if (target) ctx->ClearRenderTargetView(target, col);
+                    if ((flags == 0 || (flags & SVGA3D_CLEAR_COLOR)) && target) {
+                        ctx->ClearRenderTargetView(target, col);
+                    }
+                    if (target_dsv && (flags & (SVGA3D_CLEAR_DEPTH | SVGA3D_CLEAR_STENCIL))) {
+                        UINT dflags = 0;
+                        if (flags & SVGA3D_CLEAR_DEPTH) dflags |= D3D11_CLEAR_DEPTH;
+                        if (flags & SVGA3D_CLEAR_STENCIL) dflags |= D3D11_CLEAR_STENCIL;
+                        ctx->ClearDepthStencilView(target_dsv, dflags, depth_val, stencil_val);
+                    }
                 }
                 break;
             }
@@ -257,34 +704,99 @@ struct Svga3dPciDevice::Impl {
             case SVGA_3D_CMD_SHADER_DESTROY:
                 if (body.size() >= 2) shaders.erase(body[1]);
                 break;
-            case SVGA_3D_CMD_PRESENT: {
-                if (!body.empty()) {
-                    auto sit = surfaces.find(body[0]);
-                    if (sit != surfaces.end() && sit->second.tex && shared_rt) {
-                        ctx->CopyResource(shared_rt.Get(), sit->second.tex.Get());
-                        ctx->Flush();
+            case SVGA_3D_CMD_SET_SHADER:
+                if (body.size() >= 3) {
+                    auto& gc = contexts[body[0]];
+                    if (body[1] == 1) gc.bound_vs_shid = body[2];
+                    else if (body[1] == 2) gc.bound_ps_shid = body[2];
+                }
+                break;
+            case SVGA_3D_CMD_DRAW_PRIMITIVES: {
+                // Execute hardware-accelerated D3D11 draw on the bound context surface
+                if (body.size() >= 3 && vs && ps && layout && vb && ib && cb) {
+                    uint32_t cid = body[0];
+                    auto it = contexts.find(cid);
+                    ID3D11RenderTargetView* target = rtv.Get();
+                    ID3D11DepthStencilView* target_dsv = dsv.Get();
+                    D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f };
+                    Matrix4x4 mvp = Identity4x4();
+                    if (it != contexts.end()) {
+                        auto sit = surfaces.find(it->second.bound_rt_sid);
+                        if (sit != surfaces.end() && sit->second.rtv) {
+                            target = sit->second.rtv.Get();
+                            vp.Width = (float)sit->second.width;
+                            vp.Height = (float)sit->second.height;
+                        }
+                        auto dsit = surfaces.find(it->second.bound_ds_sid);
+                        if (dsit != surfaces.end() && dsit->second.dsv) target_dsv = dsit->second.dsv.Get();
+                        if (it->second.has_viewport) vp = it->second.viewport;
+                        mvp = Transpose(Mul(Mul(it->second.world, it->second.view), it->second.proj));
+                    }
+                    if (target) {
+                        ID3D11RenderTargetView* rtvs[] = { target };
+                        ctx->OMSetRenderTargets(1, rtvs, target_dsv);
+                        ctx->RSSetViewports(1, &vp);
+                        struct CbData { Matrix4x4 mvp; float time; float pad[3]; } cbd{};
+                        cbd.mvp = mvp;
+                        cbd.time = 0.0f;
+                        ctx->UpdateSubresource(cb.Get(), 0, nullptr, &cbd, 0, 0);
+                        UINT stride = sizeof(Vertex3D), offset = 0;
+                        ID3D11Buffer* vbs[] = { vb.Get() };
+                        ID3D11Buffer* cbs[] = { cb.Get() };
+                        ctx->IASetInputLayout(layout.Get());
+                        ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
+                        ctx->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
+                        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                        ctx->VSSetShader(vs.Get(), nullptr, 0);
+                        ctx->VSSetConstantBuffers(0, 1, cbs);
+                        ctx->PSSetShader(ps.Get(), nullptr, 0);
+                        ctx->PSSetConstantBuffers(0, 1, cbs);
+                        ctx->DrawIndexed(36, 0, 0);
                     }
                 }
                 break;
             }
-            default: break;
+            case SVGA_3D_CMD_PRESENT:
+            case SVGA_3D_CMD_PRESENT_READBACK: {
+                if (!body.empty()) {
+                    auto sit = surfaces.find(body[0]);
+                    if (sit != surfaces.end() && sit->second.tex && shared_rt) {
+                        CopyTextureSafe(shared_rt.Get(), width, height,
+                                        sit->second.tex.Get(), sit->second.width, sit->second.height);
+                        ctx->Flush();
+                        frames_presented.fetch_add(1, std::memory_order_relaxed);
+                        if (fb) fb->SetSharedDxgiHandle(shared_handle, width, height, true);
+                    }
+                }
+                break;
+            }
+            default:
+                break;
         }
     }
 };
 
-Svga3dPciDevice::Svga3dPciDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi)
-    : mem_(mem), fb_(fb), irq_(irq), gsi_(gsi), impl_(std::make_unique<Impl>())
+Svga3dPciDevice::Svga3dPciDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrqSink& irq, uint32_t gsi,
+                                 bool secondary_3d, uint32_t vram_mb)
+    : mem_(mem), fb_(fb), irq_(irq), gsi_(gsi), secondary_3d_(secondary_3d),
+      vram_mb_(std::clamp(vram_mb, 32u, 1024u)), impl_(std::make_unique<Impl>())
 {
+    impl_->mem = &mem_;
+    impl_->fb = &fb_;
+
+    uint32_t vram_bytes = vram_mb_ * 1024u * 1024u;
     InitStandardConfig(0x15AD, 0x0405);
     ConfigureBar(0, 0x10, true, false);        // I/O BAR
-    ConfigureBar(1, 0x08000000, false, false); // 128 MB VRAM BAR
-    ConfigureBar(2, 0x00200000, false, false); // 2 MB FIFO BAR
+    ConfigureBar(1, vram_bytes, false, false); // Configurable VRAM BAR (default 128 MB)
+    ConfigureBar(2, 0x00200000, false, false); // 2 MB FIFO MMIO BAR
 
     impl_->fifo.assign(512 * 1024, 0); // 2 MB FIFO ring
     impl_->fifo[SVGA_FIFO_MIN] = 293 * 4;
     impl_->fifo[SVGA_FIFO_MAX] = (uint32_t)(impl_->fifo.size() * 4);
     impl_->fifo[SVGA_FIFO_NEXT_CMD] = 293 * 4;
     impl_->fifo[SVGA_FIFO_STOP] = 293 * 4;
+    impl_->fifo[SVGA_FIFO_CAPABILITIES] = SVGA_FIFO_CAP_FENCE;
+    impl_->fifo[SVGA_FIFO_3D_HWVERSION] = SVGA3D_HWVERSION_WS8_B1;
 
     regs_[SVGA_REG_ID]           = SVGA_ID_2;
     regs_[SVGA_REG_WIDTH]        = impl_->width;
@@ -293,58 +805,122 @@ Svga3dPciDevice::Svga3dPciDevice(GuestMemory& mem, gpu::FramebufferHub& fb, IIrq
     regs_[SVGA_REG_MAX_HEIGHT]   = 2160;
     regs_[SVGA_REG_BPP]          = 32;
     regs_[SVGA_REG_FB_START]     = 0xE0000000u;
-    regs_[SVGA_REG_VRAM_SIZE]    = 128 * 1024 * 1024;
-    regs_[SVGA_REG_FB_SIZE]      = 128 * 1024 * 1024;
+    regs_[SVGA_REG_VRAM_SIZE]    = vram_bytes;
+    regs_[SVGA_REG_FB_SIZE]      = vram_bytes;
     regs_[SVGA_REG_CAPABILITIES] = SVGA_CAP_RECT_COPY | SVGA_CAP_CURSOR | SVGA_CAP_3D
                                  | SVGA_CAP_EXTENDED_FIFO | SVGA_CAP_MULTIMON | SVGA_CAP_GBOBJECTS | SVGA_CAP_DX;
     regs_[SVGA_REG_FIFO_START]   = 0xE8000000u;
     regs_[SVGA_REG_FIFO_SIZE]    = 2 * 1024 * 1024;
-    fb_.Resize(impl_->width, impl_->height);
+    if (!secondary_3d_) fb_.Resize(impl_->width, impl_->height);
 }
 
 Svga3dPciDevice::~Svga3dPciDevice() = default;
+
+IIoDevice* Svga3dPciDevice::FifoMmioDevice() {
+    return &impl_->fifo_mmio;
+}
+
+bool Svga3dPciDevice::IsHardwareGpu() const {
+    return impl_ && impl_->is_hardware_gpu;
+}
+
+std::string Svga3dPciDevice::AdapterName() const {
+    return impl_ ? impl_->adapter_name : std::string{};
+}
+
+uint64_t Svga3dPciDevice::Commands3dProcessed() const {
+    return impl_ ? impl_->fifo_cmds_processed.load(std::memory_order_relaxed) : 0;
+}
+
+uint64_t Svga3dPciDevice::FramesPresented() const {
+    return impl_ ? impl_->frames_presented.load(std::memory_order_relaxed) : 0;
+}
 
 bool Svga3dPciDevice::InitHostD3D11() {
     {
         std::lock_guard<std::mutex> lk(impl_->render_mtx);
         if (d3d11_ready_) return true;
 
-        D3D_FEATURE_LEVEL fl_req[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
+        D3D_FEATURE_LEVEL fl_req[] = {
+            D3D_FEATURE_LEVEL_11_1,
+            D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
+            D3D_FEATURE_LEVEL_10_0
+        };
         D3D_FEATURE_LEVEL fl_got{};
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        HRESULT hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-            fl_req, _countof(fl_req), D3D11_SDK_VERSION,
-            &impl_->dev, &fl_got, &impl_->ctx);
+        HRESULT hr = E_FAIL;
+
+        // 1. Explicitly select the best hardware DXGI adapter (discrete GPU preferred)
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter1> best_adapter;
+        DXGI_ADAPTER_DESC1 best_desc{};
+        if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.GetAddressOf())))) {
+            uint64_t best_vram = 0;
+            for (UINT i = 0; i < 16; ++i) {
+                ComPtr<IDXGIAdapter1> cand;
+                if (factory->EnumAdapters1(i, &cand) == DXGI_ERROR_NOT_FOUND) break;
+                if (!cand) continue;
+                DXGI_ADAPTER_DESC1 desc{};
+                if (FAILED(cand->GetDesc1(&desc))) continue;
+                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+                if (!best_adapter || (uint64_t)desc.DedicatedVideoMemory > best_vram) {
+                    best_adapter = cand;
+                    best_desc = desc;
+                    best_vram = (uint64_t)desc.DedicatedVideoMemory;
+                }
+            }
+        }
+
+        if (best_adapter) {
+            hr = D3D11CreateDevice(
+                best_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags,
+                fl_req, _countof(fl_req), D3D11_SDK_VERSION,
+                &impl_->dev, &fl_got, &impl_->ctx);
+            if (FAILED(hr)) {
+                // Retry without 11_1 on older WDDM 1.1 drivers (Windows 7)
+                hr = D3D11CreateDevice(
+                    best_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags,
+                    fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
+                    &impl_->dev, &fl_got, &impl_->ctx);
+            }
+            if (SUCCEEDED(hr)) {
+                impl_->adapter_name = WideToUtf8(best_desc.Description);
+                impl_->is_hardware_gpu = true;
+            }
+        }
+
+        // 2. Fallback to default hardware adapter
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
+                &impl_->dev, &fl_got, &impl_->ctx);
+            if (SUCCEEDED(hr)) {
+                impl_->adapter_name = "Hardware D3D11 GPU";
+                impl_->is_hardware_gpu = true;
+            }
+        }
+
+        // 3. Fallback to WARP software rasterizer
         if (FAILED(hr)) {
             hr = D3D11CreateDevice(
                 nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
-                fl_req, _countof(fl_req), D3D11_SDK_VERSION,
+                fl_req + 1, _countof(fl_req) - 1, D3D11_SDK_VERSION,
                 &impl_->dev, &fl_got, &impl_->ctx);
             if (FAILED(hr)) return false;
+            impl_->adapter_name = "Microsoft Basic Render Driver (WARP)";
+            impl_->is_hardware_gpu = false;
         }
 
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = impl_->width; td.Height = impl_->height;
-        td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+        switch (fl_got) {
+            case D3D_FEATURE_LEVEL_11_1: impl_->feature_level_name = "D3D11.1"; break;
+            case D3D_FEATURE_LEVEL_11_0: impl_->feature_level_name = "D3D11.0"; break;
+            case D3D_FEATURE_LEVEL_10_1: impl_->feature_level_name = "D3D10.1"; break;
+            default:                     impl_->feature_level_name = "D3D10.0"; break;
+        }
 
-        if (FAILED(impl_->dev->CreateTexture2D(&td, nullptr, &impl_->shared_rt))) return false;
-        if (FAILED(impl_->dev->CreateRenderTargetView(impl_->shared_rt.Get(), nullptr, &impl_->rtv))) return false;
-
-        ComPtr<IDXGIResource> dxgi_res;
-        if (SUCCEEDED(impl_->shared_rt.As(&dxgi_res))) dxgi_res->GetSharedHandle(&impl_->shared_handle);
-
-        D3D11_TEXTURE2D_DESC dd = td;
-        dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        dd.MiscFlags = 0;
-        if (FAILED(impl_->dev->CreateTexture2D(&dd, nullptr, &impl_->depth_tex))) return false;
-        if (FAILED(impl_->dev->CreateDepthStencilView(impl_->depth_tex.Get(), nullptr, &impl_->dsv))) return false;
+        if (!impl_->RecreateSwapSurfaces(impl_->width, impl_->height)) return false;
 
         HMODULE hcomp = LoadLibraryW(L"d3dcompiler_47.dll");
         if (hcomp) {
@@ -393,9 +969,11 @@ bool Svga3dPciDevice::InitHostD3D11() {
         impl_->dev->CreateBuffer(&cbd, nullptr, &impl_->cb);
 
         d3d11_ready_ = true;
-        fb_.SetSharedDxgiHandle(impl_->shared_handle, impl_->width, impl_->height, true);
+        if (!secondary_3d_) {
+            fb_.SetSharedDxgiHandle(impl_->shared_handle, impl_->width, impl_->height, true);
+        }
     }
-    RenderDemo3DFrame(0.0f);
+    if (!secondary_3d_) RenderDemo3DFrame(0.0f);
     return true;
 }
 
@@ -436,10 +1014,19 @@ void Svga3dPciDevice::RenderDemo3DFrame(float time_sec) {
     }
 
     impl_->ctx->Flush();
+    impl_->frames_presented.fetch_add(1, std::memory_order_relaxed);
     fb_.SetSharedDxgiHandle(impl_->shared_handle, impl_->width, impl_->height, true);
 }
 
-void Svga3dPciDevice::OnBarMapped(int, uint64_t, uint64_t, bool) {}
+void Svga3dPciDevice::OnBarMapped(int bar_index, uint64_t addr, uint64_t size, bool is_io) {
+    if (!is_io && bar_index == 1 && addr != 0) {
+        regs_[SVGA_REG_FB_START] = (uint32_t)addr;
+        impl_->fb_bar_gpa = addr;
+    } else if (!is_io && bar_index == 2 && addr != 0) {
+        regs_[SVGA_REG_FIFO_START] = (uint32_t)addr;
+    }
+    if (bar_map_cb_) bar_map_cb_(bar_index, addr, size, is_io);
+}
 
 uint64_t Svga3dPciDevice::Read(uint64_t offset, uint32_t) {
     if (offset == 0) return index_reg_;
@@ -452,7 +1039,19 @@ void Svga3dPciDevice::Write(uint64_t offset, uint32_t, uint64_t value) {
     if (offset == 1 || offset == 4) {
         if (index_reg_ < 64) {
             regs_[index_reg_] = (uint32_t)value;
-            if (index_reg_ == SVGA_REG_SYNC) {
+            if (index_reg_ == SVGA_REG_ENABLE && value != 0) {
+                std::lock_guard<std::mutex> lk(impl_->render_mtx);
+                uint32_t req_w = std::clamp(regs_[SVGA_REG_WIDTH], 64u, 3840u);
+                uint32_t req_h = std::clamp(regs_[SVGA_REG_HEIGHT], 64u, 2160u);
+                if (req_w != impl_->width || req_h != impl_->height) {
+                    if (d3d11_ready_) impl_->RecreateSwapSurfaces(req_w, req_h);
+                    else { impl_->width = req_w; impl_->height = req_h; fb_.Resize(req_w, req_h); }
+                }
+            } else if (index_reg_ == SVGA_REG_CONFIG_DONE) {
+                std::lock_guard<std::mutex> lk(impl_->render_mtx);
+                impl_->config_done = (value != 0);
+                if (impl_->config_done) impl_->ProcessFifo();
+            } else if (index_reg_ == SVGA_REG_SYNC) {
                 std::lock_guard<std::mutex> lk(impl_->render_mtx);
                 impl_->ProcessFifo();
                 regs_[SVGA_REG_BUSY] = 0;

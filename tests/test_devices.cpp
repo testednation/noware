@@ -3,6 +3,7 @@
 // Covers command list/FIS/PRDT, admin+IO queues/PRP, RX/TX descriptor
 // rings, and CoW base-image isolation through the new controllers.
 #include "noware/devices.h"
+#include "noware/vmm.h"
 #include "noware/block.h"
 #include "noware/boot_proof.h"
 #include "noware/msix.h"
@@ -79,6 +80,7 @@ static std::wstring W(const fs::path& p) {
     std::string s = p.string();
     return std::wstring(s.begin(), s.end());
 }
+static void Wr16(GuestMemory& m, uint64_t a, uint16_t v) { m.Write(a, &v, 2); }
 static void Wr32(GuestMemory& m, uint64_t a, uint32_t v) { m.Write(a, &v, 4); }
 static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 static uint32_t Rd32(GuestMemory& m, uint64_t a) { uint32_t v = 0; m.Read(a, &v, 4); return v; }
@@ -908,8 +910,207 @@ static void TestStabilityFixes(const fs::path& dir) {
     }
 }
 
+// ------------------------------------------------------------------ VirtIO-GPU 3D & VirGL
+static void TestVirtioGpu3d() {
+    std::printf("-- virtio-gpu 3D / VirGL --\n");
+    GuestMemory mem;
+    CHECK(mem.Allocate(4ull << 20), "vgpu: allocate guest RAM");
+    FakeIrq irq;
+    noware::gpu::FramebufferHub fb;
+
+    // 1. Primary (0x00) vs UEFI secondary 3D controller (0x02) PCI subclass
+    {
+        VirtioGpuDevice primary_gpu(mem, fb, irq, 10, false);
+        VirtioGpuDevice uefi_3d_gpu(mem, fb, irq, 10, true);
+        CHECK(primary_gpu.ClassCode() == 0x03 && primary_gpu.SubClass() == 0x00,
+              "vgpu: primary display uses PCI subclass 0x00 (VGA)");
+        CHECK(uefi_3d_gpu.ClassCode() == 0x03 && uefi_3d_gpu.SubClass() == 0x02,
+              "vgpu: UEFI 3D accelerator uses PCI subclass 0x02 (3D controller)");
+    }
+
+    VirtioGpuDevice gpu(mem, fb, irq, 10, false);
+
+    // Configure split virtqueue 0 in guest RAM
+    const uint64_t DESC  = 0x10000;
+    const uint64_t AVAIL = 0x12000;
+    const uint64_t USED  = 0x14000;
+    const uint64_t REQ   = 0x20000;
+    const uint64_t RESP  = 0x30000;
+    const uint64_t BACK1 = 0x40000;
+    const uint64_t BACK2 = 0x50000;
+
+    gpu.Write(0x16, 2, 0); // queue_sel = 0
+    gpu.Write(0x18, 2, 16); // queue_size = 16
+    gpu.Write(0x20, 4, (uint32_t)DESC);  gpu.Write(0x24, 4, 0);
+    gpu.Write(0x28, 4, (uint32_t)AVAIL); gpu.Write(0x2C, 4, 0);
+    gpu.Write(0x30, 4, (uint32_t)USED);  gpu.Write(0x34, 4, 0);
+    gpu.Write(0x1C, 2, 1); // queue_ready = 1
+
+    uint16_t avail_idx = 0;
+    auto submit = [&](const std::vector<uint8_t>& req_bytes, std::vector<uint8_t>& resp_bytes, size_t resp_cap = 1024) {
+        mem.Write(REQ, req_bytes.data(), req_bytes.size());
+        std::vector<uint8_t> zeros(resp_cap, 0);
+        mem.Write(RESP, zeros.data(), resp_cap);
+
+        // Desc 0: readable request, NEXT flag = 1
+        Wr64(mem, DESC + 0, REQ);
+        Wr32(mem, DESC + 8, (uint32_t)req_bytes.size());
+        Wr16(mem, DESC + 12, 1); // NEXT
+        Wr16(mem, DESC + 14, 1); // next = 1
+        // Desc 1: writable response, WRITE flag = 2
+        Wr64(mem, DESC + 16, RESP);
+        Wr32(mem, DESC + 24, (uint32_t)resp_cap);
+        Wr16(mem, DESC + 28, 2); // WRITE
+        Wr16(mem, DESC + 30, 0);
+
+        Wr16(mem, AVAIL + 4 + (avail_idx % 16) * 2, 0);
+        avail_idx++;
+        Wr16(mem, AVAIL + 2, avail_idx);
+        gpu.Write(0x1000, 2, 0); // notify queue 0
+
+        resp_bytes.resize(resp_cap);
+        mem.Read(RESP, resp_bytes.data(), resp_cap);
+    };
+
+    auto push_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
+    };
+    auto push_u64 = [](std::vector<uint8_t>& b, uint64_t v) {
+        size_t o = b.size(); b.resize(o + 8); std::memcpy(b.data() + o, &v, 8);
+    };
+    auto push_hdr = [&](std::vector<uint8_t>& b, uint32_t type, uint32_t ctx_id = 0) {
+        push_u32(b, type); push_u32(b, 0); push_u64(b, 42); push_u32(b, ctx_id); push_u32(b, 0);
+    };
+
+    std::vector<uint8_t> req, resp;
+
+    // 2. GET_CAPSET returns populated VirGL v2 capabilities
+    req.clear(); push_hdr(req, 0x0109 /* GET_CAPSET */); push_u32(req, 1); push_u32(req, 2);
+    submit(req, resp);
+    uint32_t resp_type = 0, max_ver = 0, glsl = 0, max_tex2d = 0;
+    std::memcpy(&resp_type, resp.data(), 4);
+    std::memcpy(&max_ver, resp.data() + 24, 4);
+    std::memcpy(&glsl, resp.data() + 24 + 6 * 4, 4);
+    std::memcpy(&max_tex2d, resp.data() + 24 + 17 * 4, 4);
+    CHECK(resp_type == 0x1103 && max_ver == 2 && glsl >= 330 && max_tex2d >= 4096,
+          "vgpu: GET_CAPSET returns populated VirGL v2 caps (GLSL 330, 4K textures)");
+
+    // 3. CTX_CREATE (ctx 1) + RESOURCE_CREATE_3D (res 1 & res 2, 16x16)
+    req.clear(); push_hdr(req, 0x0200 /* CTX_CREATE */, 1); push_u32(req, 4); push_u32(req, 0);
+    req.insert(req.end(), {'t','e','s','t'});
+    submit(req, resp);
+
+    auto create_3d = [&](uint32_t rid) {
+        req.clear(); push_hdr(req, 0x0204 /* RESOURCE_CREATE_3D */, 1);
+        push_u32(req, rid); push_u32(req, 2); push_u32(req, 1); push_u32(req, 1);
+        push_u32(req, 16); push_u32(req, 16); push_u32(req, 1);
+        submit(req, resp);
+    };
+    create_3d(1);
+    create_3d(2);
+
+    // Attach backing to res 1 & res 2
+    auto attach_backing = [&](uint32_t rid, uint64_t gpa) {
+        req.clear(); push_hdr(req, 0x0106 /* ATTACH_BACKING */);
+        push_u32(req, rid); push_u32(req, 1);
+        push_u64(req, gpa); push_u32(req, 16 * 16 * 4); push_u32(req, 0);
+        submit(req, resp);
+    };
+    std::vector<uint32_t> blue_pixels(16 * 16, 0xFF0000FFu);
+    mem.Write(BACK2, blue_pixels.data(), blue_pixels.size() * 4);
+    attach_backing(1, BACK1);
+    attach_backing(2, BACK2);
+
+    // Upload blue pixels to res 2 via TRANSFER_TO_HOST_3D
+    req.clear(); push_hdr(req, 0x0205 /* TRANSFER_TO_HOST_3D */, 1);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16); push_u32(req, 1);
+    push_u64(req, 0); push_u32(req, 2); push_u32(req, 0); push_u32(req, 0); push_u32(req, 0);
+    submit(req, resp);
+
+    // 4. SUBMIT_3D: CREATE_OBJECT(surface 10 -> res 1), SET_FRAMEBUFFER_STATE, CLEAR(red), RESOURCE_COPY_REGION(1 -> 2, 8x8)
+    std::vector<uint32_t> virgl;
+    auto pkt = [](uint32_t len, uint32_t obj, uint32_t cmd) { return (len << 16) | (obj << 8) | cmd; };
+    // CREATE_OBJECT(SURFACE): handle=10, res_id=1
+    virgl.push_back(pkt(2, 7 /* VIRGL_OBJECT_SURFACE */, 1 /* CREATE_OBJECT */));
+    virgl.push_back(10); virgl.push_back(1);
+    // SET_FRAMEBUFFER_STATE: nr_cbufs=1, zsbuf=0, cbuf[0]=10
+    virgl.push_back(pkt(3, 0, 5 /* SET_FRAMEBUFFER_STATE */));
+    virgl.push_back(1); virgl.push_back(0); virgl.push_back(10);
+    // CLEAR: buffers=4 (color), rgba=(1.0, 0.0, 0.0, 1.0) -> BGRA 0xFFFF0000
+    virgl.push_back(pkt(8, 0, 7 /* CLEAR */));
+    virgl.push_back(4);
+    float f1 = 1.0f, f0 = 0.0f;
+    uint32_t u1 = 0, u0 = 0; std::memcpy(&u1, &f1, 4); std::memcpy(&u0, &f0, 4);
+    virgl.push_back(u1); virgl.push_back(u0); virgl.push_back(u0); virgl.push_back(u1);
+    virgl.push_back(0); virgl.push_back(0); virgl.push_back(0);
+    // RESOURCE_COPY_REGION: dst=2 at (0,0), src=1 at (0,0), 8x8
+    virgl.push_back(pkt(13, 0, 19 /* RESOURCE_COPY_REGION */));
+    virgl.push_back(2); virgl.push_back(0); virgl.push_back(0); virgl.push_back(0); virgl.push_back(0);
+    virgl.push_back(1); virgl.push_back(0); virgl.push_back(0); virgl.push_back(0); virgl.push_back(0);
+    virgl.push_back(8); virgl.push_back(8); virgl.push_back(1);
+
+    req.clear(); push_hdr(req, 0x0207 /* SUBMIT_3D */, 1);
+    push_u32(req, (uint32_t)(virgl.size() * 4)); push_u32(req, 0);
+    for (uint32_t w : virgl) push_u32(req, w);
+    submit(req, resp);
+    CHECK(gpu.Commands3dProcessed() == 4, "vgpu: SUBMIT_3D executed all 4 VirGL commands");
+
+    // 5. TRANSFER_FROM_HOST_3D on res 2 and verify copied 8x8 red region vs blue background
+    req.clear(); push_hdr(req, 0x0206 /* TRANSFER_FROM_HOST_3D */, 1);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16); push_u32(req, 1);
+    push_u64(req, 0); push_u32(req, 2); push_u32(req, 0); push_u32(req, 0); push_u32(req, 0);
+    submit(req, resp);
+    std::vector<uint32_t> readback(16 * 16, 0);
+    mem.Read(BACK2, readback.data(), readback.size() * 4);
+    CHECK(readback[0] == 0xFFFF0000u && readback[7 * 16 + 7] == 0xFFFF0000u,
+          "vgpu: TRANSFER_FROM_HOST_3D reflects VirGL CLEAR + RESOURCE_COPY_REGION red pixels");
+    CHECK(readback[15 * 16 + 15] == 0xFF0000FFu,
+          "vgpu: pixels outside copy box retain original blue background");
+
+    // 6. SET_SCANOUT + RESOURCE_FLUSH -> verify FramebufferHub snapshot
+    req.clear(); push_hdr(req, 0x0103 /* SET_SCANOUT */);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16);
+    push_u32(req, 0); push_u32(req, 1);
+    submit(req, resp);
+    req.clear(); push_hdr(req, 0x0104 /* RESOURCE_FLUSH */);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16);
+    push_u32(req, 1); push_u32(req, 0);
+    submit(req, resp);
+    noware::gpu::DisplaySurface snap{};
+    CHECK(fb.Snapshot(snap, 0) && snap.width == 16 && snap.height == 16 &&
+          !snap.bgra_pixels.empty() && snap.bgra_pixels[0] == 0xFFFF0000u,
+          "vgpu: RESOURCE_FLUSH presents cleared 3D surface to FramebufferHub");
+    CHECK(gpu.FramesPresented() == 1, "vgpu: frame presentation counter incremented");
+}
+
+// ------------------------------------------------------------------ Nested VT-x ABI & Config
+static void TestNestedVtxAbi() {
+    std::printf("-- nested VT-x ABI & config --\n");
+    CHECK(NW_CAP_NESTED_VTX == (1ULL << 7), "nested: NW_CAP_NESTED_VTX bit 7 defined");
+    CHECK(NW_VM_FLAG_NESTED_VTX == 1u, "nested: NW_VM_FLAG_NESTED_VTX bit 0 defined");
+    CHECK(sizeof(nw_vm_config) == 16, "nested: nw_vm_config ABI struct is 16 bytes");
+
+    noware::VmConfig cfg{};
+    CHECK(!cfg.enable_nested_virt && cfg.vram_mb == 128 && cfg.enable_3d,
+          "nested: VmConfig defaults (nested=false, vram=128MB, 3D=true)");
+
+    struct DummyAccel : noware::accel::IVmAccel {
+        noware::accel::AccelKind Kind() const override { return noware::accel::AccelKind::Auto; }
+        const char* Name() const override { return "Dummy"; }
+        nw_caps_info Caps() const override { return {}; }
+        bool SetMemoryRegion(uint32_t, uint64_t, uint64_t, void*, uint32_t, std::string*) override { return true; }
+        std::unique_ptr<noware::accel::IVcpu> CreateVcpu(uint32_t, std::string*) override { return nullptr; }
+    };
+    DummyAccel dummy;
+    std::string err;
+    CHECK(!dummy.SetNestedVirtualization(true, &err) && !err.empty(),
+          "nested: default IVmAccel cleanly reports nested VT-x unsupported");
+    CHECK(dummy.SetNestedVirtualization(false, &err),
+          "nested: disabling nested VT-x on default IVmAccel succeeds");
+}
+
 int main() {
-    std::printf("=== NoWare AHCI/NVMe/e1000 device tests ===\n");
+    std::printf("=== NoWare AHCI/NVMe/e1000/GPU/Nested device tests ===\n");
     fs::path dir = fs::temp_directory_path() / "noware-test-devices";
     fs::create_directories(dir);
     TestAhci(dir);
@@ -921,6 +1122,8 @@ int main() {
     TestNvmeBar64();
     TestBootProof();
     TestStabilityFixes(dir);
+    TestVirtioGpu3d();
+    TestNestedVtxAbi();
     std::printf("=== %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
