@@ -42,10 +42,12 @@ if ! command -v openssl >/dev/null 2>&1; then
   exit 1
 fi
 
-# 1. Ensure IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY (0x0080, MSVC /INTEGRITYCHECK)
-#    is set in the PE Optional Header BEFORE signing so Windows Code Integrity
-#    accepts the kernel driver and osslsigncode includes the bit in the digest
-#    and recomputes the PE checksum.
+# 1. Normalize PE driver headers BEFORE signing:
+#    - Clear IMAGE_FILE_DLL (0x2000) set by -shared so COFF Characteristics
+#      matches a real WDK /DRIVER native image (while retaining .reloc).
+#    - Set IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY (0x0080, MSVC /INTEGRITYCHECK)
+#      so Windows Code Integrity accepts the kernel driver and osslsigncode
+#      includes both flags in the Authenticode digest & PE checksum.
 python3 - "$SYS" <<'PY'
 import struct, sys
 p = sys.argv[1]
@@ -55,6 +57,10 @@ if data[:2] != b"MZ":
 pe_off = struct.unpack_from("<I", data, 0x3C)[0]
 if data[pe_off:pe_off+4] != b"PE\x00\x00":
     raise SystemExit("Missing PE signature in: " + p)
+coff_chars_off = pe_off + 4 + 18
+coff_chars = struct.unpack_from("<H", data, coff_chars_off)[0]
+coff_chars &= ~0x2000  # Clear IMAGE_FILE_DLL
+struct.pack_into("<H", data, coff_chars_off, coff_chars)
 opt_off = pe_off + 24
 magic = struct.unpack_from("<H", data, opt_off)[0]
 if magic not in (0x10B, 0x20B):
@@ -87,7 +93,9 @@ elif [ -n "${NOWARE_SIGN_CERT:-}" ] && [ -n "${NOWARE_SIGN_KEY:-}" ] \
   VERIFY_CA="$NOWARE_SIGN_CERT"
   openssl x509 -in "$NOWARE_SIGN_CERT" -outform DER -out "$OUT_CER"
 else
-  # Generate a build-local ephemeral RSA-2048 SHA-256 Code Signing cert (never committed)
+  # Generate a build-local ephemeral RSA-2048 SHA-256 Code Signing cert (never committed).
+  # Uses standard end-entity Code Signing extensions (matching WDK New-SelfSignedCertificate
+  # -Type CodeSigningCert) so Windows ci.dll never fails CERT_E_PURPOSE / BasicConstraints.
   LOCAL_CRT="$CERT_DIR/noware_test.crt"
   LOCAL_KEY="$CERT_DIR/noware_test.key"
   LOCAL_CNF="$CERT_DIR/noware_test.cnf"
@@ -104,11 +112,10 @@ O = NoWare Hypervisor Project
 OU = Ring-0 Driver Test Signing
 
 [v3_codesign]
-basicConstraints = critical, CA:TRUE, pathlen:0
-keyUsage = critical, digitalSignature, keyCertSign
+basicConstraints = CA:FALSE
+keyUsage = critical, digitalSignature
 extendedKeyUsage = codeSigning
 subjectKeyIdentifier = hash
-authorityKeyIdentifier = keyid:always, issuer
 EOF
     openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
       -keyout "$LOCAL_KEY" -out "$LOCAL_CRT" -config "$LOCAL_CNF" 2>/dev/null
@@ -148,8 +155,9 @@ if [ "$HAS_SIG" = "1" ]; then
   fi
 fi
 
+# Sign with SHA-256 + PE page hashes (-ph) required by Windows 10/11 ci.dll
 osslsigncode sign "${SIGN_ARGS[@]}" \
-  -h sha256 \
+  -h sha256 -ph \
   -n "NoWareHV Ring-0 Hypervisor Driver" \
   -i "https://github.com/testednation/noware" \
   -in "$SYS" -out "$TMP_SIGNED" >/dev/null
@@ -160,4 +168,4 @@ mv "$TMP_SIGNED" "$SYS"
 osslsigncode verify -CAfile "$VERIFY_CA" "$SYS" >/dev/null
 
 FP="$(openssl x509 -in "$VERIFY_CA" -noout -fingerprint -sha256 | sed 's/.*=//')"
-echo "   [SIGNED] $SYS (SHA-256 Authenticode + FORCE_INTEGRITY, cert=$OUT_CER, SHA256=$FP)"
+echo "   [SIGNED] $SYS (SHA-256 Authenticode + PageHashes + FORCE_INTEGRITY, cert=$OUT_CER, SHA256=$FP)"

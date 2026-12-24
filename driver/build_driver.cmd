@@ -43,7 +43,7 @@ pwsh -NoProfile -Command ^
   "  Write-Host ('Created & trusted cert: ' + $cert.Thumbprint); " ^
   "}" || exit /b 1
 
-signtool sign /v /fd SHA256 /f build\driver\noware_test.pfx /p noware build\driver\noware_hv.sys || exit /b 1
+signtool sign /v /fd SHA256 /ph /f build\driver\noware_test.pfx /p noware build\driver\noware_hv.sys || exit /b 1
 signtool verify /pa /v build\driver\noware_hv.sys >nul 2>&1
 copy /Y driver\noware_hv.inf build\driver\ >nul
 copy /Y driver\install_driver.cmd build\driver\ >nul

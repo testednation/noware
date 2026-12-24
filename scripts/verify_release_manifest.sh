@@ -39,12 +39,28 @@ for arch in x64 x86; do
   check_file "$PKG/driver/test_sign_driver.cmd"
   check_file "$PKG/driver/generate_cat.cmd"
   if command -v osslsigncode >/dev/null 2>&1 && [ -f build-mingw/driver-cert/noware_test.crt ]; then
-    if osslsigncode verify -CAfile build-mingw/driver-cert/noware_test.crt "$PKG/driver/noware_hv.sys" >/dev/null 2>&1; then
-      echo "[PASS] Authenticode SHA-256 verified: $PKG/driver/noware_hv.sys"
+    SIG_OUT="$(osslsigncode verify -CAfile build-mingw/driver-cert/noware_test.crt "$PKG/driver/noware_hv.sys" 2>&1 || true)"
+    if echo "$SIG_OUT" | grep -q "Signature verification: ok" && echo "$SIG_OUT" | grep -q "Page hash algorithm"; then
+      echo "[PASS] Authenticode SHA-256 + Page Hashes verified: $PKG/driver/noware_hv.sys"
     else
-      echo "[FAIL] Authenticode verification failed: $PKG/driver/noware_hv.sys"
+      echo "[FAIL] Authenticode / Page Hash verification failed: $PKG/driver/noware_hv.sys"
       FAIL=1
     fi
+  fi
+  if python3 - "$PKG/driver/noware_hv.sys" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3C)[0]
+coff = struct.unpack_from("<H", d, pe + 22)[0]
+dllc = struct.unpack_from("<H", d, pe + 24 + 70)[0]
+if (coff & 0x2000) != 0 or (dllc & 0x0080) == 0:
+    raise SystemExit(1)
+PY
+  then
+    echo "[PASS] Driver PE flags valid (IMAGE_FILE_DLL=0, FORCE_INTEGRITY=1): $PKG/driver/noware_hv.sys"
+  else
+    echo "[FAIL] Driver PE flags invalid: $PKG/driver/noware_hv.sys"
+    FAIL=1
   fi
 done
 

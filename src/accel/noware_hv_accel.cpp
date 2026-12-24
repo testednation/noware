@@ -62,7 +62,30 @@ bool WaitForServiceState(SC_HANDLE svc, DWORD desired_state, DWORD timeout_ms) {
 
 std::string DescribeDriverStartError(DWORD gle) {
     if (gle == ERROR_INVALID_IMAGE_HASH || gle == 577) {
-        return "Blocked by Driver Signature Enforcement / Secure Boot (error 577; unsigned driver)";
+        bool hvci_enabled = false;
+        DWORD hvci_val = 0, hvci_sz = sizeof(hvci_val);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                         L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
+                         L"Enabled", RRF_RT_REG_DWORD, nullptr, &hvci_val, &hvci_sz) == ERROR_SUCCESS) {
+            hvci_enabled = (hvci_val != 0);
+        }
+        bool testsign_active = false;
+        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            struct CiInfo { ULONG Length; ULONG Options; } ci{ sizeof(CiInfo), 0 };
+            using NtQsiFn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+            auto pNtQsi = reinterpret_cast<NtQsiFn>(GetProcAddress(ntdll, "NtQuerySystemInformation"));
+            ULONG ret_len = 0;
+            if (pNtQsi && pNtQsi(0x67 /* SystemCodeIntegrityInformation */, &ci, sizeof(ci), &ret_len) == 0) {
+                testsign_active = (ci.Options & 0x02u /* CODEINTEGRITY_OPTION_TESTSIGN */) != 0;
+            }
+        }
+        if (hvci_enabled) {
+            return "Error 577: Memory Integrity (HVCI) is ON and blocks test-signed Ring-0 drivers. Run driver\\test_sign_driver.cmd --disable-hvci --self-sign --enable-testsigning as Admin and reboot.";
+        }
+        if (!testsign_active) {
+            return "Error 577: Windows Test Signing is NOT active in the current boot (Secure Boot ON or reboot pending). Disable Secure Boot in BIOS, run driver\\test_sign_driver.cmd --self-sign --enable-testsigning as Admin, and REBOOT.";
+        }
+        return "Error 577: Test Signing IS active, but noware_hv.sys signature/cert was rejected (stale System32 copy or untrusted cert). Run driver\\test_sign_driver.cmd --self-sign (or --diagnose) as Admin.";
     }
     if (gle == ERROR_ACCESS_DENIED) {
         return "Administrator privileges required to install or start NoWareHV service (error 5)";

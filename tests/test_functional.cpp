@@ -1,11 +1,11 @@
-// NoWare v2.12.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.12.1 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup, 32-bit/ARM64, Driver Test-Signing, Catalog/WHQL, Hyper-V & WSL contracts
 //  3. Multi-descriptor VirtIO-GPU 2D/3D + VirGL + Venus Vulkan/D3D12 functional pipeline
 //  4. Nested VT-x Shadow EPT02 (EPT12 -> EPT01) 4-level translation
 //  5. Universal Block Storage round-trip (RAW, VHD, VHDX, VMDK, QCOW2, VDI + CoW isolation)
-//  6. All 12 v2.12.0 Platform Features
+//  6. All 12 v2.12.0+ Platform Features & Error 577 driver signing regressions
 #include "noware/version.h"
 #include "noware/vmm.h"
 #include "noware/block.h"
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 0,
-          "ver: NOWARE_VERSION macros = 2.12.0");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.0" && std::string(NOWARE_VERSION_TAG) == "v2.12.0",
-          "ver: NOWARE_VERSION_STR/TAG = 2.12.0 / v2.12.0");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 1,
+          "ver: NOWARE_VERSION macros = 2.12.1");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.1" && std::string(NOWARE_VERSION_TAG) == "v2.12.1",
+          "ver: NOWARE_VERSION_STR/TAG = 2.12.1 / v2.12.1");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,29 +77,29 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.12.0") != std::string::npos, "ver: latest.txt = v2.12.0");
+    CHECK(latest.find("v2.12.1") != std::string::npos, "ver: latest.txt = v2.12.1");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.12.0") != std::string::npos, "ver: CMakeLists.txt = 2.12.0");
+    CHECK(cmake.find("VERSION 2.12.1") != std::string::npos, "ver: CMakeLists.txt = 2.12.1");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.12.0\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.12.0");
+    CHECK(iss.find("#define MyAppVersion \"2.12.1\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.12.1");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,12,0,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.12.0.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.12.0");
+    CHECK(rc.find("FILEVERSION 2,12,1,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.12.1.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.12.1");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,12,0,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.12.0");
+    CHECK(drv_rc.find("FILEVERSION 2,12,1,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.12.1");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.12.0.0") != std::string::npos &&
+    CHECK(drv_inf.find("2.12.1.0") != std::string::npos &&
           drv_inf.find("StartType=2") != std::string::npos &&
           drv_inf.find("CatalogFile=noware_hv.cat") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.12.0.0 with StartType=2 and CatalogFile=noware_hv.cat");
+          "ver: driver/noware_hv.inf = 2.12.1.0 with StartType=2 and CatalogFile=noware_hv.cat");
 }
 
 // ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
@@ -174,15 +174,27 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
 
     auto sign_sh = ReadTextFile(repo / "driver" / "sign_driver_linux.sh");
     CHECK(sign_sh.find("0x0080") != std::string::npos &&
+          sign_sh.find("~0x2000") != std::string::npos &&
+          sign_sh.find("basicConstraints = CA:FALSE") != std::string::npos &&
+          sign_sh.find("-h sha256 -ph") != std::string::npos &&
           sign_sh.find("osslsigncode sign") != std::string::npos &&
           sign_sh.find("osslsigncode verify") != std::string::npos,
-          "driver: sign_driver_linux.sh sets FORCE_INTEGRITY (0x0080) and signs/verifies SHA-256 Authenticode");
+          "driver: sign_driver_linux.sh clears IMAGE_FILE_DLL, sets FORCE_INTEGRITY, uses CA:FALSE, and signs with SHA-256 page hashes (-ph)");
 
     auto sign_cmd = ReadTextFile(repo / "driver" / "test_sign_driver.cmd");
     CHECK(sign_cmd.find("Set-AuthenticodeSignature") != std::string::npos &&
           sign_cmd.find("-DeleteKey") != std::string::npos &&
-          sign_cmd.find("--untrust-cert") != std::string::npos,
-          "driver: test_sign_driver.cmd signs on-device, deletes private key, and supports --untrust-cert");
+          sign_cmd.find("--untrust-cert") != std::string::npos &&
+          sign_cmd.find("--diagnose") != std::string::npos &&
+          sign_cmd.find("--disable-hvci") != std::string::npos &&
+          sign_cmd.find("System32\\drivers\\noware_hv.sys") != std::string::npos &&
+          sign_cmd.find("if \"%MODE%\"==\"self-sign\" if \"%~2\"==\"\" set \"MODE=bcd-only\"") == std::string::npos,
+          "driver: test_sign_driver.cmd fixes --self-sign --enable-testsigning arg bug, syncs System32 copy, and adds --diagnose / --disable-hvci");
+
+    auto accel_cpp = ReadTextFile(repo / "src" / "accel" / "noware_hv_accel.cpp");
+    CHECK(accel_cpp.find("NtQuerySystemInformation") != std::string::npos &&
+          accel_cpp.find("HypervisorEnforcedCodeIntegrity") != std::string::npos,
+          "driver: noware_hv_accel.cpp queries live Code Integrity (0x67) & HVCI state for Error 577 diagnostics");
 }
 
 // ------------------------------------------------------------------ 3. VirtIO-GPU 3D / VirGL End-to-End Pipeline
