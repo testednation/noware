@@ -206,4 +206,73 @@ NwAsmFxRstor PROC
     ret
 NwAsmFxRstor ENDP
 
+; ULONG64 NwAsmSvmRun(ULONG64 vmcb_pa [rcx], NW_GUEST_GPRS* gprs [rdx])
+NwAsmSvmRun PROC
+    pushfq
+    push rbx
+    push rbp
+    push rdi
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    push rcx                ; [rsp + 8] = vmcb_pa
+    push rdx                ; [rsp + 0] = NW_GUEST_GPRS*
+
+    mov rbx, qword ptr [rdx + 08h]
+    mov rcx, qword ptr [rdx + 10h]
+    mov rsi, qword ptr [rdx + 20h]
+    mov rdi, qword ptr [rdx + 28h]
+    mov rbp, qword ptr [rdx + 30h]
+    mov r8,  qword ptr [rdx + 38h]
+    mov r9,  qword ptr [rdx + 40h]
+    mov r10, qword ptr [rdx + 48h]
+    mov r11, qword ptr [rdx + 50h]
+    mov r12, qword ptr [rdx + 58h]
+    mov r13, qword ptr [rdx + 60h]
+    mov r14, qword ptr [rdx + 68h]
+    mov r15, qword ptr [rdx + 70h]
+    mov rax, qword ptr [rsp + 8]    ; rax = vmcb_pa
+    mov rdx, qword ptr [rdx + 18h]
+
+    ; VMLOAD / VMRUN / VMSAVE (raw opcodes for MASM compatibility)
+    db 0Fh, 01h, 0DAh               ; vmload rax
+    db 0Fh, 01h, 0D8h               ; vmrun  rax
+    db 0Fh, 01h, 0DBh               ; vmsave rax
+
+    push rdx
+    mov rdx, qword ptr [rsp + 8]    ; NW_GUEST_GPRS*
+    mov qword ptr [rdx + 08h], rbx
+    mov qword ptr [rdx + 10h], rcx
+    pop rax
+    mov qword ptr [rdx + 18h], rax
+    mov qword ptr [rdx + 20h], rsi
+    mov qword ptr [rdx + 28h], rdi
+    mov qword ptr [rdx + 30h], rbp
+    mov qword ptr [rdx + 38h], r8
+    mov qword ptr [rdx + 40h], r9
+    mov qword ptr [rdx + 48h], r10
+    mov qword ptr [rdx + 50h], r11
+    mov qword ptr [rdx + 58h], r12
+    mov qword ptr [rdx + 60h], r13
+    mov qword ptr [rdx + 68h], r14
+    mov qword ptr [rdx + 70h], r15
+    mov qword ptr [rdx + 78h], 1
+
+    xor rax, rax
+    pop rdx
+    pop rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    popfq
+    ret
+NwAsmSvmRun ENDP
+
 END

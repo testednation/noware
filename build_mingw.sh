@@ -28,10 +28,10 @@ echo "== NoWare v$VERSION mingw cross-build =="
 BLK="src/blk/blk_raw.cpp src/blk/blk_vhd.cpp src/blk/blk_vhdx.cpp src/blk/blk_vmdk.cpp
 src/blk/blk_qcow2.cpp src/blk/blk_vdi.cpp src/blk/blk_dmg.cpp src/blk/blk_cow.cpp
 src/blk/blk_factory.cpp src/blk/blk_inspect.cpp src/blk/blk_fs_explorer.cpp src/blk/iso_builder.cpp"
-ACCEL="src/accel/noware_hv_accel.cpp src/accel/accel_factory.cpp src/accel/soft_x86_accel.cpp src/accel/whpx_stub.cpp"
+ACCEL="src/accel/noware_hv_accel.cpp src/accel/accel_factory.cpp src/accel/soft_x86_accel.cpp src/accel/whpx_stub.cpp src/accel/arm64_accel.cpp"
 VMM="src/vmm/memory_bus.cpp src/vmm/x86_decode.cpp src/vmm/legacy_pc.cpp src/vmm/uefi_platform.cpp
 src/vmm/storage_ide.cpp src/vmm/devices_ahci.cpp src/vmm/devices_nvme.cpp
-src/vmm/devices_e1000.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp src/vmm/tpm2.cpp src/vmm/virtio_core.cpp src/vmm/virtio_devices.cpp
+src/vmm/devices_e1000.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp src/vmm/tpm2.cpp src/vmm/vtpm_nvram.cpp src/vmm/wslg_bridge.cpp src/vmm/live_migration.cpp src/vmm/hyperv_enlightenments.cpp src/vmm/passthrough_mgr.cpp src/vmm/asset_downloader.cpp src/vmm/mcp_diagnostics.cpp src/vmm/virtio_core.cpp src/vmm/virtio_devices.cpp
 src/vmm/virtio_fs_balloon.cpp src/vmm/audio_usb.cpp src/vmm/snapshot.cpp src/vmm/vm_importer.cpp
 src/vmm/file_transfer.cpp src/vmm/docker_compose.cpp src/vmm/vm_profiles.cpp src/vmm/ova_clone.cpp
 src/vmm/vmware_parity.cpp src/vmm/virtualbox_parity.cpp src/vmm/hypercore_vmpal.cpp
@@ -115,7 +115,14 @@ build_arch() {
        "build-mingw/driver-$arch/install_autostart.cmd" \
        "build-mingw/driver-$arch/uninstall_driver.cmd" \
        "build-mingw/driver-$arch/driver_ctl.cmd" \
-       "build-mingw/driver-$arch/test_sign_driver.cmd" "$pkg/driver/"
+       "build-mingw/driver-$arch/test_sign_driver.cmd" \
+       "build-mingw/driver-$arch/generate_cat.cmd" "$pkg/driver/"
+    if [ -f "build-mingw/driver-$arch/noware_hv.cat.json" ]; then
+      cp "build-mingw/driver-$arch/noware_hv.cat.json" "$pkg/driver/"
+    fi
+    if [ -f "build-mingw/driver-$arch/noware_whql_${arch}.ddf" ]; then
+      cp "build-mingw/driver-$arch/noware_whql_${arch}.ddf" "$pkg/driver/"
+    fi
     if [ -f "build-mingw/driver-$arch/noware_test.cer" ]; then
       cp "build-mingw/driver-$arch/noware_test.cer" "$pkg/driver/"
       echo "   driver -> $pkg/driver/noware_hv.sys (test-signed SHA-256 Authenticode + noware_test.cer)"

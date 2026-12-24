@@ -342,11 +342,144 @@ typedef struct _NW_MEM_SLOT {
     PVOID sys_va;
 } NW_MEM_SLOT;
 
+/* AMD-V / SVM MSRs, Intercepts, Exit Codes & 4KB VMCB Layout (AMD APM Vol. 2) */
+#define MSR_AMD_VM_CR                    0xC0010114u
+#define MSR_AMD_VM_HSAVE_PA              0xC0010117u
+#define AMD_EFER_SVME                    (1ULL << 12)
+#define AMD_VM_CR_SVMDIS                 (1ULL << 4)
+
+#define SVM_INTERCEPT_CPUID              (1u << 18)
+#define SVM_INTERCEPT_HLT                (1u << 24)
+#define SVM_INTERCEPT_IOIO_PROT          (1u << 27)
+#define SVM_INTERCEPT_MSR_PROT           (1u << 28)
+#define SVM_INTERCEPT_SHUTDOWN           (1u << 31)
+
+#define SVM_INTERCEPT2_VMRUN             (1u << 0)
+#define SVM_INTERCEPT2_VMMCALL           (1u << 1)
+#define SVM_INTERCEPT2_VMLOAD            (1u << 2)
+#define SVM_INTERCEPT2_VMSAVE            (1u << 3)
+#define SVM_INTERCEPT2_STGI              (1u << 4)
+#define SVM_INTERCEPT2_CLGI              (1u << 5)
+#define SVM_INTERCEPT2_SKINIT            (1u << 6)
+
+#define SVM_EXIT_CPUID                   0x072ULL
+#define SVM_EXIT_HLT                     0x078ULL
+#define SVM_EXIT_IOIO                    0x07BULL
+#define SVM_EXIT_MSR                     0x07CULL
+#define SVM_EXIT_SHUTDOWN                0x07FULL
+#define SVM_EXIT_VMRUN                   0x080ULL
+#define SVM_EXIT_VMMCALL                 0x081ULL
+#define SVM_EXIT_VMLOAD                  0x082ULL
+#define SVM_EXIT_VMSAVE                  0x083ULL
+#define SVM_EXIT_STGI                    0x084ULL
+#define SVM_EXIT_CLGI                    0x085ULL
+#define SVM_EXIT_NPF                     0x400ULL
+#define SVM_EXIT_ERR                     0xFFFFFFFFFFFFFFFFULL
+
+#pragma pack(push, 1)
+typedef struct _NW_VMCB_SEG {
+    USHORT  selector;
+    USHORT  attrib;
+    ULONG32 limit;
+    ULONG64 base;
+} NW_VMCB_SEG;
+
+typedef struct _NW_VMCB {
+    /* Control Area (0x000 - 0x3FF) */
+    ULONG32 intercept_cr;       /* 0x000 */
+    ULONG32 intercept_dr;       /* 0x004 */
+    ULONG32 intercept_exc;      /* 0x008 */
+    ULONG32 intercept_misc1;    /* 0x00C */
+    ULONG32 intercept_misc2;    /* 0x010 */
+    UCHAR   rsvd0[0x2C];        /* 0x014 - 0x03F */
+    ULONG64 iopm_base_pa;       /* 0x040 */
+    ULONG64 msrpm_base_pa;      /* 0x048 */
+    ULONG64 tsc_offset;         /* 0x050 */
+    ULONG32 guest_asid;         /* 0x058 */
+    ULONG32 tlb_control;        /* 0x05C */
+    ULONG64 v_intr;             /* 0x060 */
+    ULONG64 interrupt_shadow;   /* 0x068 */
+    ULONG64 exitcode;           /* 0x070 */
+    ULONG64 exitinfo1;          /* 0x078 */
+    ULONG64 exitinfo2;          /* 0x080 */
+    ULONG64 exitintinfo;        /* 0x088 */
+    ULONG64 np_enable;          /* 0x090 */
+    UCHAR   rsvd1[0x10];        /* 0x098 - 0x0A7 */
+    ULONG64 eventinj;           /* 0x0A8 */
+    ULONG64 n_cr3;              /* 0x0B0 */
+    ULONG64 lbr_virt_enable;    /* 0x0B8 */
+    ULONG64 vmcb_clean;         /* 0x0C0 */
+    ULONG64 nrip;               /* 0x0C8 */
+    UCHAR   num_bytes_fetched;  /* 0x0D0 */
+    UCHAR   guest_instr_bytes[15]; /* 0x0D1 - 0x0DF */
+    UCHAR   rsvd2[0x320];       /* 0x0E0 - 0x3FF */
+
+    /* State Save Area (0x400 - 0x6FF) */
+    NW_VMCB_SEG es;             /* 0x400 */
+    NW_VMCB_SEG cs;             /* 0x410 */
+    NW_VMCB_SEG ss;             /* 0x420 */
+    NW_VMCB_SEG ds;             /* 0x430 */
+    NW_VMCB_SEG fs;             /* 0x440 */
+    NW_VMCB_SEG gs;             /* 0x450 */
+    NW_VMCB_SEG gdtr;           /* 0x460 */
+    NW_VMCB_SEG ldtr;           /* 0x470 */
+    NW_VMCB_SEG idtr;           /* 0x480 */
+    NW_VMCB_SEG tr;             /* 0x490 */
+    UCHAR   rsvd3[0x2B];        /* 0x4A0 - 0x4CA */
+    UCHAR   cpl;                /* 0x4CB */
+    ULONG32 rsvd4;              /* 0x4CC */
+    ULONG64 efer;               /* 0x4D0 */
+    UCHAR   rsvd5[0x70];        /* 0x4D8 - 0x547 */
+    ULONG64 cr4;                /* 0x548 */
+    ULONG64 cr3;                /* 0x550 */
+    ULONG64 cr0;                /* 0x558 */
+    ULONG64 dr7;                /* 0x560 */
+    ULONG64 dr6;                /* 0x568 */
+    ULONG64 rflags;             /* 0x570 */
+    ULONG64 rip;                /* 0x578 */
+    UCHAR   rsvd6[0x58];        /* 0x580 - 0x5D7 */
+    ULONG64 rsp;                /* 0x5D8 */
+    UCHAR   rsvd7[0x18];        /* 0x5E0 - 0x5F7 */
+    ULONG64 rax;                /* 0x5F8 */
+    ULONG64 star;               /* 0x600 */
+    ULONG64 lstar;              /* 0x608 */
+    ULONG64 cstar;              /* 0x610 */
+    ULONG64 sfmask;             /* 0x618 */
+    ULONG64 kernel_gs_base;     /* 0x620 */
+    ULONG64 sysenter_cs;        /* 0x628 */
+    ULONG64 sysenter_esp;       /* 0x630 */
+    ULONG64 sysenter_eip;       /* 0x638 */
+    ULONG64 cr2;                /* 0x640 */
+    UCHAR   rsvd8[0x20];        /* 0x648 - 0x667 */
+    ULONG64 g_pat;              /* 0x668 */
+    UCHAR   rsvd9[0x990];       /* 0x670 - 0xFFF (total 4096 bytes) */
+} NW_VMCB;
+#pragma pack(pop)
+
+typedef struct _NW_NESTED_SVM {
+    BOOLEAN svme_enabled;
+    BOOLEAN in_l2;
+    BOOLEAN gif;
+    BOOLEAN pad0;
+    ULONG64 hsave_gpa;
+    ULONG64 vmcb12_gpa;
+    PVOID   vmcb02_va;
+    ULONG64 vmcb02_pa;
+    PVOID   vmcb12_cache_va;
+    ULONG64 l1_rip;
+    ULONG64 l1_rsp;
+    ULONG64 l1_rax;
+    ULONG64 l1_rflags;
+    ULONG64 nested_vmrun_count;
+} NW_NESTED_SVM;
+
 typedef struct _NW_VCPU {
     BOOLEAN active;
     ULONG32 vcpu_id;
     PVOID vmcs_va;
     ULONG64 vmcs_pa;
+    PVOID vmcb_va;
+    ULONG64 vmcb_pa;
     PVOID msr_bitmap_va;
     ULONG64 msr_bitmap_pa;
     NW_GUEST_GPRS gprs;
@@ -375,6 +508,7 @@ typedef struct _NW_VCPU {
     BOOLEAN vmcs_initialized;
     struct nw_sregs cached_sregs;
     NW_NESTED_VMX nested;
+    NW_NESTED_SVM nested_svm;
     FAST_MUTEX lock;
 } NW_VCPU;
 
@@ -397,14 +531,20 @@ typedef struct _NW_VM {
 
 typedef struct _NW_CPU_STATE {
     BOOLEAN vmx_enabled;
+    BOOLEAN svm_enabled;
     PVOID vmxon_va;
     ULONG64 vmxon_pa;
+    PVOID hsave_va;
+    ULONG64 hsave_pa;
 } NW_CPU_STATE;
 
 typedef struct _NW_GLOBAL {
     BOOLEAN vmx_supported;
+    BOOLEAN svm_supported;
+    BOOLEAN is_amd_svm;
     ULONG64 capabilities;
     ULONG32 vmx_revision_id;
+    ULONG32 svm_asid_count;
     ULONG32 cpu_count;
     NW_CPU_STATE* cpus;
     NW_VM vms[NW_MAX_VMS];
@@ -420,8 +560,9 @@ typedef struct _NW_DT_REG {
 } NW_DT_REG;
 #pragma pack(pop)
 
-/* MASM assembly helpers (vmx_asm.asm) */
+/* MASM / GAS assembly helpers (vmx_asm.asm / vmx_asm_gas.S) */
 ULONG64 NwAsmVmxRun(NW_GUEST_GPRS* gprs);
+ULONG64 NwAsmSvmRun(ULONG64 vmcb_pa, NW_GUEST_GPRS* gprs);
 USHORT  NwAsmReadCs(void);
 USHORT  NwAsmReadDs(void);
 USHORT  NwAsmReadEs(void);
@@ -439,7 +580,7 @@ ULONG32 NwAsmInvept(ULONG64 type, void* desc);
 void    NwAsmFxSave(void* buf512);
 void    NwAsmFxRstor(const void* buf512);
 
-/* EPT functions (ept.c) */
+/* EPT / NPT functions (ept.c) */
 NTSTATUS NwEptInitVm(NW_VM* vm);
 void     NwEptDestroyVm(NW_VM* vm);
 NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req);
@@ -452,7 +593,7 @@ void     NwShadowEptFlush(NW_NESTED_VMX* n);
 void     NwShadowEptDestroy(NW_NESTED_VMX* n);
 BOOLEAN  NwShadowEptHandleViolation(NW_VM* vm, NW_VCPU* vcpu, ULONG64 l2_gpa, ULONG64 exit_qual);
 
-/* VMX functions (vmx.c) */
+/* Intel VMX functions (vmx.c) */
 NTSTATUS NwVmxGlobalInit(void);
 void     NwVmxGlobalShutdown(void);
 NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id);
@@ -474,3 +615,10 @@ BOOLEAN  NwNestedReadMsr(NW_VM* vm, NW_VCPU* vcpu, ULONG32 msr, ULONG64* out_val
 BOOLEAN  NwNestedWriteMsr(NW_VM* vm, NW_VCPU* vcpu, ULONG32 msr, ULONG64 val);
 BOOLEAN  NwNestedHandleVmxInstruction(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, ULONG64 qual, ULONG32 instr_info, ULONG32 ilen);
 BOOLEAN  NwNestedReflectL2Exit(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, ULONG64 qual, ULONG32 ilen, ULONG32 exit_intr_info);
+
+/* AMD-V / SVM + Nested NPT functions (svm.c) */
+NTSTATUS NwSvmGlobalInit(void);
+void     NwSvmGlobalShutdown(void);
+NTSTATUS NwSvmVcpuInit(NW_VM* vm, ULONG32 vcpu_id);
+void     NwSvmVcpuDestroy(NW_VCPU* vcpu);
+NTSTATUS NwSvmVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run);

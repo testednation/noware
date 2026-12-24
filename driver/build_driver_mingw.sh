@@ -55,7 +55,7 @@ build_driver() {
     -D_KERNEL_MODE $defs -DPOOL_ZERO_DOWN_LEVEL_SUPPORT
     "${extra_inc[@]}" -Iinclude)
 
-  for f in driver vmx nested_vmx ept; do
+  for f in driver vmx nested_vmx ept svm; do
     "${cc_arr[@]}" "${flags[@]}" -c "driver/$f.c" -o "$out/$f.o"
   done
   "${cc_arr[@]}" -c driver/vmx_asm_gas.S -o "$out/vmx_asm.o"
@@ -72,18 +72,20 @@ build_driver() {
     -Wl,--major-os-version,"${sysver%.*}" \
     -Wl,--minor-os-version,"${sysver#*.}" \
     -o "$out/noware_hv.sys" \
-    "$out/driver.o" "$out/vmx.o" "$out/nested_vmx.o" "$out/ept.o" "$out/vmx_asm.o" \
+    "$out/driver.o" "$out/vmx.o" "$out/nested_vmx.o" "$out/ept.o" "$out/svm.o" "$out/vmx_asm.o" \
     "${res_objs[@]}" -lntoskrnl -lhal
 
   cp driver/noware_hv.inf driver/install_driver.cmd \
      driver/install_autostart.cmd driver/uninstall_driver.cmd \
-     driver/driver_ctl.cmd driver/test_sign_driver.cmd "$out/"
+     driver/driver_ctl.cmd driver/test_sign_driver.cmd \
+     driver/generate_cat.cmd "$out/"
 
   local sign_state="unsigned"
   if [ "${NOWARE_NO_SIGN:-0}" != "1" ] && command -v osslsigncode >/dev/null 2>&1; then
     bash driver/sign_driver_linux.sh "$out/noware_hv.sys" "$out/noware_test.cer"
     sign_state="test-signed SHA-256 Authenticode + FORCE_INTEGRITY"
   fi
+  bash driver/generate_cat_linux.sh "$out" "$arch"
   echo "   -> $out/noware_hv.sys ($(stat -c%s "$out/noware_hv.sys") bytes, $sign_state)"
 }
 

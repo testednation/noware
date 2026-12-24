@@ -173,11 +173,89 @@ NwAsmFxSave: fxsave64 [rcx]
 NwAsmFxRstor: fxrstor64 [rcx]
     ret
 
+/* ULONG64 NwAsmSvmRun(ULONG64 vmcb_pa [rcx], NW_GUEST_GPRS* gprs [rdx])
+ * Executes AMD-V VMLOAD / VMRUN / VMSAVE while preserving all host callee-saved
+ * registers. Guest RAX/RSP/RIP/RFLAGS are automatically loaded/saved by VMCB. */
+    .globl NwAsmSvmRun
+NwAsmSvmRun:
+    pushfq
+    push rbx
+    push rbp
+    push rdi
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    push rcx                /* [rsp + 8] = vmcb_pa */
+    push rdx                /* [rsp + 0] = NW_GUEST_GPRS* */
+
+    mov rbx, qword ptr [rdx + 0x08]
+    mov rcx, qword ptr [rdx + 0x10]
+    mov rsi, qword ptr [rdx + 0x20]
+    mov rdi, qword ptr [rdx + 0x28]
+    mov rbp, qword ptr [rdx + 0x30]
+    mov r8,  qword ptr [rdx + 0x38]
+    mov r9,  qword ptr [rdx + 0x40]
+    mov r10, qword ptr [rdx + 0x48]
+    mov r11, qword ptr [rdx + 0x50]
+    mov r12, qword ptr [rdx + 0x58]
+    mov r13, qword ptr [rdx + 0x60]
+    mov r14, qword ptr [rdx + 0x68]
+    mov r15, qword ptr [rdx + 0x70]
+    mov rax, qword ptr [rsp + 8]    /* rax = vmcb_pa */
+    mov rdx, qword ptr [rdx + 0x18]
+
+    vmload rax
+    vmrun  rax
+    vmsave rax
+
+    /* Save guest GPRs back to NW_GUEST_GPRS* (rdx saved via push) */
+    push rdx
+    mov rdx, qword ptr [rsp + 8]    /* NW_GUEST_GPRS* */
+    mov qword ptr [rdx + 0x08], rbx
+    mov qword ptr [rdx + 0x10], rcx
+    pop rax                         /* guest rdx */
+    mov qword ptr [rdx + 0x18], rax
+    mov qword ptr [rdx + 0x20], rsi
+    mov qword ptr [rdx + 0x28], rdi
+    mov qword ptr [rdx + 0x30], rbp
+    mov qword ptr [rdx + 0x38], r8
+    mov qword ptr [rdx + 0x40], r9
+    mov qword ptr [rdx + 0x48], r10
+    mov qword ptr [rdx + 0x50], r11
+    mov qword ptr [rdx + 0x58], r12
+    mov qword ptr [rdx + 0x60], r13
+    mov qword ptr [rdx + 0x68], r14
+    mov qword ptr [rdx + 0x70], r15
+    mov qword ptr [rdx + 0x78], 1   /* launched */
+
+    xor rax, rax
+    pop rdx
+    pop rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    popfq
+    ret
+
 #else
 /* ---- 32-bit (x86) helpers: cdecl, args on stack ---- */
     .globl _NwAsmVmxRun
 _NwAsmVmxRun:
     mov eax, 1              /* refuse: 64-bit guest frame, gated off */
+    xor edx, edx
+    ret
+    .globl _NwAsmSvmRun
+_NwAsmSvmRun:
+    mov eax, 1              /* refuse: 64-bit guest frame, gated off */
+    xor edx, edx
+    ret
     ret
     .globl _NwAsmReadCs
 _NwAsmReadCs:  mov ax, cs

@@ -42,7 +42,11 @@ if [ -f build-mingw/driver-x86/noware_hv.sys ]; then
      build-mingw/driver-x86/install_autostart.cmd \
      build-mingw/driver-x86/uninstall_driver.cmd \
      build-mingw/driver-x86/driver_ctl.cmd \
-     build-mingw/driver-x86/test_sign_driver.cmd "$pkg/driver/"
+     build-mingw/driver-x86/test_sign_driver.cmd \
+     build-mingw/driver-x86/generate_cat.cmd "$pkg/driver/"
+  if [ -f build-mingw/driver-x86/noware_hv.cat.json ]; then
+    cp build-mingw/driver-x86/noware_hv.cat.json "$pkg/driver/"
+  fi
   if [ -f build-mingw/driver-x86/noware_test.cer ]; then
     cp build-mingw/driver-x86/noware_test.cer "$pkg/driver/"
   fi

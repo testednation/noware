@@ -13,11 +13,11 @@ ml64 /nologo /c /Fo build\driver\vmx_asm.obj driver\vmx_asm.asm || exit /b 1
 
 cl /nologo /kernel /O2 /W3 /WX- /GS- /Zi /D_AMD64_ /DAMD64 /DPOOL_ZERO_DOWN_LEVEL_SUPPORT ^
    /Iinclude /I"%WDK_INC%\km" /I"%WDK_INC%\shared" /I"%WDK_INC%\km\crt" /I"%SDK_INC%\shared" ^
-   /c driver\driver.c driver\vmx.c driver\nested_vmx.c driver\ept.c /Fobuild\driver\ || exit /b 1
+   /c driver\driver.c driver\vmx.c driver\nested_vmx.c driver\ept.c driver\svm.c /Fobuild\driver\ || exit /b 1
 
 link /nologo /DRIVER /SUBSYSTEM:NATIVE /NODEFAULTLIB /ENTRY:DriverEntry /INTEGRITYCHECK /OPT:REF /OPT:ICF ^
    /LIBPATH:"%KM_LIB%" /OUT:build\driver\noware_hv.sys ^
-   build\driver\driver.obj build\driver\vmx.obj build\driver\nested_vmx.obj build\driver\ept.obj build\driver\vmx_asm.obj ^
+   build\driver\driver.obj build\driver\vmx.obj build\driver\nested_vmx.obj build\driver\ept.obj build\driver\svm.obj build\driver\vmx_asm.obj ^
    ntoskrnl.lib hal.lib || exit /b 1
 
 echo === Test-Signing noware_hv.sys ===
@@ -51,5 +51,6 @@ copy /Y driver\install_autostart.cmd build\driver\ >nul
 copy /Y driver\uninstall_driver.cmd build\driver\ >nul
 copy /Y driver\driver_ctl.cmd build\driver\ >nul
 copy /Y driver\test_sign_driver.cmd build\driver\ >nul
+copy /Y driver\generate_cat.cmd build\driver\ >nul
 
 echo === Build and Test-Sign Succeeded: build\driver\noware_hv.sys (public cert: build\driver\noware_test.cer) ===

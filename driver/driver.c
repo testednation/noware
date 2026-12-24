@@ -33,7 +33,8 @@ static void NwFinalizeDestroyVm(NW_VM* vm) {
 
     for (ULONG32 i = 0; i < NW_MAX_VCPUS; ++i) {
         if (vm->vcpus[i].active) {
-            NwVcpuDestroy(&vm->vcpus[i]);
+            if (g_nw.is_amd_svm) NwSvmVcpuDestroy(&vm->vcpus[i]);
+            else NwVcpuDestroy(&vm->vcpus[i]);
         }
     }
     NwEptDestroyVm(vm);
@@ -126,7 +127,7 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         }
 
         case IOCTL_NW_CREATE_VM: {
-            if (!g_nw.vmx_supported) { status = STATUS_NOT_SUPPORTED; break; }
+            if (!g_nw.vmx_supported && !g_nw.svm_supported) { status = STATUS_NOT_SUPPORTED; break; }
             if (out_len < sizeof(struct nw_create_vm_out)) { status = STATUS_BUFFER_TOO_SMALL; break; }
             ExAcquireFastMutex(&g_nw.vm_table_lock);
             NW_VM* found = NULL;
@@ -192,7 +193,7 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
             const struct nw_create_vcpu_in* req = (const struct nw_create_vcpu_in*)buf;
             NW_VM* vm = NwAcquireVm(req->vm_id, fo);
             if (!vm) { status = STATUS_NOT_FOUND; break; }
-            status = NwVcpuInit(vm, req->vcpu_id);
+            status = g_nw.is_amd_svm ? NwSvmVcpuInit(vm, req->vcpu_id) : NwVcpuInit(vm, req->vcpu_id);
             NwReleaseVm(vm);
             break;
         }
@@ -282,7 +283,8 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
                 NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
-            status = NwVcpuRun(vm, &vm->vcpus[run->vcpu_id], run);
+            status = g_nw.is_amd_svm ? NwSvmVcpuRun(vm, &vm->vcpus[run->vcpu_id], run)
+                                     : NwVcpuRun(vm, &vm->vcpus[run->vcpu_id], run);
             NwReleaseVm(vm);
             if (NT_SUCCESS(status)) info = sizeof(*run);
             break;
@@ -294,10 +296,12 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
             NW_VM* vm = NwAcquireVm(cfg->vm_id, fo);
             if (!vm) { status = STATUS_NOT_FOUND; break; }
             ExAcquireFastMutex(&vm->lock);
-            if ((cfg->flags & NW_VM_FLAG_NESTED_VTX) && ((g_nw.capabilities & NW_CAP_NESTED_VTX) == 0)) {
+            BOOLEAN want_nested = (cfg->flags & (NW_VM_FLAG_NESTED_VTX | NW_VM_FLAG_NESTED_SVM)) != 0;
+            BOOLEAN have_nested = (g_nw.capabilities & (NW_CAP_NESTED_VTX | NW_CAP_NESTED_SVM)) != 0;
+            if (want_nested && !have_nested) {
                 status = STATUS_NOT_SUPPORTED;
             } else {
-                vm->nested_vtx_enabled = (cfg->flags & NW_VM_FLAG_NESTED_VTX) != 0;
+                vm->nested_vtx_enabled = want_nested;
                 status = STATUS_SUCCESS;
             }
             ExReleaseFastMutex(&vm->lock);
@@ -319,7 +323,8 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
 static void NW_DRIVER_API NwDriverUnload(PDRIVER_OBJECT drv) {
     NwCleanupFileVms(NULL);
 
-    NwVmxGlobalShutdown();
+    if (g_nw.is_amd_svm) NwSvmGlobalShutdown();
+    else NwVmxGlobalShutdown();
 
     UNICODE_STRING sym;
     RtlInitUnicodeString(&sym, NOWARE_HV_SYMLINK);
@@ -336,6 +341,12 @@ NTSTATUS NW_DRIVER_API DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg_path)
     if (!NT_SUCCESS(status)) {
         return status;
     }
+    if (!g_nw.vmx_supported) {
+        status = NwSvmGlobalInit();
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+    }
 
     UNICODE_STRING dev_name, sym_name;
     RtlInitUnicodeString(&dev_name, NOWARE_HV_DEVICE_NAME);
@@ -344,14 +355,16 @@ NTSTATUS NW_DRIVER_API DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg_path)
     PDEVICE_OBJECT dev_obj = NULL;
     status = IoCreateDevice(drv, 0, &dev_name, FILE_DEVICE_NOWARE_HV, FILE_DEVICE_SECURE_OPEN, FALSE, &dev_obj);
     if (!NT_SUCCESS(status)) {
-        NwVmxGlobalShutdown();
+        if (g_nw.is_amd_svm) NwSvmGlobalShutdown();
+        else NwVmxGlobalShutdown();
         return status;
     }
 
     status = IoCreateSymbolicLink(&sym_name, &dev_name);
     if (!NT_SUCCESS(status)) {
         IoDeleteDevice(dev_obj);
-        NwVmxGlobalShutdown();
+        if (g_nw.is_amd_svm) NwSvmGlobalShutdown();
+        else NwVmxGlobalShutdown();
         return status;
     }
 

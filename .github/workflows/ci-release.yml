@@ -1,0 +1,102 @@
+name: NoWare CI, Driver Signing & Real-Windows Smoke Release
+
+on:
+  push:
+    branches: [ main, master, "feat/**" ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-test-and-crossbuild:
+    name: Linux Tests + Cross-Build (x64, x86, XP SP3) + Test-Signed Drivers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compilers & Authenticode signing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ clang lld osslsigncode \
+            g++-mingw-w64-x86-64 g++-mingw-w64-i686 \
+            mingw-w64-x86-64-dev mingw-w64-i686-dev zip
+
+      - name: Native Linux CMake build & CTest suites
+        run: |
+          cmake -S . -B build-linux
+          cmake --build build-linux -j
+          ctest --test-dir build-linux --output-on-failure -V
+
+      - name: Build & SHA-256 Authenticode test-sign x64 + 32-bit x86 Ring-0 drivers
+        run: |
+          bash driver/build_driver_mingw.sh all
+
+      - name: Cross-build Windows x64, 32-bit x86, and Windows XP SP3 suites
+        run: |
+          JOBS=$(nproc) bash build_mingw.sh all
+          bash build_xp_mingw.sh
+
+      - name: Audit release manifest, XP PE imports & Authenticode signatures
+        run: |
+          bash scripts/verify_release_manifest.sh
+
+      - name: Upload cross-built Windows packages for real-Windows smoke test & Inno Setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: noware-mingw-packages
+          path: |
+            build-mingw/pkg-x64
+            build-mingw/pkg-x86
+            build-mingw/pkg-xp
+            build-mingw/SHA256SUMS.txt
+
+  windows-smoke-and-installers:
+    name: Real-Windows Smoke Tests + Inno Setup Installers + WHQL Catalog Prep
+    needs: linux-test-and-crossbuild
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download cross-built Windows packages
+        uses: actions/download-artifact@v4
+        with:
+          name: noware-mingw-packages
+          path: build-mingw
+
+      - name: Run real-Windows smoke tests (x64 + 32-bit x86)
+        shell: pwsh
+        run: |
+          Write-Host "=== Running x64 test_devices.exe & test_functional.exe on real Windows ==="
+          & build-mingw\pkg-x64\test_devices.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-mingw\pkg-x64\test_functional.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== Running 32-bit x86 test_functional.exe on real Windows (WoW64) ==="
+          & build-mingw\pkg-x86\test_functional.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== Verifying Authenticode signatures on x64 & x86 noware_hv.sys ==="
+          foreach ($arch in @('x64','x86')) {
+            $sig = Get-AuthenticodeSignature "build-mingw\pkg-$arch\driver\noware_hv.sys"
+            Write-Host "$arch driver signer: $($sig.SignerCertificate.Subject) Status=$($sig.Status)"
+            if (-not $sig.SignerCertificate) { throw "Missing Authenticode signature on $arch driver!" }
+          }
+
+      - name: Compile Inno Setup installers (x64, x86, x64-PerUser, x86-PerUser)
+        shell: cmd
+        run: |
+          where iscc >nul 2>&1 || choco install innosetup -y --no-progress
+          set "PATH=%PATH%;C:\Program Files (x86)\Inno Setup 6"
+          iscc /DArch=x64 installer\noware_setup.iss
+          iscc /DArch=x86 installer\noware_setup.iss
+          iscc /DArch=x64 /DPerUser installer\noware_setup.iss
+          iscc /DArch=x86 /DPerUser installer\noware_setup.iss
+
+      - name: Upload Windows installers & SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: noware-windows-installers
+          path: |
+            release/**
+            build-mingw/SHA256SUMS.txt

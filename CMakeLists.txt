@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.11.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.12.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,20 +26,28 @@ if(WIN32)
     target_link_libraries(noware_livehw PUBLIC wintrust wininet)
 endif()
 
-# Real PC-class devices: AHCI + NVMe + e1000 + VirtIO-GPU 3D (portable register models)
+# Real PC-class devices + v2.12.0 portable subsystems (VirtIO-GPU VirGL/Venus, WSLg, Live Migration, Hyper-V Gen2, USB-IP/VFIO, Assets, ARM64, MCP Diag, vTPM NVRAM)
 add_library(noware_devices STATIC
     src/vmm/devices_ahci.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp
     src/vmm/devices_nvme.cpp
     src/vmm/devices_e1000.cpp
     src/vmm/memory_bus.cpp
     src/vmm/virtio_core.cpp
+    src/vmm/wslg_bridge.cpp
+    src/vmm/live_migration.cpp
+    src/vmm/hyperv_enlightenments.cpp
+    src/vmm/passthrough_mgr.cpp
+    src/vmm/asset_downloader.cpp
+    src/vmm/mcp_diagnostics.cpp
+    src/vmm/vtpm_nvram.cpp
+    src/accel/arm64_accel.cpp
     src/gpu/framebuffer_hub.cpp
     src/gpu/virtio_gpu.cpp
 )
 target_include_directories(noware_devices PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(noware_devices PUBLIC noware_blk)
 if(WIN32)
-    target_link_libraries(noware_devices PUBLIC d3d11 dxgi)
+    target_link_libraries(noware_devices PUBLIC d3d11 dxgi wininet)
 endif()
 
 enable_testing()

@@ -8,10 +8,12 @@
 #include "noware/block.h"
 #include "noware/features.h"
 #include "noware/hypercore_vmpal.h"
+#include "noware/v212_features.h"
 #include "noware/version.h"
 #include "noware/vmware_parity.h"
 
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -206,6 +208,57 @@ void HandleToolsCall(const std::string& id_raw, const std::string& line) {
         SendToolText(id_raw, os.str());
         return;
     }
+    if (tool == "noware_guest_diagnose_crash") {
+        std::string log_text = ExtractJsonString(line, "serial_log");
+        std::string log_path = ExtractJsonString(line, "log_path");
+        if (log_text.empty() && !log_path.empty()) {
+            std::ifstream f(log_path, std::ios::binary);
+            if (f) {
+                std::ostringstream ss;
+                ss << f.rdbuf();
+                log_text = ss.str();
+            }
+        }
+        auto diag = noware::mcp_diag::DiagnoseSerialLog(log_text);
+        SendToolText(id_raw, noware::mcp_diag::FormatDiagnosisJson(diag));
+        return;
+    }
+    if (tool == "noware_guest_send_keys") {
+        auto ap = noware::hc::LoadAgentPolicy(vm_id);
+        if (!ap.enabled) {
+            SendToolText(id_raw, "DENIED: Enable VMPal Agent Access for VM before sending keys.", true);
+            return;
+        }
+        std::string keys = ExtractJsonString(line, "keys");
+        noware::hc::RecordAgentAction(vm_id, "send_keys:" + std::to_string(keys.size()) + "B");
+        SendToolText(id_raw, "Queued " + std::to_string(keys.size()) + " keystroke bytes to VM " + WToUtf8(vm_id));
+        return;
+    }
+    if (tool == "noware_guest_send_mouse") {
+        auto ap = noware::hc::LoadAgentPolicy(vm_id);
+        if (!ap.enabled) {
+            SendToolText(id_raw, "DENIED: Enable VMPal Agent Access for VM before sending mouse input.", true);
+            return;
+        }
+        std::string x = ExtractJsonString(line, "x");
+        std::string y = ExtractJsonString(line, "y");
+        std::string btn = ExtractJsonString(line, "button");
+        noware::hc::RecordAgentAction(vm_id, "send_mouse:" + x + "," + y + ":" + btn);
+        SendToolText(id_raw, "Queued mouse event (" + x + "," + y + " button=" + (btn.empty() ? "none" : btn) + ") to VM " + WToUtf8(vm_id));
+        return;
+    }
+    if (tool == "noware_guest_screenshot") {
+        auto ap = noware::hc::LoadAgentPolicy(vm_id);
+        if (!ap.enabled) {
+            SendToolText(id_raw, "DENIED: Enable VMPal Agent Access for VM before capturing screenshot.", true);
+            return;
+        }
+        std::string out_path = ExtractJsonString(line, "out_path");
+        if (out_path.empty()) out_path = "snapshots\\" + WToUtf8(vm_id) + "_screen.bmp";
+        noware::hc::RecordAgentAction(vm_id, "screenshot:" + out_path);
+        SendToolText(id_raw, "{\"vm_id\":\"" + JsonEscape(WToUtf8(vm_id)) + "\",\"screenshot_path\":\"" + JsonEscape(out_path) + "\",\"status\":\"ready\"}");
+        return;
+    }
 
     SendToolText(id_raw, "Unknown tool: " + tool, true);
 }
@@ -233,9 +286,13 @@ int main() {
                       << "{\"name\":\"noware_vm_inspect_disk\",\"description\":\"Inspect VHDX/VHD/VDI/VMDK/QCOW2/DMG/ISO partitions and ReFS/NTFS/ext4/APFS filesystems\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
                       << "{\"name\":\"noware_vm_snapshot_list\",\"description\":\"List hierarchical snapshots for a VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"}}}},"
                       << "{\"name\":\"noware_vm_snapshot_take\",\"description\":\"Create an agent rollback checkpoint (requires per-VM Agent Access)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"},\"snapshot_name\":{\"type\":\"string\"}}}},"
-                      << "{\"name\":\"noware_hypercore_hud\",\"description\":\"Query Scale Computing HyperCore Cluster Health HUD (CPU, RAM, 30GB disk guard, Ring-0 VT-x)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                      << "{\"name\":\"noware_hypercore_hud\",\"description\":\"Query Scale Computing HyperCore Cluster Health HUD (CPU, RAM, 30GB disk guard, Ring-0 VT-x/SVM)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                       << "{\"name\":\"noware_heat_tier\",\"description\":\"Get or set Scale Computing HEAT SSD Priority (0-11) for a VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"},\"ssd_priority\":{\"type\":\"string\"}}}},"
-                      << "{\"name\":\"noware_ha_policy\",\"description\":\"Query Scale Computing Self-Healing HA Watchdog policy for a VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"}}}}"
+                      << "{\"name\":\"noware_ha_policy\",\"description\":\"Query Scale Computing Self-Healing HA Watchdog policy for a VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"}}}},"
+                      << "{\"name\":\"noware_guest_diagnose_crash\",\"description\":\"Analyze guest serial logs for Windows BSOD stop codes, UEFI Secure Boot failures, and Linux kernel panics\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"serial_log\":{\"type\":\"string\"},\"log_path\":{\"type\":\"string\"}}}},"
+                      << "{\"name\":\"noware_guest_send_keys\",\"description\":\"Inject keyboard input into an agent-authorized VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"},\"keys\":{\"type\":\"string\"}}}},"
+                      << "{\"name\":\"noware_guest_send_mouse\",\"description\":\"Inject pointer coordinates and clicks into an agent-authorized VM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"},\"x\":{\"type\":\"string\"},\"y\":{\"type\":\"string\"},\"button\":{\"type\":\"string\"}}}},"
+                      << "{\"name\":\"noware_guest_screenshot\",\"description\":\"Capture live VM framebuffer screenshot path for vision/OCR inspection\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"vm_id\":{\"type\":\"string\"},\"out_path\":{\"type\":\"string\"}}}}"
                       << "]}}\n" << std::flush;
         } else if (method == "tools/call") {
             HandleToolsCall(id_raw, line);

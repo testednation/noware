@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.11.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.12.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.11.0 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.12.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -43,7 +43,7 @@ echo.
 echo === [2/5] Building Accelerator HAL + Soft-x86 BIOS Engine (noware_accel.lib) ===
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\accel\noware_hv_accel.cpp src\accel\whpx_accel.cpp src\accel\accel_factory.cpp ^
-   src\accel\soft_x86_accel.cpp ^
+   src\accel\soft_x86_accel.cpp src\accel\arm64_accel.cpp ^
    /Fo:build\obj\accel\ || exit /b 1
 lib /nologo /OUT:build\noware_accel.lib build\obj\accel\*.obj || exit /b 1
 
@@ -51,7 +51,7 @@ echo.
 echo === [3/5] Building VMM Core, UEFI, vTPM2, Docker Compose, Profiles, SLIRP and 3D GPU ===
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\memory_bus.cpp src\vmm\x86_decode.cpp src\vmm\legacy_pc.cpp ^
-   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\devices_ahci.cpp src\vmm\devices_nvme.cpp src\vmm\devices_e1000.cpp src\vmm\msix.cpp src\vmm\boot_proof.cpp src\vmm\tpm2.cpp ^
+   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\devices_ahci.cpp src\vmm\devices_nvme.cpp src\vmm\devices_e1000.cpp src\vmm\msix.cpp src\vmm\boot_proof.cpp src\vmm\tpm2.cpp src\vmm\vtpm_nvram.cpp src\vmm\wslg_bridge.cpp src\vmm\live_migration.cpp src\vmm\hyperv_enlightenments.cpp src\vmm\passthrough_mgr.cpp src\vmm\asset_downloader.cpp src\vmm\mcp_diagnostics.cpp ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
@@ -97,4 +97,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_devices.cpp %COMMON
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_functional.cpp %COMMON_LIBS% /Fe:build\test_functional.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.11.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.12.0 X64 TARGETS BUILT SUCCESSFULLY ===

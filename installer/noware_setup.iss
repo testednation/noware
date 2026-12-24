@@ -1,33 +1,31 @@
-; NoWare Workstation Inno Setup script (v2.11.0)
+; NoWare Workstation Inno Setup script (v2.12.0)
 ;
-; Packages BOTH 64-bit (x64) and 32-bit (x86) suites produced by build_mingw.sh
-; (build-mingw\pkg-x64 / pkg-x86), including:
+; Packages 64-bit (x64), 32-bit (x86), and Windows on ARM64 (arm64) suites:
 ;   - Cross-compiled, SHA-256 Authenticode test-signed Ring-0 hypervisor driver
-;     (driver\noware_hv.sys with FORCE_INTEGRITY + Intel VT-x/EPT + Nested VT-x
-;     + Shadow EPT02 on x64, runtime-gated x86 driver on 32-bit) + on-device
-;     machine-local test-signer (driver\test_sign_driver.cmd) installed &
-;     auto-started on boot (Admin install).
+;     (driver\noware_hv.sys with FORCE_INTEGRITY + Intel VT-x/EPT + AMD-V/SVM
+;     + Nested VT-x/SVM + Shadow EPT02 on x64, runtime-gated x86 driver on
+;     32-bit) + on-device machine-local test-signer (driver\test_sign_driver.cmd)
+;     + WHQL catalog packager (driver\generate_cat.cmd) installed & auto-started.
 ;   - Drop-in Hyper-V Replacement (noware-hyperv.exe + PowerShell NoWareHyperV
-;     module + hyperv shim + optional Microsoft Hyper-V hypervisor disablement
-;     so bare-metal VT-x is owned by NoWare).
-;   - Drop-in WSL2 Replacement (noware-wsl.exe + wsl shim in user PATH on
-;     Ring-0 VT-x/EPT + VirtIO-VSOCK + VirtIO-FS + Docker Engine — zero Hyper-V).
-;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL, 256 MB VRAM)
-;     with Windows High-Performance Discrete GPU preference registration
-;     (HKCU\Software\Microsoft\DirectX\UserGpuPreferences -> GpuPreference=2).
-;   - Nested Virtualization defaults (enable_nested_virt=1) persisted to
-;     noware_defaults.cfg + HKCU\Software\NoWare\Defaults.
+;     module + Gen-2 enlightenments + VHDX differencing chains).
+;   - Drop-in WSL2 Replacement (noware-wsl.exe + wsl shim + WSLg seamless GUI
+;     bridge on Ring-0 VT-x/SVM + VirtIO-VSOCK + VirtIO-FS — zero Hyper-V).
+;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL + Vulkan Venus /
+;     D3D12 interop, 256 MB VRAM) with High-Performance Discrete GPU preference.
+;   - Live RAM Snapshots & Migration, USB-IP/VFIO Passthrough, SHA-256-Pinned
+;     Asset Downloader, Persistent Encrypted vTPM 2.0 NVRAM, and Live MCP Diag.
 ;
 ; Compile (Inno Setup 6.7+ / 7.x):
 ;   ISCC /DArch=x64 installer\noware_setup.iss            -> Setup-x64 (admin)
 ;   ISCC /DArch=x86 installer\noware_setup.iss            -> Setup-x86 (admin, 32-bit)
+;   ISCC /DArch=arm64 installer\noware_setup.iss          -> Setup-arm64 (admin, ARM64)
 ;   ISCC /DArch=x64 /DPerUser installer\noware_setup.iss  -> Setup-x64-PerUser
 ;   ISCC /DArch=x86 /DPerUser installer\noware_setup.iss  -> Setup-x86-PerUser (32-bit)
 #ifndef Arch
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.11.0"
+#define MyAppVersion "2.12.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -72,6 +70,9 @@ WizardStyle=modern
 #if Arch == "x64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#elif Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
 #else
 ArchitecturesAllowed=x86compatible
 #endif
@@ -83,15 +84,15 @@ Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replac
 #ifdef PerUser
 Name: "hypervreplace"; Description: "Replace Hyper-V CLI/PowerShell with NoWare (installs NoWareHyperV PowerShell module & hyperv shim; per-user does not modify bcdedit)"; GroupDescription: "Drop-In System Replacements:"
 #else
-Name: "hypervreplace"; Description: "Replace Microsoft Hyper-V with NoWare (installs PowerShell NoWareHyperV cmdlets, hyperv CLI shim, and disables Microsoft Hyper-V hypervisor launch so Ring-0 VT-x/EPT is free)"; GroupDescription: "Drop-In System Replacements:"
+Name: "hypervreplace"; Description: "Replace Microsoft Hyper-V with NoWare (installs PowerShell NoWareHyperV cmdlets, hyperv CLI shim, and disables Microsoft Hyper-V hypervisor launch so Ring-0 VT-x/SVM is free)"; GroupDescription: "Drop-In System Replacements:"
 #endif
-Name: "wslreplace"; Description: "Replace WSL2 with NoWare WSL Engine (registers wsl CLI shim on Ring-0 VT-x/EPT + VirtIO-VSOCK/FS — zero Hyper-V required)"; GroupDescription: "Drop-In System Replacements:"
-Name: "gpuaccel"; Description: "Enable Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL, 256 MB VRAM) and assign High-Performance discrete GPU in Windows Graphics Settings"; GroupDescription: "Hypervisor & Hardware Acceleration:"
-Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 / WHPX) by default for VMs"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "wslreplace"; Description: "Replace WSL2 with NoWare WSL Engine (registers wsl CLI shim + WSLg seamless GUI on Ring-0 VT-x/SVM + VirtIO-VSOCK/FS — zero Hyper-V required)"; GroupDescription: "Drop-In System Replacements:"
+Name: "gpuaccel"; Description: "Enable Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL + Vulkan Venus/D3D12, 256 MB VRAM) and assign High-Performance discrete GPU in Windows Graphics Settings"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT + AMD-V/SVM + Shadow EPT02 / WHPX) by default for VMs"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 #ifdef PerUser
 Name: "driverinstall"; Description: "Install the NoWare Ring-0 hypervisor driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #else
-Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + Nested VT-x driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + AMD-V/SVM driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 Name: "drivertestsign"; Description: "Test-sign driver locally on this PC (creates one-time machine-local cert, signs noware_hv.sys, trusts public cert, deletes private key, and enables Windows Test Signing — requires Secure Boot off + reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence instead of replacing Hyper-V (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #endif
@@ -116,13 +117,15 @@ Source: "{#PayloadDir}\live-hardware.md"; DestDir: "{app}\docs"; Flags: ignoreve
 Source: "{#PayloadDir}\roadmap.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#PayloadDir}\devices.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\assets\noware.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\noware_hv.sys"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\noware_hv.inf"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\install_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\install_autostart.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
-Source: "{#PayloadDir}\driver\test_sign_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "{#PayloadDir}\driver\noware_hv.sys"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\noware_hv.inf"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\install_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\install_autostart.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\test_sign_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\generate_cat.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PayloadDir}\driver\noware_hv.cat.json"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#PayloadDir}\driver\noware_test.cer"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion

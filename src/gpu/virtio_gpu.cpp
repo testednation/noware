@@ -69,6 +69,16 @@ constexpr uint32_t VIRGL_CCMD_RESOURCE_COPY_REGION = 19;
 
 constexpr uint32_t VIRGL_OBJECT_SURFACE            = 7;
 
+// VirtIO-GPU Vulkan (Venus) Capset & D3D12 Shared-Surface Interop (capset_id = 4)
+constexpr uint32_t VIRTIO_GPU_CAPSET_VIRGL         = 1;
+constexpr uint32_t VIRTIO_GPU_CAPSET_VIRGL2        = 2;
+constexpr uint32_t VIRTIO_GPU_CAPSET_VENUS         = 4;
+
+constexpr uint32_t VENUS_CMD_VK_CREATE_INSTANCE    = 0x00010001u;
+constexpr uint32_t VENUS_CMD_VK_CREATE_DEVICE      = 0x00010002u;
+constexpr uint32_t VENUS_CMD_VK_QUEUE_SUBMIT       = 0x00010003u;
+constexpr uint32_t VENUS_CMD_D3D12_SHARED_PRESENT  = 0x00010004u;
+
 #pragma pack(push, 1)
 struct VgpuCtrlHdr {
     uint32_t type;
@@ -103,6 +113,18 @@ struct VirglCapsV1 {
     uint32_t max_texture_2d_size;
     uint32_t max_texture_3d_size;
     uint32_t max_texture_cube_size;
+};
+
+// VirtIO-GPU Venus (Vulkan 1.3 + D3D12 interop) capabilities struct
+struct VenusCapsV0 {
+    uint32_t wire_format_version;
+    uint32_t vk_xml_version;
+    uint32_t vk_ext_command_serialization_spec_version;
+    uint32_t vk_mesa_venus_protocol_spec_version;
+    uint32_t supports_blob_id_0;
+    uint32_t vk_ext_command_serialization_spec_version_minor;
+    uint32_t d3d12_interop_flags; // bit 0 = DXGI shared resource, bit 1 = D3D12 fence interop
+    uint32_t max_vulkan_queues;
 };
 #pragma pack(pop)
 
@@ -154,6 +176,8 @@ struct VirglContext {
     uint32_t bound_zsbuf_res = 0;
     float viewport_scale[3] = { 512.0f, 384.0f, 0.5f };
     float viewport_trans[3] = { 512.0f, 384.0f, 0.5f };
+    uint32_t capset_id = VIRTIO_GPU_CAPSET_VIRGL2;
+    uint64_t venus_submissions = 0;
 };
 
 } // namespace
@@ -675,7 +699,7 @@ uint32_t VirtioGpuDevice::ReadDeviceConfig(uint64_t offset, uint32_t) {
     if (offset == 0) return 0; // events_read
     if (offset == 4) return 0; // events_clear
     if (offset == 8) return 1; // num_scanouts
-    if (offset == 12) return 2; // num_capsets (VirGL v1 + VirGL v2)
+    if (offset == 12) return 3; // num_capsets (VirGL v1, VirGL v2, Venus Vulkan 1.3 + D3D12)
     return 0;
 }
 
@@ -875,14 +899,41 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
                     std::memcpy(&capset_idx, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
                 }
-                ci.id = (capset_idx == 0) ? 1u : 2u; // 1=VIRGL, 2=VIRGL2
-                ci.ver = (capset_idx == 0) ? 1u : 2u;
-                ci.size = 512;
+                if (capset_idx == 0) {
+                    ci.id = VIRTIO_GPU_CAPSET_VIRGL; ci.ver = 1u; ci.size = 512;
+                } else if (capset_idx == 1) {
+                    ci.id = VIRTIO_GPU_CAPSET_VIRGL2; ci.ver = 2u; ci.size = 512;
+                } else {
+                    ci.id = VIRTIO_GPU_CAPSET_VENUS; ci.ver = 0u; ci.size = sizeof(VenusCapsV0);
+                }
                 written = (uint32_t)std::min<size_t>(sizeof(ci), resp_buf.len);
                 mem_.Write(resp_buf.addr, &ci, written);
                 break;
             }
             case VIRTIO_GPU_CMD_GET_CAPSET: {
+                uint32_t capset_id = VIRTIO_GPU_CAPSET_VIRGL2;
+                if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 4) {
+                    std::memcpy(&capset_id, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                }
+                if (capset_id == VIRTIO_GPU_CAPSET_VENUS) {
+                    std::vector<uint8_t> cap(sizeof(VgpuCtrlHdr) + sizeof(VenusCapsV0), 0);
+                    VgpuCtrlHdr ch{ VIRTIO_GPU_RESP_OK_CAPSET, 0, hdr.fence_id, 0, 0 };
+                    std::memcpy(cap.data(), &ch, sizeof(ch));
+                    VenusCapsV0 vc{};
+                    vc.wire_format_version = 1;
+                    vc.vk_xml_version = 0x00403100u; // Vulkan 1.3.256
+                    vc.vk_ext_command_serialization_spec_version = 1;
+                    vc.vk_mesa_venus_protocol_spec_version = 1;
+                    vc.supports_blob_id_0 = 1;
+                    vc.vk_ext_command_serialization_spec_version_minor = 0;
+                    vc.d3d12_interop_flags = 0x3u; // DXGI shared resource + D3D12 timeline fence interop
+                    vc.max_vulkan_queues = 4;
+                    std::memcpy(cap.data() + sizeof(VgpuCtrlHdr), &vc, sizeof(vc));
+                    written = (uint32_t)std::min<size_t>(cap.size(), resp_buf.len);
+                    mem_.Write(resp_buf.addr, cap.data(), written);
+                    break;
+                }
+
                 std::vector<uint8_t> cap(sizeof(VgpuCtrlHdr) + 512, 0);
                 VgpuCtrlHdr ch{ VIRTIO_GPU_RESP_OK_CAPSET, 0, hdr.fence_id, 0, 0 };
                 std::memcpy(cap.data(), &ch, sizeof(ch));
@@ -919,8 +970,13 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                 c.ctx_id = hdr.ctx_id;
                 c.name = "virgl-ctx";
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 8) {
-                    uint32_t nlen = 0;
+                    uint32_t nlen = 0, ctx_init = 0;
                     std::memcpy(&nlen, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
+                    std::memcpy(&ctx_init, req_buf.data() + sizeof(VgpuCtrlHdr) + 4, 4);
+                    if ((ctx_init & 0xFFu) == VIRTIO_GPU_CAPSET_VENUS) {
+                        c.capset_id = VIRTIO_GPU_CAPSET_VENUS;
+                        c.name = "venus-vk-d3d12";
+                    }
                     nlen = std::min<uint32_t>(nlen, 64u);
                     if (sizeof(VgpuCtrlHdr) + 8 + nlen <= req_buf.size() && nlen > 0) {
                         c.name.assign(reinterpret_cast<const char*>(req_buf.data() + sizeof(VgpuCtrlHdr) + 8), nlen);
@@ -955,7 +1011,7 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                 break;
             }
             case VIRTIO_GPU_CMD_SUBMIT_3D: {
-                // hdr(24) + uint32_t size(4) + uint32_t pad(4) + uint32_t virgl_cmds[...]
+                // hdr(24) + uint32_t size(4) + uint32_t pad(4) + uint32_t cmds[...]
                 if (req_buf.size() >= sizeof(VgpuCtrlHdr) + 8) {
                     uint32_t cmd_bytes = 0;
                     std::memcpy(&cmd_bytes, req_buf.data() + sizeof(VgpuCtrlHdr), 4);
@@ -965,7 +1021,32 @@ void VirtioGpuDevice::OnQueueNotify(uint16_t qidx) {
                     if (words > 0) {
                         std::vector<uint32_t> stream(words);
                         std::memcpy(stream.data(), req_buf.data() + sizeof(VgpuCtrlHdr) + 8, words * 4);
-                        impl_->ExecuteVirglStream(hdr.ctx_id, stream.data(), stream.size());
+                        auto cit = impl_->contexts.find(hdr.ctx_id);
+                        if (cit != impl_->contexts.end() && cit->second.capset_id == VIRTIO_GPU_CAPSET_VENUS) {
+                            // Venus Vulkan + D3D12 command ring dispatch:
+                            // Packet format: [opcode, word_count, args...]
+                            size_t pos = 0;
+                            while (pos + 2 <= stream.size()) {
+                                uint32_t op = stream[pos];
+                                uint32_t wc = stream[pos + 1];
+                                if (wc < 2 || pos + wc > stream.size()) break;
+                                if (op == VENUS_CMD_D3D12_SHARED_PRESENT && wc >= 4) {
+                                    uint32_t rid = stream[pos + 2];
+                                    uint32_t fill_bgra = stream[pos + 3];
+                                    auto rit = impl_->resources.find(rid);
+                                    if (rit != impl_->resources.end()) {
+                                        std::fill(rit->second.pixels.begin(), rit->second.pixels.end(), fill_bgra);
+                                        fb_.UpdateFull(rit->second.pixels.data(), rit->second.width, rit->second.height);
+                                        impl_->frames_presented.fetch_add(1, std::memory_order_relaxed);
+                                    }
+                                }
+                                cit->second.venus_submissions++;
+                                impl_->cmds_3d_processed.fetch_add(1, std::memory_order_relaxed);
+                                pos += wc;
+                            }
+                        } else {
+                            impl_->ExecuteVirglStream(hdr.ctx_id, stream.data(), stream.size());
+                        }
                     }
                 }
                 mem_.Write(resp_buf.addr, &resp, std::min<size_t>(sizeof(resp), resp_buf.len));

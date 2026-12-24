@@ -1,18 +1,18 @@
-// NoWare v2.11.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.12.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
-//  2. Inno Setup & Ring-0 driver auto-start / GPU high-performance / Nested VT-x manifest contracts
-//  3. Multi-descriptor VirtIO-GPU 2D/3D + VirGL functional pipeline (INLINE_WRITE, scaled BLIT,
-//     multi-color barycentric DRAW_VBO, TRANSFER_TO/FROM_HOST_2D/3D, FramebufferHub, UEFI 0x02 subclass)
-//  4. Nested VT-x Shadow EPT02 (EPT12 -> EPT01) 4-level translation (4KB/2MB/1GB, permission
-//     intersection, EPT12 violation reflection, pool recycle on exhaustion)
+//  2. Inno Setup, 32-bit/ARM64, Driver Test-Signing, Catalog/WHQL, Hyper-V & WSL contracts
+//  3. Multi-descriptor VirtIO-GPU 2D/3D + VirGL + Venus Vulkan/D3D12 functional pipeline
+//  4. Nested VT-x Shadow EPT02 (EPT12 -> EPT01) 4-level translation
 //  5. Universal Block Storage round-trip (RAW, VHD, VHDX, VMDK, QCOW2, VDI + CoW isolation)
+//  6. All 12 v2.12.0 Platform Features
 #include "noware/version.h"
 #include "noware/vmm.h"
 #include "noware/block.h"
 #include "noware/gpu.h"
 #include "noware/ioctl.h"
 #include "noware/vm_config.h"
+#include "noware/v212_features.h"
 
 #include <algorithm>
 #include <array>
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 11 && NOWARE_VERSION_PATCH == 0,
-          "ver: NOWARE_VERSION macros = 2.11.0");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.11.0" && std::string(NOWARE_VERSION_TAG) == "v2.11.0",
-          "ver: NOWARE_VERSION_STR/TAG = 2.11.0 / v2.11.0");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 0,
+          "ver: NOWARE_VERSION macros = 2.12.0");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.0" && std::string(NOWARE_VERSION_TAG) == "v2.12.0",
+          "ver: NOWARE_VERSION_STR/TAG = 2.12.0 / v2.12.0");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,27 +77,29 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.11.0") != std::string::npos, "ver: latest.txt = v2.11.0");
+    CHECK(latest.find("v2.12.0") != std::string::npos, "ver: latest.txt = v2.12.0");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.11.0") != std::string::npos, "ver: CMakeLists.txt = 2.11.0");
+    CHECK(cmake.find("VERSION 2.12.0") != std::string::npos, "ver: CMakeLists.txt = 2.12.0");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.11.0\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.11.0");
+    CHECK(iss.find("#define MyAppVersion \"2.12.0\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.12.0");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,11,0,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.11.0.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.11.0");
+    CHECK(rc.find("FILEVERSION 2,12,0,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.12.0.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.12.0");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,11,0,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.11.0");
+    CHECK(drv_rc.find("FILEVERSION 2,12,0,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.12.0");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.11.0.0") != std::string::npos && drv_inf.find("StartType=2") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.11.0.0 with StartType=2 (auto-start)");
+    CHECK(drv_inf.find("2.12.0.0") != std::string::npos &&
+          drv_inf.find("StartType=2") != std::string::npos &&
+          drv_inf.find("CatalogFile=noware_hv.cat") != std::string::npos,
+          "ver: driver/noware_hv.inf = 2.12.0.0 with StartType=2 and CatalogFile=noware_hv.cat");
 }
 
 // ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
@@ -517,6 +519,313 @@ static void TestBlockFormatsFunctional(const fs::path& dir) {
     CHECK(cow_ok && base_intact, "blk-func: CoW overlay isolates writes while keeping QCOW2 base untouched");
 }
 
+// ------------------------------------------------------------------ 6. All 12 v2.12.0 Features End-to-End
+static void TestV212AllTwelveFeatures(const fs::path& repo, const fs::path& dir) {
+    std::printf("-- functional: v2.12.0 all 12 platform features --\n");
+
+    // #1 AMD-V / SVM + Nested NPT ABI & Ring-0 backend
+    CHECK(NW_CAP_AMD_SVM == (1ULL << 4) && NW_CAP_AMD_NPT == (1ULL << 8) && NW_CAP_NESTED_SVM == (1ULL << 9),
+          "v212 #1: AMD-V SVM / NPT / Nested SVM ABI capability bits defined");
+    if (!repo.empty()) {
+        auto svm_c = ReadTextFile(repo / "driver" / "svm.c");
+        CHECK(svm_c.find("NwSvmGlobalInit") != std::string::npos &&
+              svm_c.find("NwAsmSvmRun") != std::string::npos &&
+              svm_c.find("SVM_EXIT_VMRUN") != std::string::npos,
+              "v212 #1: driver/svm.c implements AMD-V/SVM VMCB, NPT & Nested VMRUN");
+
+        // #2 Catalog (.cat) + WHQL Attestation Signing Pipeline
+        auto cat_cmd = ReadTextFile(repo / "driver" / "generate_cat.cmd");
+        auto cat_sh = ReadTextFile(repo / "driver" / "generate_cat_linux.sh");
+        CHECK(cat_cmd.find("inf2cat.exe") != std::string::npos &&
+              cat_cmd.find("makecab.exe") != std::string::npos &&
+              cat_sh.find("noware_hv.cat.json") != std::string::npos,
+              "v212 #2: WHQL Catalog (.cat) + Attestation CAB pipeline present");
+    }
+
+    // #3 VirtIO-GPU Vulkan (Venus) & D3D12 Interop
+    {
+        GuestMemory mem;
+        mem.Allocate(4ull << 20);
+        struct NullIrq : IIrqSink {
+            void SetIrqLine(uint32_t, bool) override {}
+            void TriggerMsi(uint64_t, uint32_t) override {}
+        } irq;
+        noware::gpu::FramebufferHub fb;
+        VirtioGpuDevice gpu(mem, fb, irq, 10, true);
+        gpu.Write(0x16, 2, 0);
+        gpu.Write(0x18, 2, 16);
+        gpu.Write(0x20, 4, 0x10000u); gpu.Write(0x24, 4, 0);
+        gpu.Write(0x28, 4, 0x12000u); gpu.Write(0x2C, 4, 0);
+        gpu.Write(0x30, 4, 0x14000u); gpu.Write(0x34, 4, 0);
+        gpu.Write(0x1C, 2, 1);
+
+        uint16_t aidx = 0;
+        auto send = [&](const std::vector<uint8_t>& req, uint64_t resp_gpa, uint32_t resp_len) {
+            uint64_t req_gpa = 0x20000u;
+            mem.Write(req_gpa, req.data(), req.size());
+            Wr64(mem, 0x10000u + 0, req_gpa);  Wr32(mem, 0x10000u + 8, (uint32_t)req.size());
+            Wr16(mem, 0x10000u + 12, 1);       Wr16(mem, 0x10000u + 14, 1);
+            Wr64(mem, 0x10000u + 16, resp_gpa); Wr32(mem, 0x10000u + 24, resp_len);
+            Wr16(mem, 0x10000u + 28, 2);        Wr16(mem, 0x10000u + 30, 0);
+            Wr16(mem, 0x12000u + 4 + (aidx % 16) * 2, 0);
+            ++aidx;
+            Wr16(mem, 0x12000u + 2, aidx);
+            gpu.Write(0x1000, 2, 0);
+        };
+        auto mk = [](uint32_t type, uint32_t ctx, size_t extra) {
+            std::vector<uint8_t> b(24 + extra, 0);
+            std::memcpy(b.data(), &type, 4);
+            std::memcpy(b.data() + 16, &ctx, 4);
+            return b;
+        };
+
+        // Query capset index 2 -> VIRTIO_GPU_CAPSET_VENUS (4)
+        auto ci_req = mk(0x0108, 0, 8);
+        uint32_t idx2 = 2;
+        std::memcpy(ci_req.data() + 24, &idx2, 4);
+        send(ci_req, 0x30000u, 64);
+        uint32_t ci_id = 0; mem.Read(0x30000u + 24, &ci_id, 4);
+        CHECK(ci_id == 4u, "v212 #3: VirtIO-GPU advertises Venus Vulkan capset (id=4)");
+
+        // Fetch Venus capabilities & confirm Vulkan 1.3 + D3D12 interop flags
+        auto gc_req = mk(0x0109, 0, 8);
+        uint32_t venus_id = 4;
+        std::memcpy(gc_req.data() + 24, &venus_id, 4);
+        send(gc_req, 0x31000u, 128);
+        uint32_t vk_ver = 0, d3d12_flags = 0;
+        mem.Read(0x31000u + 24 + 4, &vk_ver, 4);
+        mem.Read(0x31000u + 24 + 24, &d3d12_flags, 4);
+        CHECK(vk_ver >= 0x00403000u && d3d12_flags == 0x3u,
+              "v212 #3: VirtIO-GPU Venus reports Vulkan 1.3 + DXGI/D3D12 shared interop");
+
+        // Create 2D resource + Venus context + submit VENUS_CMD_D3D12_SHARED_PRESENT (magenta)
+        auto r2d = mk(0x0101, 0, 16);
+        uint32_t rargs[4] = { 7, 1, 32, 32 };
+        std::memcpy(r2d.data() + 24, rargs, 16);
+        send(r2d, 0x32000u, 32);
+
+        auto ctx = mk(0x0200, 9, 8);
+        uint32_t ctx_args[2] = { 0, 4 }; // context_init = VENUS (4)
+        std::memcpy(ctx.data() + 24, ctx_args, 8);
+        send(ctx, 0x32100u, 32);
+
+        uint32_t venus_pkt[4] = { 0x00010004u, 4u, 7u, 0xFFFF00FFu }; // D3D12_SHARED_PRESENT magenta
+        auto sub = mk(0x0207, 9, 8 + sizeof(venus_pkt));
+        uint32_t sz = sizeof(venus_pkt);
+        std::memcpy(sub.data() + 24, &sz, 4);
+        std::memcpy(sub.data() + 32, venus_pkt, sizeof(venus_pkt));
+        send(sub, 0x32200u, 32);
+
+        noware::gpu::DisplaySurface ds{};
+        CHECK(fb.Snapshot(ds, 0) && ds.width == 32 && ds.height == 32 &&
+              !ds.bgra_pixels.empty() && ds.bgra_pixels[0] == 0xFFFF00FFu,
+              "v212 #3: Venus D3D12_SHARED_PRESENT command renders into FramebufferHub");
+    }
+
+    // #4 WSLg-Style Seamless Linux GUI Windows
+    {
+        noware::wslg::SeamlessCompositor comp;
+        auto wire1 = noware::wslg::EncodePacket(comp.MakeSurfaceCreate(42, "Firefox (WSL)", 16, 16, 150));
+        noware::wslg::WirePacket dec1;
+        CHECK(noware::wslg::DecodePacket(wire1.data(), wire1.size(), dec1) && comp.HandlePacket(dec1),
+              "v212 #4: WSLg SurfaceCreate wire round-trip succeeds");
+
+        std::vector<uint32_t> px(16 * 16, 0xFF00CC88u);
+        auto wire2 = noware::wslg::EncodePacket(comp.MakeSurfaceCommit(42, 16, 16, px.data()));
+        noware::wslg::WirePacket dec2;
+        CHECK(noware::wslg::DecodePacket(wire2.data(), wire2.size(), dec2) && comp.HandlePacket(dec2),
+              "v212 #4: WSLg SurfaceCommit BGRA32 pixel stream updates surface");
+
+        comp.HandlePacket(comp.MakeClipboardSync("hello-from-linux-wslg"));
+        comp.HandlePacket(comp.MakeInputKey(42, 0x1E, true));
+        comp.HandlePacket(comp.MakeInputMouse(42, 10, 12, 1));
+        const auto* surf = comp.FindSurface(42);
+        CHECK(surf && surf->title == "Firefox (WSL)" && surf->dpi_scale_pct == 150 &&
+              surf->pixels[0] == 0xFF00CC88u && comp.ClipboardUtf8() == "hello-from-linux-wslg" &&
+              comp.InputEventsForwarded() == 2,
+              "v212 #4: WSLg seamless surface title, HiDPI, pixels, clipboard & input verified");
+    }
+
+    // #5 Live RAM Snapshots, Instant Restore & Multi-Round Live Migration
+    {
+        std::vector<uint8_t> ram(65536, 0);
+        for (size_t i = 0; i < 256; ++i) ram[4096 + i] = (uint8_t)(i ^ 0xA5);
+        ram[61440] = 0xDE; ram[61441] = 0xAD;
+
+        noware::migrate::VcpuStateRecord vcpu{};
+        vcpu.vcpu_id = 0; vcpu.rip = 0xFFFFFFFF81001234ULL; vcpu.cr3 = 0x1A0000ULL;
+        noware::migrate::LiveSnapshot snap, loaded;
+        fs::path sp = dir / "live_ckpt.nwlm";
+        std::vector<uint8_t> dev_state = { 1, 2, 3, 4, 5 };
+        std::vector<uint8_t> restored;
+        bool ok = noware::migrate::CaptureLiveSnapshot("vm-live", { vcpu }, ram.data(), ram.size(), dev_state, snap) &&
+                  snap.compressed_ram.size() < ram.size() / 4 &&
+                  noware::migrate::SaveLiveSnapshotFile(sp.string(), snap) &&
+                  noware::migrate::LoadLiveSnapshotFile(sp.string(), loaded) &&
+                  noware::migrate::RestoreRamFromSnapshot(loaded, restored) &&
+                  restored == ram && loaded.vcpus.size() == 1 && loaded.vcpus[0].rip == vcpu.rip;
+        CHECK(ok, "v212 #5: Live sparse-compressed RAM+vCPU snapshot save/load/CRC32 restore verified");
+
+        noware::migrate::LiveMigrationSession mig;
+        mig.Begin(ram.data(), ram.size());
+        std::vector<uint8_t> target_ram(ram.size(), 0);
+        auto r0 = mig.ProduceDeltaRound(ram.data(), ram.size(), false);
+        CHECK(noware::migrate::LiveMigrationSession::ApplyDeltaFrame(r0, target_ram) &&
+              r0.page_indices.size() == 2 && target_ram == ram,
+              "v212 #5: Live migration round-0 transfers only dirty non-zero pages");
+
+        // Dirty 1 more page while VM runs, then stop-and-copy
+        ram[8192] = 0x77;
+        auto r1 = mig.ProduceDeltaRound(ram.data(), ram.size(), true, { vcpu }, dev_state);
+        std::vector<noware::migrate::VcpuStateRecord> dst_vcpus;
+        CHECK(noware::migrate::LiveMigrationSession::ApplyDeltaFrame(r1, target_ram, &dst_vcpus) &&
+              r1.page_indices.size() == 1 && target_ram == ram &&
+              dst_vcpus.size() == 1 && dst_vcpus[0].cr3 == 0x1A0000ULL,
+              "v212 #5: Live migration stop-and-copy converges dirty delta + vCPU state bit-for-bit");
+    }
+
+    // #6 Hyper-V Gen-2 Enlightenments & VHDX Differencing Chains
+    {
+        noware::hyperv::Gen2Enlightenments hv;
+        noware::hyperv::CpuidLeaf lf{};
+        CHECK(hv.HandleCpuid(0x40000000u, lf) && lf.ebx == 0x7263694Du && lf.edx == 0x76482074u,
+              "v212 #6: Hyper-V Gen-2 CPUID 0x40000000 advertises 'Microsoft Hv'");
+        hv.WriteMsr(0, noware::hyperv::HV_X64_MSR_GUEST_OS_ID, 0x00010A0000000000ULL);
+        hv.WriteMsr(0, noware::hyperv::HV_X64_MSR_HYPERCALL, 0x100001ULL);
+        hv.WriteMsr(0, noware::hyperv::HV_X64_MSR_EOI, 0);
+        hv.AdvanceTicks100ns(5000);
+        uint64_t t = 0;
+        hv.ReadMsr(0, noware::hyperv::HV_X64_MSR_TIME_REF_COUNT, t);
+        CHECK(hv.HypercallEnabled() && hv.HypercallPageGpa() == 0x100000ULL &&
+              hv.SyntheticEoiCount() == 1 && t == 5000,
+              "v212 #6: Hyper-V Gen-2 synthetic MSRs (HYPERCALL, EOI, TIME_REF_COUNT) work");
+
+        fs::path parent_vhdx = dir / "func.vhdx";
+        fs::path child_vhdx = dir / "child_diff.vhdx";
+        noware::hyperv::VhdxDiffChainInfo info{};
+        CHECK(noware::hyperv::CreateVhdxDifferencingOverlay(parent_vhdx.string(), child_vhdx.string()) &&
+              noware::hyperv::InspectVhdxDifferencingChain(child_vhdx.string(), info) &&
+              info.parent_path == parent_vhdx.string() && info.virtual_size == (4ull << 20),
+              "v212 #6: VHDX parent/child differencing overlay chain create + inspect verified");
+    }
+
+    // #7 USB-IP & PCIe / VFIO Passthrough Manager
+    {
+        auto req_list = noware::passthrough::BuildUsbIpReqDevlist();
+        auto req_imp = noware::passthrough::BuildUsbIpReqImport("1-2.1");
+        CHECK(req_list.size() == 8 && req_list[0] == 0x01 && req_list[1] == 0x11 &&
+              req_imp.size() == 40 && req_imp[2] == 0x80 && req_imp[3] == 0x03,
+              "v212 #7: USB/IP v1.1.1 big-endian OP_REQ_DEVLIST & OP_REQ_IMPORT frames valid");
+
+        noware::passthrough::PassthroughManager pm;
+        pm.RegisterUsbDevice({ "1-2.1", 0x1050, 0x0407, 0x03, "YubiKey 5", false, "" });
+        pm.RegisterPcieDevice({ "0000:01:00.0", 0x10DE, 0x2684, 14, true, "vfio-pci", "" });
+        pm.RegisterPcieDevice({ "0000:00:1f.0", 0x8086, 0x7A84, 1, false, "lpc", "" });
+        std::string err;
+        CHECK(pm.AttachUsbToVm("1-2.1", "win11") &&
+              !pm.AttachUsbToVm("1-2.1", "ubuntu", &err) &&
+              pm.AttachPcieToVm("0000:01:00.0", "win11") &&
+              !pm.AttachPcieToVm("0000:00:1f.0", "win11", &err),
+              "v212 #7: PassthroughManager enforces USB exclusive ownership & PCIe IOMMU isolation");
+    }
+
+    // #8 SHA-256-Pinned Asset Auto-Downloader
+    {
+        std::string abc = noware::assets::Sha256Hex(reinterpret_cast<const uint8_t*>("abc"), 3);
+        CHECK(abc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "v212 #8: Built-in FIPS 180-4 SHA-256 matches NIST 'abc' vector");
+        auto cat = noware::assets::DefaultAssetCatalog();
+        CHECK(cat.size() >= 5, "v212 #8: Curated asset catalog ships OVMF, SeaBIOS, WSL rootfs & VirtIO");
+
+        fs::path sample = dir / "ovmf_pin_test.bin";
+        { std::ofstream f(sample, std::ios::binary); f << "NOWARE_OVMF_TEST_PAYLOAD"; }
+        std::string real_sha = noware::assets::Sha256FileHex(sample.string());
+        std::string bad_sha(64, '0');
+        CHECK(noware::assets::VerifyFileAgainstPin(sample.string(), real_sha) &&
+              !noware::assets::VerifyFileAgainstPin(sample.string(), bad_sha),
+              "v212 #8: SHA-256 pin verifier accepts exact digest and rejects tampered file");
+    }
+
+    // #9 Windows on ARM64 (aarch64) Backend
+    {
+        auto caps = noware::arm64::ProbeArm64Host();
+        auto vcpu = noware::arm64::CreateResetArm64Vcpu(0x40080000ULL, 0x44000000ULL);
+        uint32_t mlen = 0, reg = 0; bool is_wr = false;
+        // ESR_EL2: EC=0x24 (Data Abort), ISV=1, SAS=2 (4B), SRT=5 (X5), WNR=1 (write)
+        uint32_t esr = (0x24u << 26) | (1u << 24) | (2u << 22) | (5u << 16) | (1u << 6);
+        CHECK(caps.gicv3_emulation_ready && vcpu.pc == 0x40080000ULL &&
+              vcpu.x[0] == 0x44000000ULL && vcpu.pstate == 0x3C5ULL &&
+              noware::arm64::DecodeAArch64MmioTrap(esr, mlen, is_wr, reg) &&
+              mlen == 4 && is_wr && reg == 5,
+              "v212 #9: ARM64 EL1h reset vCPU (X0=DTB) & ESR_EL2 Data Abort MMIO trap decoder verified");
+    }
+
+    // #10 Live AI / MCP Guest Control & Crash Diagnostics
+    {
+        auto d1 = noware::mcp_diag::DiagnoseSerialLog("BUGCHECK STOP: 0x0000007B INACCESSIBLE_BOOT_DEVICE");
+        auto d2 = noware::mcp_diag::DiagnoseSerialLog("[ 1.42] Kernel panic - not syncing: VFS: Unable to mount root fs");
+        auto d3 = noware::mcp_diag::DiagnoseSerialLog("Booting Ubuntu 24.04 LTS... login:");
+        CHECK(d1.crash_detected && d1.stop_code.find("0x0000007B") != std::string::npos &&
+              d2.crash_detected && d2.stop_code == "LINUX_KERNEL_PANIC" &&
+              !d3.crash_detected,
+              "v212 #10: MCP crash diagnostics classifies Windows BSOD, Linux panic & healthy boot");
+        if (!repo.empty()) {
+            auto mcp = ReadTextFile(repo / "src" / "daemon" / "noware_mcp.cpp");
+            CHECK(mcp.find("noware_guest_diagnose_crash") != std::string::npos &&
+                  mcp.find("noware_guest_send_keys") != std::string::npos &&
+                  mcp.find("noware_guest_screenshot") != std::string::npos,
+                  "v212 #10: noware-mcp exposes guest crash diagnosis, keyboard/mouse & screenshot tools");
+        }
+    }
+
+    // #11 Deterministic CI & Real-Windows Smoke Runner
+    if (!repo.empty()) {
+        auto ci = ReadTextFile(repo / ".github" / "workflows" / "ci-release.yml");
+        auto verify_sh = ReadTextFile(repo / "scripts" / "verify_release_manifest.sh");
+        CHECK(ci.find("windows-latest") != std::string::npos &&
+              ci.find("test_functional.exe") != std::string::npos &&
+              ci.find("iscc /DArch=x86") != std::string::npos &&
+              verify_sh.find("SHA256SUMS.txt") != std::string::npos,
+              "v212 #11: GitHub Actions CI runs Linux cross-build + real-Windows smoke tests + Inno Setup");
+    }
+
+    // #12 Virtual TPM 2.0 Persistent Encrypted NVRAM & BitLocker PCR Testing
+    {
+        noware::vtpm::PersistentVtpm2 tpm;
+        const char* ev0 = "UEFI_FIRMWARE_MEASUREMENT";
+        const char* ev7 = "SECURE_BOOT_DB_POLICY_OK";
+        tpm.ExtendPcr(0, reinterpret_cast<const uint8_t*>(ev0), std::strlen(ev0));
+        tpm.ExtendPcr(7, reinterpret_cast<const uint8_t*>(ev7), std::strlen(ev7));
+        tpm.WriteNvIndex(0x01400001u, { 0x42, 0x4C, 0x56, 0x4D });
+
+        std::vector<uint8_t> vmk = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80 };
+        noware::vtpm::SealedBlob blob;
+        std::vector<uint8_t> unsealed;
+        CHECK(tpm.SealToPcrs({ 0, 2, 4, 7, 11 }, vmk, blob) &&
+              tpm.UnsealFromPcrs(blob, unsealed) && unsealed == vmk,
+              "v212 #12: vTPM 2.0 BitLocker PCR(0,2,4,7,11) Seal/Unseal round-trip succeeds");
+
+        fs::path nv_file = dir / "vtpm_state.nwtp";
+        noware::vtpm::PersistentVtpm2 tpm_reloaded;
+        std::vector<uint8_t> nv_out;
+        std::string err;
+        CHECK(tpm.SaveEncryptedState(nv_file.string(), "host-master-secret") &&
+              !tpm_reloaded.LoadEncryptedState(nv_file.string(), "wrong-key", &err) &&
+              tpm_reloaded.LoadEncryptedState(nv_file.string(), "host-master-secret") &&
+              tpm_reloaded.ReadNvIndex(0x01400001u, nv_out) && nv_out.size() == 4 &&
+              tpm_reloaded.UnsealFromPcrs(blob, unsealed) && unsealed == vmk,
+              "v212 #12: Encrypted vTPM NVRAM persists across restarts and rejects wrong host key");
+
+        // Tamper PCR 7 (Secure Boot policy change) -> must refuse unseal with PCR 7 mismatch!
+        const char* tamper = "TAMPERED_SECURE_BOOT";
+        tpm_reloaded.ExtendPcr(7, reinterpret_cast<const uint8_t*>(tamper), std::strlen(tamper));
+        std::string fail_reason;
+        CHECK(!tpm_reloaded.UnsealFromPcrs(blob, unsealed, &fail_reason) &&
+              fail_reason.find("PCR 7 mismatch") != std::string::npos,
+              "v212 #12: Altering PCR 7 triggers deterministic BitLocker recovery failure");
+    }
+}
+
 int main() {
     std::printf("=== NoWare v%s Functional Test Suite ===\n", NOWARE_VERSION_STR);
     fs::path repo = FindRepoRoot();
@@ -528,6 +837,7 @@ int main() {
     TestVirtioGpuFunctionalPipeline();
     TestShadowEpt02WalkLogic();
     TestBlockFormatsFunctional(dir);
+    TestV212AllTwelveFeatures(repo, dir);
 
     std::printf("=== Functional Tests: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

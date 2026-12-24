@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::printf("NoWare macOS Guest Agent v2.11.0 active -> http://%s:%u\n", g_host.c_str(), (unsigned)g_port);
+    std::printf("NoWare macOS Guest Agent v2.12.0 active -> http://%s:%u\n", g_host.c_str(), (unsigned)g_port);
     if (auto_map) AutoMountMacWebDav();
 
     uint64_t last_mouse_seq = 0, last_clip_seq = 0, last_drop_seq = 0;

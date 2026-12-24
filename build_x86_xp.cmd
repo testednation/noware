@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v2.11.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
+echo  NoWare v2.12.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
 echo ============================================================================
 
 set "MSVC_ROOT=C:\BuildTools\VC\Tools\MSVC\14.52.37025"
@@ -26,7 +26,7 @@ if not exist build\x86\obj\ui mkdir build\x86\obj\ui
 if not exist build\xp\obj mkdir build\xp\obj
 
 echo.
-echo === [0/4] Compiling NoWare v2.11.0 Icon and Version Resource (x86/XP) ===
+echo === [0/4] Compiling NoWare v2.12.0 Icon and Version Resource (x86/XP) ===
 rc /nologo /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
 
 echo.
@@ -45,13 +45,13 @@ echo.
 echo === [2/4] Building 32-bit x86 Accelerator + Soft-x86 + VMM Core + 3D GPU + SLIRP ===
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\accel\noware_hv_accel.cpp src\accel\whpx_accel.cpp src\accel\accel_factory.cpp ^
-   src\accel\soft_x86_accel.cpp ^
+   src\accel\soft_x86_accel.cpp src\accel\arm64_accel.cpp ^
    /Fo:build\x86\obj\accel\ || exit /b 1
 lib /nologo /MACHINE:X86 /OUT:build\x86\noware_accel.lib build\x86\obj\accel\*.obj || exit /b 1
 
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\memory_bus.cpp src\vmm\x86_decode.cpp src\vmm\legacy_pc.cpp ^
-   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\devices_ahci.cpp src\vmm\devices_nvme.cpp src\vmm\devices_e1000.cpp src\vmm\msix.cpp src\vmm\boot_proof.cpp src\vmm\tpm2.cpp ^
+   src\vmm\uefi_platform.cpp src\vmm\storage_ide.cpp src\vmm\devices_ahci.cpp src\vmm\devices_nvme.cpp src\vmm\devices_e1000.cpp src\vmm\msix.cpp src\vmm\boot_proof.cpp src\vmm\tpm2.cpp src\vmm\vtpm_nvram.cpp src\vmm\wslg_bridge.cpp src\vmm\live_migration.cpp src\vmm\hyperv_enlightenments.cpp src\vmm\passthrough_mgr.cpp src\vmm\asset_downloader.cpp src\vmm\mcp_diagnostics.cpp ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
@@ -103,4 +103,4 @@ link /nologo /MACHINE:X86 /NODEFAULTLIB /ENTRY:XpCliEntry /SUBSYSTEM:CONSOLE,5.0
    /OUT:build\xp\noware-img-xp.exe || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.11.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
+echo === ALL NOWARE v2.12.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===

@@ -72,9 +72,13 @@ typedef uint64_t nw_u64;
 #define NW_CAP_IN_KERNEL_LAPIC     (1ULL << 5)
 #define NW_CAP_DIRTY_LOG           (1ULL << 6)
 #define NW_CAP_NESTED_VTX          (1ULL << 7)
+#define NW_CAP_AMD_NPT             (1ULL << 8)
+#define NW_CAP_NESTED_SVM          (1ULL << 9)
+#define NW_CAP_ARM64_EL2           (1ULL << 10)
 
 /* VM configuration flags for IOCTL_NW_SET_VM_CONFIG */
 #define NW_VM_FLAG_NESTED_VTX      (1U << 0)
+#define NW_VM_FLAG_NESTED_SVM      (1U << 1)
 
 /* Memory region flags */
 #define NW_MEM_READONLY            (1U << 0)
