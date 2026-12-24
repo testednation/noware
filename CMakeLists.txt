@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.8.0 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,6 +50,10 @@ add_test(NAME live_hardware COMMAND test_live_hardware)
 add_executable(test_devices tests/test_devices.cpp)
 target_link_libraries(test_devices PRIVATE noware_devices noware_livehw)
 add_test(NAME devices COMMAND test_devices)
+
+add_executable(test_functional tests/test_functional.cpp)
+target_link_libraries(test_functional PRIVATE noware_devices noware_blk)
+add_test(NAME functional COMMAND test_functional WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(APPLE)
     enable_language(OBJCXX)

@@ -88,6 +88,8 @@ build_arch() {
   pids="$pids $!"
   $cxx $flags tests/test_devices.cpp $objs -o "$out/test_devices.exe" $LIBS &
   pids="$pids $!"
+  $cxx $flags tests/test_functional.cpp $objs -o "$out/test_functional.exe" $LIBS &
+  pids="$pids $!"
   $cxx $flags tests/test_blk.cpp $objs -o "$out/test_blk.exe" $LIBS &
   pids="$pids $!"
   local rc=0 pid; for pid in $pids; do wait "$pid" || rc=1; done; [ "$rc" = 0 ]

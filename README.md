@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.8.0</h1>
+<h1 align="center">NoWare Workstation v2.9.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
@@ -13,11 +13,11 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.8.0-x64.exe`) | 32-bit x86 (`NoWare-v2.8.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.8.0-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.9.0-x64.exe`) | 32-bit x86 (`NoWare-v2.9.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.9.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
-| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT (`driver/noware_hv.sys`, **unsigned**) + Soft-x86 BIOS (WHPX in MSVC build) | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT + **Nested VT-x / Shadow EPT02** (`driver/noware_hv.sys`, auto-start) + WHPX Nested + Soft-x86 BIOS | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
-| **3D GPU Acceleration** | SVGA3D (Direct3D 11 Hardware) + VirtIO-GPU (VirGL) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
+| **3D GPU Acceleration** | **Hardware Direct3D 11** SVGA3D (HLSL stretch-blit + guest VB) + VirtIO-GPU (VirGL D3D11 + UEFI 3D coexistence) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
 | **Universal Disk Engine** | RAW, ISO, **Apple DMG (UDIF/UDZO/ADC/HFS+/APFS)**, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, **DMG**, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/**DMG**/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
 | **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) + **"Boot as Bare Metal with NoWare"** (`--bare-metal "%1"`) on all 15 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
@@ -28,7 +28,14 @@
 
 ---
 
-## What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
+## What's New in `v2.9.0` — Nested Virtualization (VT-x + Shadow EPT02), Hardware D3D11 GPU Acceleration, Auto-Start Driver & Inno Setup Auto-Config
+
+- **🧬 Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 + WHPX)**: Ring-0 `driver/nested_vmx.c` exposes virtual VMX MSRs, software `VMCS12`, full L1 VMX instruction emulation (`VMXON`/`VMXOFF`/`VMCLEAR`/`VMPTRLD`/`VMPTRST`/`VMREAD`/`VMWRITE`/`VMLAUNCH`/`VMRESUME`/`INVEPT`/`INVVPID`), hardware `VMCS02` execution, L2→L1 exit reflection, and a pre-allocated 128-page Shadow EPT02 (`EPT12 → EPT01`) demand walker supporting 1 GB / 2 MB / 4 KB pages. WHPX backend adds `WHvPartitionPropertyCodeNestedVirtualization`. Configurable via Hardware tab toggle, `noware-cli run --nested`, `.nwvm`, `.vmx` (`vhv.enable`), and `.vbox` (`<NestedHWVirt>`).
+- **🎮 Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)**: Enumerates host DXGI adapters (discrete GPU preferred, WARP fallback), wires SVGA3D BAR2 FIFO MMIO, dynamic resolution resize, HLSL bilinear textured stretch-blit shader, and guest VB `DRAW_PRIMITIVES`. VirtIO-GPU adds per-instance mutex-guarded D3D11 hardware acceleration + portable CPU VirGL `SUBMIT_3D` execution (`CREATE_OBJECT`, `SET_FRAMEBUFFER_STATE`, `CLEAR`, `RESOURCE_COPY_REGION`, `BLIT`, `SET_VERTEX_BUFFERS`, `DRAW_VBO`) and populated VirGL v2 capsets. Both GPUs now coexist cleanly with UEFI GOP via PCI subclass `0x02` (3D Controller).
+- **⚡ Automatic Ring-0 Driver Startup & Stability Hardening**: Service auto-start (`start= auto`), runtime SCM `EnsureNowareDriverRunning()` at GUI/daemon/CLI launch, `noware-cli driver [status|start]`, EPT/VMX race fixes, `AddressSpace::Clear()` VM-reset UAF protection, CoW overflow & header validation, and x86 decode/SLIRP/VNC/UI fixes.
+- **📦 Inno Setup Full Auto-Configuration (`installer/noware_setup.iss` + `configure_accel.cmd`)**: Installs and auto-starts `NoWareHV` on boot (Admin install), registers `NoWare.exe` & `nowared.exe` for High-Performance Discrete GPU in Windows Graphics Settings (`GpuPreference=2;`), persists default 3D GPU (256 MB VRAM) & Nested VT-x settings (read automatically by `ApplyInstallerDefaults()`), and offers optional WHPX enablement + full uninstall cleanup.
+
+### Earlier: What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
 
 - **🔐 Real X.509/Authenticode chain verification**: the Secure Boot pre-boot gate now verifies PE Authenticode signatures itself in the portable core — clean-room ASN.1/DER + PKCS#7 SignedData parser, SpcIndirectData digest vs the Authenticode PE hash, RSA PKCS#1 v1.5 and ECDSA P-256/P-384 signature checks, chain building to enrolled db certificates, signer validity at signing time, and dbx certificate revocation (exit 20 on refusal). Enroll a CA with `noware-cli secure-boot enroll --store FILE --cert ca.der` (DER or PEM); hash db/dbx entries keep working exactly as before.
 - **🪟 Microsoft preset**: `noware-cli secure-boot preset microsoft --store FILE` enrolls fingerprint-only anchors for the Microsoft Corporation UEFI CA 2011, Microsoft Windows Production PCA 2011, Microsoft UEFI CA 2023, Windows UEFI CA 2023 and Microsoft Option ROM UEFI CA 2023 (published SHA-1 thumbprints — certificate bytes are **not** redistributed). A chain is trusted only when the anchor certificate is present in the image's PKCS#7 and its thumbprint matches; name-only trust never happens. `secure-boot show` lists preset state.
@@ -200,14 +207,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.8.0` Releases
+### 1. Run Prebuilt `v2.9.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.8.0-Setup-x64.exe`** / **`NoWare-v2.8.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; optional Desktop shortcut, context menus, Docker registration, and an **unchecked** ring-0 driver install task). Each installs that architecture's full suite: GUI + `nowared.exe` + `noware-cli.exe` + `noware-vmrun.exe` + `noware-vboxmanage.exe` + `noware-mcp.exe` + `noware-guest-agent.exe` + `noware-img.exe` + `driver/noware_hv.sys` (unsigned) + icon + docs.
-- **`NoWare-v2.8.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.8.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), same payload incl. driver files; driver service install explains + skips (needs admin).
-- **`NoWare-v2.8.0-x64-Portable.zip`** / **`NoWare-v2.8.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` (same tools as the x64 installer, no install).
-- **`NoWare-v2.8.0-x86-Portable.zip`** / **`NoWare-v2.8.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/` (runtime-gated, see above).
-- **`NoWare-v2.8.0-XP-Portable.zip`** / **`NoWare-v2.8.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.8.0-source.zip`** + **`RELEASE-NOTES-v2.8.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.8.0 tag, release notes, and hashes of every asset. (13 assets total.)
+- **`NoWare-v2.9.0-Setup-x64.exe`** / **`NoWare-v2.9.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; auto-installs & starts `NoWareHV` Ring-0 driver on boot, configures High-Performance discrete GPU preference, enables 3D GPU Accel + Nested VT-x defaults, optional WHPX coexistence, Desktop shortcut, context menus, and Docker registration).
+- **`NoWare-v2.9.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.9.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), configures GPU acceleration & Nested VT-x defaults; driver service install explains + skips (needs admin).
+- **`NoWare-v2.9.0-x64-Portable.zip`** / **`NoWare-v2.9.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` and `configure_accel.cmd`.
+- **`NoWare-v2.9.0-x86-Portable.zip`** / **`NoWare-v2.9.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/`.
+- **`NoWare-v2.9.0-XP-Portable.zip`** / **`NoWare-v2.9.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.9.0-source.zip`** + **`RELEASE-NOTES-v2.9.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.9.0 tag, release notes, and hashes of every asset.
 
 **Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 
