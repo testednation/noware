@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.12.1)
+; NoWare Workstation Inno Setup script (v2.12.2)
 ;
 ; Packages 64-bit (x64), 32-bit (x86), and Windows on ARM64 (arm64) suites:
 ;   - Cross-compiled, SHA-256 Authenticode test-signed Ring-0 hypervisor driver
@@ -25,7 +25,7 @@
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.12.1"
+#define MyAppVersion "2.12.2"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch

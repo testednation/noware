@@ -31,7 +31,7 @@ CER_SHA=""
 if [ -f "$CER" ]; then
   CER_SHA="$(sha256sum "$CER" | awk '{print $1}')"
 fi
-VERSION="$(sed -n 's/.*NOWARE_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' include/noware/version.h 2>/dev/null || echo "2.12.1")"
+VERSION="$(sed -n 's/.*NOWARE_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' include/noware/version.h 2>/dev/null || echo "2.12.2")"
 
 OS_TARGETS='["10_X64","Server10_X64"]'
 if [ "$ARCH" = "x86" ]; then

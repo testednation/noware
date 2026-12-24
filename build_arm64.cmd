@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v2.12.1 - Native Windows on ARM64 (aarch64) Edition Builder
+echo  NoWare v2.12.2 - Native Windows on ARM64 (aarch64) Edition Builder
 echo ============================================================================
 
 if exist "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" (
@@ -24,7 +24,7 @@ set "WIN_LIBS=ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib b
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c %CORE_SRCS% /Fobuild\arm64\obj\ || exit /b 1
 lib /nologo /OUT:build\arm64\noware_core_arm64.lib build\arm64\obj\*.obj || exit /b 1
 
-cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp build\arm64\noware_core_arm64.lib build\arm64\obj\noware_arm64.res %WIN_LIBS% /Fe:build\arm64\NoWare-v2.12.1-arm64.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp build\arm64\noware_core_arm64.lib build\arm64\obj\noware_arm64.res %WIN_LIBS% /Fe:build\arm64\NoWare-v2.12.2-arm64.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp build\arm64\noware_core_arm64.lib %WIN_LIBS% /Fe:build\arm64\nowared.exe || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp build\arm64\noware_core_arm64.lib %WIN_LIBS% /Fe:build\arm64\noware-cli.exe || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_hyperv.cpp build\arm64\noware_core_arm64.lib %WIN_LIBS% /Fe:build\arm64\noware-hyperv.exe || exit /b 1
@@ -32,4 +32,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_wsl.cpp buil
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp build\arm64\noware_core_arm64.lib %WIN_LIBS% /Fe:build\arm64\noware-mcp.exe || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_functional.cpp build\arm64\noware_core_arm64.lib %WIN_LIBS% /Fe:build\arm64\test_functional.exe || exit /b 1
 
-echo === ALL NOWARE v2.12.1 ARM64 (AARCH64) TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.12.2 ARM64 (AARCH64) TARGETS BUILT SUCCESSFULLY ===

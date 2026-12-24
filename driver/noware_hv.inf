@@ -1,4 +1,4 @@
-; NoWare ring-0 VT-x/EPT + Nested VT-x hypervisor driver (noware_hv.sys) v2.12.1
+; NoWare ring-0 VT-x/EPT + Nested VT-x hypervisor driver (noware_hv.sys) v2.12.2
 ; Legacy (non-PnP) kernel service driver. Built with FORCE_INTEGRITY and
 ; SHA-256 Authenticode test-signing (not WHQL attestation-signed):
 ; 64-bit Windows with Secure Boot / HVCI will refuse to load it unless
@@ -11,7 +11,7 @@ Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
 CatalogFile=noware_hv.cat
-DriverVer=12/24/2026,2.12.1.0
+DriverVer=12/24/2026,2.12.2.0
 
 [Manufacturer]
 %Provider%=Models,NTamd64,NTx86
@@ -51,4 +51,4 @@ noware_hv.sys=1
 Provider="NoWare Hypervisor Project"
 DeviceDesc="NoWare Ring-0 VT-x/EPT Hypervisor Driver"
 ServiceDesc="NoWareHV Ring-0 Hypervisor Driver"
-DiskDesc="NoWare v2.12.1 driver disk"
+DiskDesc="NoWare v2.12.2 driver disk"

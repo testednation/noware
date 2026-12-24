@@ -1,4 +1,4 @@
-// NoWare v2.12.1 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.12.2 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup, 32-bit/ARM64, Driver Test-Signing, Catalog/WHQL, Hyper-V & WSL contracts
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 1,
-          "ver: NOWARE_VERSION macros = 2.12.1");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.1" && std::string(NOWARE_VERSION_TAG) == "v2.12.1",
-          "ver: NOWARE_VERSION_STR/TAG = 2.12.1 / v2.12.1");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 2,
+          "ver: NOWARE_VERSION macros = 2.12.2");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.2" && std::string(NOWARE_VERSION_TAG) == "v2.12.2",
+          "ver: NOWARE_VERSION_STR/TAG = 2.12.2 / v2.12.2");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,29 +77,29 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.12.1") != std::string::npos, "ver: latest.txt = v2.12.1");
+    CHECK(latest.find("v2.12.2") != std::string::npos, "ver: latest.txt = v2.12.2");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.12.1") != std::string::npos, "ver: CMakeLists.txt = 2.12.1");
+    CHECK(cmake.find("VERSION 2.12.2") != std::string::npos, "ver: CMakeLists.txt = 2.12.2");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.12.1\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.12.1");
+    CHECK(iss.find("#define MyAppVersion \"2.12.2\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.12.2");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,12,1,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.12.1.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.12.1");
+    CHECK(rc.find("FILEVERSION 2,12,2,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.12.2.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.12.2");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,12,1,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.12.1");
+    CHECK(drv_rc.find("FILEVERSION 2,12,2,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.12.2");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.12.1.0") != std::string::npos &&
+    CHECK(drv_inf.find("2.12.2.0") != std::string::npos &&
           drv_inf.find("StartType=2") != std::string::npos &&
           drv_inf.find("CatalogFile=noware_hv.cat") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.12.1.0 with StartType=2 and CatalogFile=noware_hv.cat");
+          "ver: driver/noware_hv.inf = 2.12.2.0 with StartType=2 and CatalogFile=noware_hv.cat");
 }
 
 // ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
