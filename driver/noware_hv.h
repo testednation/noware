@@ -314,7 +314,17 @@ typedef struct _NW_NESTED_VMX {
     ULONG64 l1_rsp;
     ULONG64 l1_rflags;
     ULONG64 l1_cr2;
+    /* Pre-allocated Shadow EPT (EPT02 = EPT12 -> EPT01) page pool (zero DISPATCH_LEVEL allocs) */
+    PVOID   shadow_ept_pool_va;
+    ULONG64 shadow_ept_pool_pa;
+    ULONG32 shadow_ept_pool_pages;
+    ULONG32 shadow_ept_pool_used;
+    ULONG64 shadow_eptp;
+    ULONG64 cached_ept12_ptr;
+    BOOLEAN shadow_ept_active;
 } NW_NESTED_VMX;
+
+#define NW_SHADOW_EPT_POOL_PAGES 128u
 
 typedef struct _NW_EPT_PAGE {
     LIST_ENTRY list;
@@ -436,6 +446,11 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req);
 BOOLEAN  NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len);
 BOOLEAN  NwEptWriteGuestBytes(NW_VM* vm, ULONG64 gpa, const VOID* src, ULONG32 len);
 BOOLEAN  NwTranslateGvaToGpa(NW_VM* vm, ULONG64 cr0, ULONG64 cr3, ULONG64 cr4, ULONG64 efer, ULONG64 gva, ULONG64* out_gpa);
+BOOLEAN  NwEptTranslateGpaToHpa(NW_VM* vm, ULONG64 gpa, ULONG64* out_hpa, ULONG64* out_perms);
+NTSTATUS NwShadowEptInit(NW_NESTED_VMX* n);
+void     NwShadowEptFlush(NW_NESTED_VMX* n);
+void     NwShadowEptDestroy(NW_NESTED_VMX* n);
+BOOLEAN  NwShadowEptHandleViolation(NW_VM* vm, NW_VCPU* vcpu, ULONG64 l2_gpa, ULONG64 exit_qual);
 
 /* VMX functions (vmx.c) */
 NTSTATUS NwVmxGlobalInit(void);

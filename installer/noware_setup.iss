@@ -1,21 +1,22 @@
 ; NoWare Workstation Inno Setup script (v2.8.0)
 ;
 ; Packages the REAL portable-suite payload produced by build_mingw.sh
-; (build-mingw\pkg-x64 / pkg-x86), including the cross-compiled ring-0
-; driver (driver\noware_hv.sys, UNSIGNED, not load-tested). Installing
-; the driver service is an UNCHECKED task; the installer never enables
-; test-signing or changes code-signing settings. WHPX and the XP SP3
-; edition are not in this installer (XP ships portable-only).
+; (build-mingw\pkg-x64 / pkg-x86), including:
+;   - Cross-compiled Ring-0 hypervisor driver (driver\noware_hv.sys with
+;     Intel VT-x/EPT + Nested VT-x + Shadow EPT02) installed & auto-started
+;     on boot (Admin install).
+;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)
+;     with Windows High-Performance Discrete GPU preference registration
+;     (HKCU\Software\Microsoft\DirectX\UserGpuPreferences -> GpuPreference=2).
+;   - Nested Virtualization defaults (enable_nested_virt=1) persisted to
+;     noware_defaults.cfg + HKCU\Software\NoWare\Defaults, plus an optional
+;     task to enable Windows Hypervisor Platform (WHPX) for Hyper-V coexistence.
 ;
 ; Compile (Inno Setup 6.7+ / 7.x):
 ;   ISCC /DArch=x64 installer\noware_setup.iss            -> Setup-x64 (admin)
 ;   ISCC /DArch=x86 installer\noware_setup.iss            -> Setup-x86 (admin)
 ;   ISCC /DArch=x64 /DPerUser installer\noware_setup.iss  -> Setup-x64-PerUser
 ;   ISCC /DArch=x86 /DPerUser installer\noware_setup.iss  -> Setup-x86-PerUser
-; PerUser installs to %LocalAppData%\Programs\NoWare with NO admin
-; (PrivilegesRequired=lowest); context menus are per-user (HKCU). The
-; driver files still ship in driver\, but installing the driver SERVICE
-; needs admin, so the per-user driver task explains and skips gracefully.
 #ifndef Arch
   #define Arch "x64"
 #endif
@@ -73,10 +74,13 @@ ArchitecturesAllowed=x86compatible
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Additional icons:"
 Name: "contextmenu"; Description: "Add 'Boot with NoWare' + 'Boot as Bare Metal with NoWare' context menus to all 15 supported formats (.iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox, .ova, .ovf, .nwvm)"; GroupDescription: "Integrations:"
 Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replacement (sets DOCKER_HOST for your user)"; GroupDescription: "Integrations:"; Flags: unchecked
+Name: "gpuaccel"; Description: "Enable Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL, 256 MB VRAM) and assign High-Performance discrete GPU in Windows Graphics Settings"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 / WHPX) by default for VMs"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 #ifdef PerUser
-Name: "driverinstall"; Description: "Install the NoWare ring-0 driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Integrations:"; Flags: unchecked
+Name: "driverinstall"; Description: "Install the NoWare Ring-0 hypervisor driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #else
-Name: "driverinstall"; Description: "Install and auto-start the NoWare ring-0 hypervisor driver service on boot (UNSIGNED unless self-signed; gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Integrations:"
+Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + Nested VT-x driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #endif
 
 [Files]
@@ -104,21 +108,44 @@ Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Fl
 Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "configure_accel.cmd"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Assign High-Performance discrete GPU (GpuPreference=2) in Windows Graphics Settings
+Root: HKCU; Subkey: "Software\Microsoft\DirectX\UserGpuPreferences"; ValueType: string; ValueName: "{app}\{#MyAppExeName}"; ValueData: "GpuPreference=2;"; Tasks: gpuaccel; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\DirectX\UserGpuPreferences"; ValueType: string; ValueName: "{app}\nowared.exe"; ValueData: "GpuPreference=2;"; Tasks: gpuaccel; Flags: uninsdeletevalue
+; Persist NoWare acceleration defaults for GUI & CLI first launch
+Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "enable_3d"; ValueData: "1"; Tasks: gpuaccel; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "enable_3d"; ValueData: "0"; Tasks: not gpuaccel; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "vram_mb"; ValueData: "256"; Tasks: gpuaccel; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "enable_nested_virt"; ValueData: "1"; Tasks: nestedvirt; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "enable_nested_virt"; ValueData: "0"; Tasks: not nestedvirt; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\NoWare Workstation v{#MyAppVersion} ({#Arch})"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\noware.ico"
+Name: "{group}\NoWare Hardware & Driver Status"; Filename: "{cmd}"; Parameters: "/k """"{app}\noware-cli.exe"" status"""; IconFilename: "{app}\assets\noware.ico"
 Name: "{group}\NoWare Live Hardware Boot Test Guide"; Filename: "{app}\docs\live-hardware.md"
 Name: "{autodesktop}\NoWare Workstation v{#MyAppVersion}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\noware.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_context_menu.cmd"""; Tasks: contextmenu; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_docker_replacement.cmd"""; Tasks: dockerreg; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 1 --gpu3d 1 --vram 256 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: nestedvirt and gpuaccel; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 1 --gpu3d 0 --vram 128 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: nestedvirt and (not gpuaccel); Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gpu3d 1 --vram 256 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: (not nestedvirt) and gpuaccel; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gpu3d 0 --vram 128 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: (not nestedvirt) and (not gpuaccel); Flags: runhidden waituntilterminated
 #ifdef PerUser
 Filename: "{cmd}"; Parameters: "/c echo Per-user install: the ring-0 driver service needs Administrator, so it was NOT installed. Driver files are in {app}\driver - run install_driver.cmd as Administrator later if you want it (UNSIGNED driver; see README). & pause"; Tasks: driverinstall; Flags: waituntilterminated
 #else
 Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --non-interactive"; Tasks: driverinstall; Flags: runhidden waituntilterminated
+Filename: "{sys}\dism.exe"; Parameters: "/Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart"; Tasks: whpxenable; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#MyAppVersion}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+#ifndef PerUser
 Filename: "{cmd}"; Parameters: "/c sc stop NoWareHV & sc delete NoWareHV & del /F /Q ""%SystemRoot%\System32\drivers\noware_hv.sys"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"
+#endif
+
+[UninstallDelete]
+Type: files; Name: "{app}\noware_defaults.cfg"

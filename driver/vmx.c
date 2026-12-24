@@ -473,7 +473,9 @@ static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN requ
     __vmx_vmwrite(VMCS_VM_ENTRY_CTLS, entry_ctls);
     __vmx_vmwrite(VMCS_EXCEPTION_BITMAP, 0);
     __vmx_vmwrite(VMCS_MSR_BITMAP, vcpu->msr_bitmap_pa);
-    __vmx_vmwrite(VMCS_EPT_POINTER, vm->eptp);
+    ULONG64 active_eptp = (vcpu->nested.in_l2 && vcpu->nested.shadow_ept_active && vcpu->nested.shadow_eptp)
+                        ? vcpu->nested.shadow_eptp : vm->eptp;
+    __vmx_vmwrite(VMCS_EPT_POINTER, active_eptp);
     if (proc2 & CPU_BASED2_ENABLE_VPID) {
         __vmx_vmwrite(VMCS_VPID, (ULONG64)(vm->vm_id * 32 + vcpu->vcpu_id + 1));
     }
@@ -626,8 +628,10 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
     NwProgramVmcsHostState();
     NwProgramVmcsControlsAndGuest(vm, vcpu, run->request_interrupt_window != 0);
 
-    /* Flush EPT context for this VM */
-    struct { ULONG64 eptp; ULONG64 zero; } invept_desc = { vm->eptp, 0 };
+    /* Flush EPT context for this VM (or Shadow EPT02 when resuming an L2 guest) */
+    ULONG64 flush_eptp = (vcpu->nested.in_l2 && vcpu->nested.shadow_ept_active && vcpu->nested.shadow_eptp)
+                       ? vcpu->nested.shadow_eptp : vm->eptp;
+    struct { ULONG64 eptp; ULONG64 zero; } invept_desc = { flush_eptp, 0 };
     NwAsmInvept(1, &invept_desc);
 
     BOOLEAN keep_running = TRUE;

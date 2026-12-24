@@ -98,7 +98,7 @@ build_arch() {
      "$out/noware-vboxmanage.exe" "$out/noware-mcp.exe" \
      "$out/noware-guest-agent.exe" "$out/noware-img.exe" \
      "$out/test_live_hardware.exe" "$out/test_devices.exe" "$pkg/"
-  cp README.md latest.txt register_context_menu.cmd register_docker_replacement.cmd "$pkg/"
+  cp README.md latest.txt register_context_menu.cmd register_docker_replacement.cmd installer/configure_accel.cmd "$pkg/"
   cp docs/live-hardware.md docs/roadmap.md docs/devices.md "$pkg/"
   if [ -f "build-mingw/driver-$arch/noware_hv.sys" ]; then
     mkdir -p "$pkg/driver"

@@ -138,6 +138,39 @@ float4 PSMain(PSIn i) : SV_TARGET {
 }
 )";
 
+const char* kSvgaBlitShaderHlsl = R"(
+cbuffer BlitCB : register(b0) {
+    float4 uv_rect; // (u0, v0, u_scale, v_scale)
+};
+Texture2D srcTex : register(t0);
+SamplerState linSamp : register(s0);
+struct VSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+VSOut BlitVS(uint vid : SV_VertexID) {
+    float2 quad[4] = {
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0)
+    };
+    float2 uvs[4] = {
+        float2(0.0, 0.0),
+        float2(1.0, 0.0),
+        float2(0.0, 1.0),
+        float2(1.0, 1.0)
+    };
+    VSOut o;
+    o.pos = float4(quad[vid], 0.0, 1.0);
+    o.uv  = uv_rect.xy + uvs[vid] * uv_rect.zw;
+    return o;
+}
+float4 BlitPS(VSOut i) : SV_TARGET {
+    return srcTex.Sample(linSamp, i.uv);
+}
+)";
+
 struct Vertex3D { float x, y, z, r, g, b; };
 struct Matrix4x4 { float m[16]; };
 
@@ -267,6 +300,12 @@ struct Svga3dPciDevice::Impl {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11VertexShader> blit_vs;
+    ComPtr<ID3D11PixelShader> blit_ps;
+    ComPtr<ID3D11SamplerState> blit_sampler;
+    ComPtr<ID3D11Buffer> blit_cb;
+    ComPtr<ID3D11Buffer> dyn_vb;
+    UINT dyn_vb_cap = 0;
     ComPtr<ID3D11Buffer> vb;
     ComPtr<ID3D11Buffer> ib;
     ComPtr<ID3D11Buffer> cb;
@@ -572,17 +611,49 @@ struct Svga3dPciDevice::Impl {
                     auto src_it = surfaces.find(body[0]);
                     auto dst_it = surfaces.find(body[3]);
                     if (src_it != surfaces.end() && dst_it != surfaces.end() &&
-                        src_it->second.tex && dst_it->second.tex &&
-                        src_it->second.dxgi_format == dst_it->second.dxgi_format) {
+                        src_it->second.tex && dst_it->second.tex) {
                         uint32_t sx = (body.size() >= 18) ? body[6] : 0;
                         uint32_t sy = (body.size() >= 18) ? body[7] : 0;
-                        uint32_t sw = (body.size() >= 18) ? body[9] : 0;
-                        uint32_t sh = (body.size() >= 18) ? body[10] : 0;
+                        uint32_t sw = (body.size() >= 18 && body[9] > 0) ? body[9] : src_it->second.width;
+                        uint32_t sh = (body.size() >= 18 && body[10] > 0) ? body[10] : src_it->second.height;
                         uint32_t dx = (body.size() >= 18) ? body[12] : 0;
                         uint32_t dy = (body.size() >= 18) ? body[13] : 0;
-                        CopyTextureSafe(dst_it->second.tex.Get(), dst_it->second.width, dst_it->second.height,
-                                        src_it->second.tex.Get(), src_it->second.width, src_it->second.height,
-                                        sx, sy, dx, dy, sw, sh);
+                        uint32_t dw = (body.size() >= 18 && body[15] > 0) ? body[15] : dst_it->second.width;
+                        uint32_t dh = (body.size() >= 18 && body[16] > 0) ? body[16] : dst_it->second.height;
+                        if (sw == dw && sh == dh && src_it->second.dxgi_format == dst_it->second.dxgi_format) {
+                            CopyTextureSafe(dst_it->second.tex.Get(), dst_it->second.width, dst_it->second.height,
+                                            src_it->second.tex.Get(), src_it->second.width, src_it->second.height,
+                                            sx, sy, dx, dy, sw, sh);
+                        } else if (src_it->second.srv && dst_it->second.rtv && blit_vs && blit_ps && blit_sampler && blit_cb) {
+                            // True GPU bilinear textured stretch-blit via HLSL shader
+                            float u0 = (float)sx / (float)std::max(1u, src_it->second.width);
+                            float v0 = (float)sy / (float)std::max(1u, src_it->second.height);
+                            float us = (float)sw / (float)std::max(1u, src_it->second.width);
+                            float vs_s = (float)sh / (float)std::max(1u, src_it->second.height);
+                            float rect[4] = { u0, v0, us, vs_s };
+                            ctx->UpdateSubresource(blit_cb.Get(), 0, nullptr, rect, 0, 0);
+                            ID3D11RenderTargetView* rtvs[] = { dst_it->second.rtv.Get() };
+                            ctx->OMSetRenderTargets(1, rtvs, nullptr);
+                            D3D11_VIEWPORT vp{ (float)dx, (float)dy, (float)dw, (float)dh, 0.0f, 1.0f };
+                            ctx->RSSetViewports(1, &vp);
+                            ID3D11ShaderResourceView* srvs[] = { src_it->second.srv.Get() };
+                            ID3D11SamplerState* samps[] = { blit_sampler.Get() };
+                            ID3D11Buffer* cbs[] = { blit_cb.Get() };
+                            ctx->IASetInputLayout(nullptr);
+                            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                            ctx->VSSetShader(blit_vs.Get(), nullptr, 0);
+                            ctx->VSSetConstantBuffers(0, 1, cbs);
+                            ctx->PSSetShader(blit_ps.Get(), nullptr, 0);
+                            ctx->PSSetShaderResources(0, 1, srvs);
+                            ctx->PSSetSamplers(0, 1, samps);
+                            ctx->Draw(4, 0);
+                            ID3D11ShaderResourceView* null_srv[] = { nullptr };
+                            ctx->PSSetShaderResources(0, 1, null_srv);
+                        } else if (src_it->second.dxgi_format == dst_it->second.dxgi_format) {
+                            CopyTextureSafe(dst_it->second.tex.Get(), dst_it->second.width, dst_it->second.height,
+                                            src_it->second.tex.Get(), src_it->second.width, src_it->second.height,
+                                            sx, sy, dx, dy, std::min(sw, dw), std::min(sh, dh));
+                        }
                     }
                 }
                 break;
@@ -712,9 +783,12 @@ struct Svga3dPciDevice::Impl {
                 }
                 break;
             case SVGA_3D_CMD_DRAW_PRIMITIVES: {
-                // Execute hardware-accelerated D3D11 draw on the bound context surface
+                // SVGA3dCmdDrawPrimitives: [0]=cid, [1]=numVertexDecls, [2]=numRanges,
+                // followed by SVGA3dVertexDecl[numVertexDecls] (7 DWORDs each) + SVGA3dPrimitiveRange[numRanges] (8 DWORDs each)
                 if (body.size() >= 3 && vs && ps && layout && vb && ib && cb) {
                     uint32_t cid = body[0];
+                    uint32_t num_decls = std::min<uint32_t>(body[1], 16u);
+                    uint32_t num_ranges = std::min<uint32_t>(body[2], 32u);
                     auto it = contexts.find(cid);
                     ID3D11RenderTargetView* target = rtv.Get();
                     ID3D11DepthStencilView* target_dsv = dsv.Get();
@@ -740,18 +814,77 @@ struct Svga3dPciDevice::Impl {
                         cbd.mvp = mvp;
                         cbd.time = 0.0f;
                         ctx->UpdateSubresource(cb.Get(), 0, nullptr, &cbd, 0, 0);
-                        UINT stride = sizeof(Vertex3D), offset = 0;
-                        ID3D11Buffer* vbs[] = { vb.Get() };
                         ID3D11Buffer* cbs[] = { cb.Get() };
                         ctx->IASetInputLayout(layout.Get());
-                        ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
-                        ctx->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
-                        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                         ctx->VSSetShader(vs.Get(), nullptr, 0);
                         ctx->VSSetConstantBuffers(0, 1, cbs);
                         ctx->PSSetShader(ps.Get(), nullptr, 0);
                         ctx->PSSetConstantBuffers(0, 1, cbs);
-                        ctx->DrawIndexed(36, 0, 0);
+
+                        // Check if guest supplied an actual SVGA3D_BUFFER vertex stream
+                        bool drew_guest = false;
+                        size_t decl_off = 3;
+                        size_t range_off = decl_off + (size_t)num_decls * 7;
+                        if (num_decls > 0 && num_ranges > 0 && body.size() >= range_off + 8) {
+                            uint32_t vb_sid = body[decl_off + 2]; // array.surfaceId
+                            uint32_t vb_off = body[decl_off + 3];
+                            uint32_t vb_stride = body[decl_off + 4];
+                            auto vbit = surfaces.find(vb_sid);
+                            if (vbit != surfaces.end() && vbit->second.is_buffer &&
+                                vb_stride >= sizeof(float) * 3 && vb_off < vbit->second.buf_data.size()) {
+                                const auto& raw = vbit->second.buf_data;
+                                uint32_t avail_verts = (uint32_t)((raw.size() - vb_off) / vb_stride);
+                                uint32_t prim_type = body[range_off + 0];
+                                uint32_t prim_count = std::min<uint32_t>(body[range_off + 1], 16384u);
+                                D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+                                uint32_t vert_count = prim_count * 3;
+                                if (prim_type == 1) { topo = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST; vert_count = prim_count; }
+                                else if (prim_type == 2) { topo = D3D11_PRIMITIVE_TOPOLOGY_LINELIST; vert_count = prim_count * 2; }
+                                else if (prim_type == 3) { topo = D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP; vert_count = prim_count + 1; }
+                                else if (prim_type == 5) { topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; vert_count = prim_count + 2; }
+                                vert_count = std::min(vert_count, avail_verts);
+                                if (vert_count > 0) {
+                                    std::vector<Vertex3D> verts(vert_count);
+                                    for (uint32_t vi = 0; vi < vert_count; ++vi) {
+                                        const uint8_t* p = raw.data() + vb_off + (size_t)vi * vb_stride;
+                                        std::memcpy(&verts[vi].x, p, 12);
+                                        if (vb_stride >= 24) {
+                                            std::memcpy(&verts[vi].r, p + 12, 12);
+                                        } else {
+                                            verts[vi].r = 0.85f; verts[vi].g = 0.90f; verts[vi].b = 1.0f;
+                                        }
+                                    }
+                                    UINT bytes = (UINT)(verts.size() * sizeof(Vertex3D));
+                                    if (!dyn_vb || bytes > dyn_vb_cap) {
+                                        UINT alloc_sz = std::max<UINT>(bytes, 65536u);
+                                        D3D11_BUFFER_DESC dbd{ alloc_sz, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+                                        if (SUCCEEDED(dev->CreateBuffer(&dbd, nullptr, &dyn_vb))) dyn_vb_cap = alloc_sz;
+                                    }
+                                    if (dyn_vb) {
+                                        D3D11_MAPPED_SUBRESOURCE mr{};
+                                        if (SUCCEEDED(ctx->Map(dyn_vb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) {
+                                            std::memcpy(mr.pData, verts.data(), bytes);
+                                            ctx->Unmap(dyn_vb.Get(), 0);
+                                            UINT stride = sizeof(Vertex3D), offset = 0;
+                                            ID3D11Buffer* vbs[] = { dyn_vb.Get() };
+                                            ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
+                                            ctx->IASetPrimitiveTopology(topo);
+                                            ctx->Draw(vert_count, 0);
+                                            drew_guest = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!drew_guest) {
+                            UINT stride = sizeof(Vertex3D), offset = 0;
+                            ID3D11Buffer* vbs[] = { vb.Get() };
+                            ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
+                            ctx->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
+                            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                            ctx->DrawIndexed(36, 0, 0);
+                        }
                     }
                 }
                 break;
@@ -761,8 +894,33 @@ struct Svga3dPciDevice::Impl {
                 if (!body.empty()) {
                     auto sit = surfaces.find(body[0]);
                     if (sit != surfaces.end() && sit->second.tex && shared_rt) {
-                        CopyTextureSafe(shared_rt.Get(), width, height,
-                                        sit->second.tex.Get(), sit->second.width, sit->second.height);
+                        if (sit->second.width == width && sit->second.height == height &&
+                            sit->second.dxgi_format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+                            ctx->CopyResource(shared_rt.Get(), sit->second.tex.Get());
+                        } else if (sit->second.srv && rtv && blit_vs && blit_ps && blit_sampler && blit_cb) {
+                            float rect[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+                            ctx->UpdateSubresource(blit_cb.Get(), 0, nullptr, rect, 0, 0);
+                            ID3D11RenderTargetView* rtvs[] = { rtv.Get() };
+                            ctx->OMSetRenderTargets(1, rtvs, nullptr);
+                            D3D11_VIEWPORT vp{ 0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f };
+                            ctx->RSSetViewports(1, &vp);
+                            ID3D11ShaderResourceView* srvs[] = { sit->second.srv.Get() };
+                            ID3D11SamplerState* samps[] = { blit_sampler.Get() };
+                            ID3D11Buffer* cbs[] = { blit_cb.Get() };
+                            ctx->IASetInputLayout(nullptr);
+                            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                            ctx->VSSetShader(blit_vs.Get(), nullptr, 0);
+                            ctx->VSSetConstantBuffers(0, 1, cbs);
+                            ctx->PSSetShader(blit_ps.Get(), nullptr, 0);
+                            ctx->PSSetShaderResources(0, 1, srvs);
+                            ctx->PSSetSamplers(0, 1, samps);
+                            ctx->Draw(4, 0);
+                            ID3D11ShaderResourceView* null_srv[] = { nullptr };
+                            ctx->PSSetShaderResources(0, 1, null_srv);
+                        } else {
+                            CopyTextureSafe(shared_rt.Get(), width, height,
+                                            sit->second.tex.Get(), sit->second.width, sit->second.height);
+                        }
                         ctx->Flush();
                         frames_presented.fetch_add(1, std::memory_order_relaxed);
                         if (fb) fb->SetSharedDxgiHandle(shared_handle, width, height, true);
@@ -942,7 +1100,27 @@ bool Svga3dPciDevice::InitHostD3D11() {
                     };
                     impl_->dev->CreateInputLayout(il, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &impl_->layout);
                 }
+                ComPtr<ID3DBlob> bvsb, bpsb;
+                if (SUCCEEDED(pCompile(kSvgaBlitShaderHlsl, std::strlen(kSvgaBlitShaderHlsl), "svga_blit.hlsl",
+                                       nullptr, nullptr, "BlitVS", "vs_4_0", 0, 0, &bvsb, &errb)) &&
+                    SUCCEEDED(pCompile(kSvgaBlitShaderHlsl, std::strlen(kSvgaBlitShaderHlsl), "svga_blit.hlsl",
+                                       nullptr, nullptr, "BlitPS", "ps_4_0", 0, 0, &bpsb, &errb)))
+                {
+                    impl_->dev->CreateVertexShader(bvsb->GetBufferPointer(), bvsb->GetBufferSize(), nullptr, &impl_->blit_vs);
+                    impl_->dev->CreatePixelShader(bpsb->GetBufferPointer(), bpsb->GetBufferSize(), nullptr, &impl_->blit_ps);
+                }
             }
+        }
+        {
+            D3D11_SAMPLER_DESC sd{};
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            impl_->dev->CreateSamplerState(&sd, &impl_->blit_sampler);
+            D3D11_BUFFER_DESC bcbd{ 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+            impl_->dev->CreateBuffer(&bcbd, nullptr, &impl_->blit_cb);
         }
 
         static const Vertex3D verts[8] = {

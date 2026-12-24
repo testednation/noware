@@ -1081,6 +1081,42 @@ static void TestVirtioGpu3d() {
           !snap.bgra_pixels.empty() && snap.bgra_pixels[0] == 0xFFFF0000u,
           "vgpu: RESOURCE_FLUSH presents cleared 3D surface to FramebufferHub");
     CHECK(gpu.FramesPresented() == 1, "vgpu: frame presentation counter incremented");
+
+    // 7. VIRGL SET_VERTEX_BUFFERS + DRAW_VBO renders a green triangle into res 1
+    create_3d(3); // vertex buffer resource (16x16x4 = 1024 bytes)
+    const uint64_t BACK3 = 0x60000;
+    struct TestVtx { float x, y, z, r, g, b; };
+    TestVtx tri[3] = {
+        { -0.9f, -0.9f, 0.0f, 0.0f, 1.0f, 0.0f },
+        {  0.9f, -0.9f, 0.0f, 0.0f, 1.0f, 0.0f },
+        {  0.0f,  0.9f, 0.0f, 0.0f, 1.0f, 0.0f },
+    };
+    mem.Write(BACK3, tri, sizeof(tri));
+    attach_backing(3, BACK3);
+    req.clear(); push_hdr(req, 0x0205 /* TRANSFER_TO_HOST_3D */, 1);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16); push_u32(req, 1);
+    push_u64(req, 0); push_u32(req, 3); push_u32(req, 0); push_u32(req, 0); push_u32(req, 0);
+    submit(req, resp);
+
+    virgl.clear();
+    // SET_VERTEX_BUFFERS: stride=24, offset=0, res_id=3
+    virgl.push_back(pkt(3, 0, 6 /* SET_VERTEX_BUFFERS */));
+    virgl.push_back(sizeof(TestVtx)); virgl.push_back(0); virgl.push_back(3);
+    // DRAW_VBO: start=0, count=3, mode=4 (TRIANGLES)
+    virgl.push_back(pkt(3, 0, 8 /* DRAW_VBO */));
+    virgl.push_back(0); virgl.push_back(3); virgl.push_back(4);
+    req.clear(); push_hdr(req, 0x0207 /* SUBMIT_3D */, 1);
+    push_u32(req, (uint32_t)(virgl.size() * 4)); push_u32(req, 0);
+    for (uint32_t w : virgl) push_u32(req, w);
+    submit(req, resp);
+
+    req.clear(); push_hdr(req, 0x0104 /* RESOURCE_FLUSH */);
+    push_u32(req, 0); push_u32(req, 0); push_u32(req, 16); push_u32(req, 16);
+    push_u32(req, 1); push_u32(req, 0);
+    submit(req, resp);
+    noware::gpu::DisplaySurface snap2{};
+    CHECK(fb.Snapshot(snap2, snap.generation) && snap2.bgra_pixels[8 * 16 + 8] == 0xFF00FF00u,
+          "vgpu: VirGL DRAW_VBO rasterizes green 3D triangle into center of framebuffer");
 }
 
 // ------------------------------------------------------------------ Nested VT-x ABI & Config

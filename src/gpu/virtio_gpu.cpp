@@ -138,12 +138,19 @@ struct VgpuResource {
 #endif
 };
 
+struct VirglVertexBuf {
+    uint32_t stride = 0;
+    uint32_t offset = 0;
+    uint32_t res_id = 0;
+};
+
 struct VirglContext {
     uint32_t ctx_id = 0;
     std::string name;
     std::unordered_set<uint32_t> attached_resources;
     std::unordered_map<uint32_t, uint32_t> surface_to_res; // VirGL surface handle -> resource_id
     std::vector<uint32_t> bound_cbuf_res;
+    std::vector<VirglVertexBuf> vertex_bufs;
     uint32_t bound_zsbuf_res = 0;
     float viewport_scale[3] = { 512.0f, 384.0f, 0.5f };
     float viewport_trans[3] = { 512.0f, 384.0f, 0.5f };
@@ -466,11 +473,93 @@ struct VirtioGpuDevice::Impl {
                     }
                     break;
                 }
+                case VIRGL_CCMD_SET_VERTEX_BUFFERS: {
+                    // Each vertex buffer entry is 3 DWORDs: [stride, offset, res_id]
+                    c.vertex_bufs.clear();
+                    for (uint32_t i = 0; i + 2 < len && c.vertex_bufs.size() < 16; i += 3) {
+                        c.vertex_bufs.push_back({ payload[i], payload[i + 1], payload[i + 2] });
+                    }
+                    break;
+                }
+                case VIRGL_CCMD_DRAW_VBO: {
+                    // payload: [0]=start, [1]=count, [2]=mode (4=TRIANGLES), [3]=indexed, ...
+                    if (len >= 3 && !c.bound_cbuf_res.empty() && !c.vertex_bufs.empty()) {
+                        uint32_t start = payload[0];
+                        uint32_t count = std::min<uint32_t>(payload[1], 16384u);
+                        const auto& vb = c.vertex_bufs[0];
+                        auto vbit = resources.find(vb.res_id);
+                        if (vbit != resources.end() && vb.stride >= 12) {
+                            const uint8_t* vbytes = reinterpret_cast<const uint8_t*>(vbit->second.pixels.data());
+                            size_t vtotal = vbit->second.pixels.size() * 4;
+                            struct Vtx { float x, y, r, g, b; };
+                            auto load_vtx = [&](uint32_t idx, uint32_t rt_w, uint32_t rt_h, Vtx& out) -> bool {
+                                size_t off = (size_t)vb.offset + (size_t)idx * vb.stride;
+                                if (off + 12 > vtotal) return false;
+                                float pos[3]{};
+                                std::memcpy(pos, vbytes + off, 12);
+                                // Convert NDC [-1..1] to pixel coordinates
+                                out.x = (pos[0] * 0.5f + 0.5f) * (float)rt_w;
+                                out.y = (0.5f - pos[1] * 0.5f) * (float)rt_h;
+                                if (vb.stride >= 24 && off + 24 <= vtotal) {
+                                    float col[3]{};
+                                    std::memcpy(col, vbytes + off + 12, 12);
+                                    out.r = col[0]; out.g = col[1]; out.b = col[2];
+                                } else {
+                                    out.r = 0.2f; out.g = 0.85f; out.b = 1.0f;
+                                }
+                                return true;
+                            };
+
+                            for (uint32_t rid : c.bound_cbuf_res) {
+                                auto rtit = resources.find(rid);
+                                if (rtit == resources.end()) continue;
+                                auto& rt = rtit->second;
+                                for (uint32_t t = 0; t + 2 < count; t += 3) {
+                                    Vtx v0{}, v1{}, v2{};
+                                    if (!load_vtx(start + t, rt.width, rt.height, v0) ||
+                                        !load_vtx(start + t + 1, rt.width, rt.height, v1) ||
+                                        !load_vtx(start + t + 2, rt.width, rt.height, v2)) break;
+
+                                    auto edge = [](float ax, float ay, float bx, float by, float px, float py) {
+                                        return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+                                    };
+                                    float area = edge(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+                                    if (std::fabs(area) < 1e-5f) continue;
+
+                                    int min_x = std::max(0, (int)std::floor(std::min({ v0.x, v1.x, v2.x })));
+                                    int max_x = std::min((int)rt.width - 1, (int)std::ceil(std::max({ v0.x, v1.x, v2.x })));
+                                    int min_y = std::max(0, (int)std::floor(std::min({ v0.y, v1.y, v2.y })));
+                                    int max_y = std::min((int)rt.height - 1, (int)std::ceil(std::max({ v0.y, v1.y, v2.y })));
+                                    float inv_area = 1.0f / area;
+
+                                    for (int py = min_y; py <= max_y; ++py) {
+                                        for (int px = min_x; px <= max_x; ++px) {
+                                            float fx = px + 0.5f, fy = py + 0.5f;
+                                            float w0 = edge(v1.x, v1.y, v2.x, v2.y, fx, fy) * inv_area;
+                                            float w1 = edge(v2.x, v2.y, v0.x, v0.y, fx, fy) * inv_area;
+                                            float w2 = edge(v0.x, v0.y, v1.x, v1.y, fx, fy) * inv_area;
+                                            if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) {
+                                                float r = w0 * v0.r + w1 * v1.r + w2 * v2.r;
+                                                float g = w0 * v0.g + w1 * v1.g + w2 * v2.g;
+                                                float b = w0 * v0.b + w1 * v1.b + w2 * v2.b;
+                                                rt.pixels[(size_t)py * rt.width + px] = FloatRgbaToBgra8(r, g, b, 1.0f);
+                                            }
+                                        }
+                                    }
+                                }
+#ifdef _WIN32
+                                if (EnsureResourceTexture(rt)) {
+                                    ctx->UpdateSubresource(rt.d3d_tex.Get(), 0, nullptr, rt.pixels.data(), rt.width * 4, 0);
+                                }
+#endif
+                            }
+                        }
+                    }
+                    break;
+                }
                 case VIRGL_CCMD_NOP:
                 case VIRGL_CCMD_BIND_OBJECT:
-                case VIRGL_CCMD_SET_VERTEX_BUFFERS:
                 case VIRGL_CCMD_SET_SCISSOR_STATE:
-                case VIRGL_CCMD_DRAW_VBO:
                 default:
                     break;
             }

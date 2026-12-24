@@ -75,11 +75,13 @@ void NwNestedVmxInitVcpu(NW_VCPU* vcpu) {
         *(PULONG32)vcpu->nested.vmcs02_va = g_nw.vmx_revision_id;
         vcpu->nested.vmcs02_pa = (ULONG64)MmGetPhysicalAddress(vcpu->nested.vmcs02_va).QuadPart;
     }
+    (void)NwShadowEptInit(&vcpu->nested);
 #endif
 }
 
 void NwNestedVmxDestroyVcpu(NW_VCPU* vcpu) {
     if (!vcpu) return;
+    NwShadowEptDestroy(&vcpu->nested);
     if (vcpu->nested.vmcs02_va) {
         MmFreeContiguousMemory(vcpu->nested.vmcs02_va);
         vcpu->nested.vmcs02_va = NULL;
@@ -505,18 +507,32 @@ static BOOLEAN NwEnterL2Guest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN is_resume) {
         return FALSE;
     }
 
+    /* Enable Shadow EPT02 when L1 enables EPT for L2 with a valid EPT12 root */
+    BOOLEAN want_shadow_ept = ((n->vmcs12.cpu_based_ctls2 & CPU_BASED2_ENABLE_EPT) != 0)
+                           && ((n->vmcs12.ept_pointer & 0x000FFFFFFFFFF000ULL) != 0)
+                           && (n->shadow_eptp != 0);
+    if (want_shadow_ept) {
+        if (n->cached_ept12_ptr != n->vmcs12.ept_pointer) {
+            NwShadowEptFlush(n);
+            n->cached_ept12_ptr = n->vmcs12.ept_pointer;
+        }
+        n->shadow_ept_active = TRUE;
+    } else {
+        n->shadow_ept_active = FALSE;
+    }
+
     /* Load L2 guest architectural state from VMCS12 into vcpu scratch + VMCS02 */
     vcpu->cached_sregs = n->vmcs12.guest_sregs;
     vcpu->guest_rip    = n->vmcs12.guest_rip;
     vcpu->guest_rsp    = n->vmcs12.guest_rsp;
     vcpu->guest_rflags = n->vmcs12.guest_rflags | 0x2ULL;
 
-    NwProgramVmcsHostStatePublic();
-    NwProgramVmcsControlsAndGuestPublic(vm, vcpu, FALSE);
-
     n->vmcs12.launched = 1;
     n->in_l2 = TRUE;
     vcpu->gprs.launched = 0;
+
+    NwProgramVmcsHostStatePublic();
+    NwProgramVmcsControlsAndGuestPublic(vm, vcpu, FALSE);
     return TRUE;
 }
 
@@ -527,6 +543,15 @@ BOOLEAN NwNestedReflectL2Exit(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, UL
     /* External interrupts belong to L0 Windows scheduler; let L0 handle and resume L2 on next Run */
     if (basic_reason == VMX_EXIT_EXTERNAL_INTERRUPT) {
         return FALSE;
+    }
+
+    /* Shadow EPT02 demand paging: resolve valid EPT12 -> EPT01 translations transparently without exiting to L1 */
+    if (basic_reason == VMX_EXIT_EPT_VIOLATION && n->shadow_ept_active) {
+        size_t l2_gpa = 0;
+        __vmx_vmread(VMCS_GUEST_PHYS_ADDR, &l2_gpa);
+        if (NwShadowEptHandleViolation(vm, vcpu, (ULONG64)l2_gpa, qual)) {
+            return TRUE; /* Stay in L2 on VMCS02 and re-execute the faulting L2 instruction! */
+        }
     }
 
     /* Save L2 guest state back into VMCS12 */
@@ -547,6 +572,7 @@ BOOLEAN NwNestedReflectL2Exit(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_reason, UL
     /* Tear down VMCS02 and switch hardware back to L1 VMCS01 */
     __vmx_vmclear(&n->vmcs02_pa);
     n->in_l2 = FALSE;
+    n->shadow_ept_active = FALSE;
 
     __vmx_vmclear(&vcpu->vmcs_pa);
     __vmx_vmptrld(&vcpu->vmcs_pa);
@@ -773,6 +799,9 @@ BOOLEAN NwNestedHandleVmxInstruction(NW_VM* vm, NW_VCPU* vcpu, ULONG32 basic_rea
             if (!n->vmxon_active) {
                 NwVmxFailInvalid(vcpu);
             } else {
+                if (basic_reason == VMX_EXIT_INVEPT) {
+                    NwShadowEptFlush(n);
+                }
                 struct { ULONG64 eptp; ULONG64 zero; } desc = { vm->eptp, 0 };
                 NwAsmInvept(1, &desc);
                 NwVmxSucceed(vcpu);

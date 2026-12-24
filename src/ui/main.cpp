@@ -480,6 +480,7 @@ void InitDefaultVms() {
     }
 
     for (auto& vm : g_app.vms) {
+        noware::features::ApplyInstallerDefaults(vm->config);
         noware::parity::LoadSnapshotTree(vm->config.id, vm->snap_tree);
     }
 }

@@ -120,5 +120,6 @@ std::wstring GetNoWareDataRoot();
 bool SaveVmProfileFile(const std::wstring& path, const VmConfig& cfg, std::string* err = nullptr);
 bool LoadVmProfileFile(const std::wstring& path, VmConfig& out_cfg, std::string* err = nullptr);
 std::vector<VmConfig> LoadAllSavedVmProfiles();
+void ApplyInstallerDefaults(VmConfig& cfg);
 
 } // namespace noware::features

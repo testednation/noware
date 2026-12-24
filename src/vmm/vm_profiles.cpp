@@ -149,4 +149,41 @@ std::vector<VmConfig> LoadAllSavedVmProfiles() {
     return out;
 }
 
+void ApplyInstallerDefaults(VmConfig& cfg) {
+    // 1. Read user-level registry defaults written by Inno Setup (HKCU\Software\NoWare\Defaults)
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\NoWare\\Defaults", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        auto read_dw = [&](const wchar_t* name, DWORD& out_val) -> bool {
+            DWORD type = 0, sz = sizeof(DWORD);
+            return RegQueryValueExW(hkey, name, nullptr, &type, reinterpret_cast<LPBYTE>(&out_val), &sz) == ERROR_SUCCESS
+                && type == REG_DWORD;
+        };
+        DWORD dw = 0;
+        if (read_dw(L"enable_nested_virt", dw)) cfg.enable_nested_virt = (dw != 0);
+        if (read_dw(L"enable_3d", dw))          cfg.enable_3d = (dw != 0);
+        if (read_dw(L"vram_mb", dw) && dw >= 32 && dw <= 1024) cfg.vram_mb = (uint32_t)dw;
+        RegCloseKey(hkey);
+    }
+
+    // 2. Portable/install-directory override file written by configure_accel.cmd
+    fs::path cfg_path = fs::path(GetExeDir()) / L"noware_defaults.cfg";
+    std::ifstream f{cfg_path};
+    if (!f) return;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        if (!v.empty() && v.back() == '\r') v.pop_back();
+        if (k == "enable_nested_virt") cfg.enable_nested_virt = (v == "1" || v == "true");
+        else if (k == "enable_3d")     cfg.enable_3d = (v == "1" || v == "true");
+        else if (k == "vram_mb") {
+            int mb = std::atoi(v.c_str());
+            if (mb >= 32 && mb <= 1024) cfg.vram_mb = (uint32_t)mb;
+        }
+    }
+}
+
 } // namespace noware::features
