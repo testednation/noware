@@ -44,8 +44,14 @@ NW_KM_INLINE PVOID NwAllocZeroedNonPaged(SIZE_T size, ULONG tag) {
 #if defined(_MSC_VER)
 #define NwCli() _disable()
 #define NwSti() _enable()
+#define NwReadMsr(msr) __readmsr(msr)
+#define NwWriteMsr(msr, val) __writemsr((msr), (val))
 #endif
 #if !defined(_MSC_VER)
+#if !defined(__has_builtin)
+#define __has_builtin(x) 0
+#endif
+#if !__has_builtin(__cpuidex)
 NW_KM_INLINE void __cpuidex(int regs[4], int leaf, int subleaf) {
 #if defined(__x86_64__)
     __asm__ volatile("cpuid" : "=a"(regs[0]), "=b"(regs[1]), "=c"(regs[2]), "=d"(regs[3])
@@ -56,6 +62,7 @@ NW_KM_INLINE void __cpuidex(int regs[4], int leaf, int subleaf) {
                      : "a"(leaf), "c"(subleaf));
 #endif
 }
+#endif
 /* ---- VMX intrinsics (clang/mingw) ---- */
 #if defined(__x86_64__)
 typedef ULONG64 NW_NATURAL;
@@ -104,6 +111,16 @@ NW_KM_INLINE void NwCli(void) { __asm__ volatile("cli" ::: "memory"); }
 NW_KM_INLINE void NwSti(void) { __asm__ volatile("sti" ::: "memory"); }
 NW_KM_INLINE void __writecr2(ULONG64 value) {
     __asm__ volatile("mov %0, %%cr2" ::"r"((NW_NATURAL)value) : "memory");
+}
+NW_KM_INLINE ULONG64 NwReadMsr(ULONG32 msr) {
+    ULONG32 lo = 0, hi = 0;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((ULONG64)hi << 32) | (ULONG64)lo;
+}
+NW_KM_INLINE void NwWriteMsr(ULONG32 msr, ULONG64 val) {
+    ULONG32 lo = (ULONG32)(val & 0xFFFFFFFFu);
+    ULONG32 hi = (ULONG32)(val >> 32);
+    __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory");
 }
 #endif /* !_MSC_VER */
 

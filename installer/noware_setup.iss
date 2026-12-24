@@ -76,7 +76,7 @@ Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replac
 #ifdef PerUser
 Name: "driverinstall"; Description: "Install the NoWare ring-0 driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Integrations:"; Flags: unchecked
 #else
-Name: "driverinstall"; Description: "Install the NoWare ring-0 hypervisor driver service (UNSIGNED, not load-tested - 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; see README)"; GroupDescription: "Integrations:"; Flags: unchecked
+Name: "driverinstall"; Description: "Install and auto-start the NoWare ring-0 hypervisor driver service on boot (UNSIGNED unless self-signed; gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Integrations:"
 #endif
 
 [Files]
@@ -99,6 +99,7 @@ Source: "..\assets\noware.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\noware_hv.sys"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\noware_hv.inf"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\install_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "{#PayloadDir}\driver\install_autostart.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
@@ -115,9 +116,9 @@ Filename: "{cmd}"; Parameters: "/c ""{app}\register_docker_replacement.cmd"""; T
 #ifdef PerUser
 Filename: "{cmd}"; Parameters: "/c echo Per-user install: the ring-0 driver service needs Administrator, so it was NOT installed. Driver files are in {app}\driver - run install_driver.cmd as Administrator later if you want it (UNSIGNED driver; see README). & pause"; Tasks: driverinstall; Flags: waituntilterminated
 #else
-Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"""; Tasks: driverinstall; Flags: waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --non-interactive"; Tasks: driverinstall; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#MyAppVersion}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/c sc stop NoWareHV & sc delete NoWareHV"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"
+Filename: "{cmd}"; Parameters: "/c sc stop NoWareHV & sc delete NoWareHV & del /F /Q ""%SystemRoot%\System32\drivers\noware_hv.sys"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"

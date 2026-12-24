@@ -1,15 +1,15 @@
 #include "noware_hv.h"
 
 static ULONG32 NwAdjustControls(ULONG32 desired, ULONG32 msr_index) {
-    ULONG64 msr = __readmsr(msr_index);
+    ULONG64 msr = NwReadMsr(msr_index);
     ULONG32 allowed0 = (ULONG32)(msr & 0xFFFFFFFFULL);
     ULONG32 allowed1 = (ULONG32)(msr >> 32);
     return (desired | allowed0) & allowed1;
 }
 
-static ULONG64 NwGetSegmentBaseFromGdt(ULONG64 gdt_base, USHORT selector) {
+static ULONG64 NwGetSegmentBaseFromGdt(ULONG64 gdt_base, USHORT gdt_limit, USHORT selector) {
     USHORT idx = selector & 0xFFF8u;
-    if (idx == 0) return 0;
+    if (idx == 0 || (ULONG32)idx + 7u > (ULONG32)gdt_limit) return 0;
     PUCHAR desc = (PUCHAR)(ULONG_PTR)(gdt_base + idx);
     ULONG64 base = (ULONG64)desc[2]
                  | ((ULONG64)desc[3] << 8)
@@ -17,8 +17,10 @@ static ULONG64 NwGetSegmentBaseFromGdt(ULONG64 gdt_base, USHORT selector) {
                  | ((ULONG64)desc[7] << 24);
     /* System descriptors (S=0, e.g. 64-bit TSS/LDT) are 16 bytes wide */
     if ((desc[5] & 0x10u) == 0) {
-        ULONG64 hi = *(PULONG32)(desc + 8);
-        base |= (hi << 32);
+        if ((ULONG32)idx + 15u <= (ULONG32)gdt_limit) {
+            ULONG64 hi = *(PULONG32)(desc + 8);
+            base |= (hi << 32);
+        }
     }
     return base;
 }
@@ -94,13 +96,55 @@ static void NwInitDefaultSregs(struct nw_sregs* sr) {
     sr->apic_base = 0xFEE00900ULL;
 }
 
+#if !defined(__i386__) && !defined(_M_IX86)
+static BOOLEAN NwReadMsrSafe(ULONG32 msr, ULONG64* out_val) {
+    BOOLEAN ok = TRUE;
+    ULONG64 val = 0;
+    __try {
+        val = NwReadMsr(msr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = FALSE;
+    }
+    if (ok && out_val) *out_val = val;
+    return ok;
+}
+
+static BOOLEAN NwWriteMsrSafe(ULONG32 msr, ULONG64 val) {
+    BOOLEAN ok = TRUE;
+    __try {
+        NwWriteMsr(msr, val);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = FALSE;
+    }
+    return ok;
+}
+
 static BOOLEAN NwEnableVmxOnCurrentCpu(NW_CPU_STATE* cpu) {
-    ULONG64 feat = __readmsr(IA32_FEATURE_CONTROL);
+    /* If CR4.VMXE is already set, another hypervisor (e.g. Hyper-V) owns VMX on this CPU! */
+    ULONG64 orig_cr4 = __readcr4();
+    if ((orig_cr4 & (1ULL << 13)) != 0) {
+        return FALSE;
+    }
+
+    ULONG64 feat = 0;
+    if (!NwReadMsrSafe(IA32_FEATURE_CONTROL, &feat)) {
+        return FALSE;
+    }
     if ((feat & 1ULL) == 0) {
         /* Unlocked: enable VMX outside SMX and lock */
-        __writemsr(IA32_FEATURE_CONTROL, feat | 0x5ULL);
+        if (!NwWriteMsrSafe(IA32_FEATURE_CONTROL, feat | 0x5ULL)) {
+            return FALSE;
+        }
     } else if ((feat & 4ULL) == 0) {
         return FALSE; /* BIOS locked VMX disabled */
+    }
+
+    ULONG64 cr0_f0 = 0, cr0_f1 = 0, cr4_f0 = 0, cr4_f1 = 0;
+    if (!NwReadMsrSafe(IA32_VMX_CR0_FIXED0, &cr0_f0) ||
+        !NwReadMsrSafe(IA32_VMX_CR0_FIXED1, &cr0_f1) ||
+        !NwReadMsrSafe(IA32_VMX_CR4_FIXED0, &cr4_f0) ||
+        !NwReadMsrSafe(IA32_VMX_CR4_FIXED1, &cr4_f1)) {
+        return FALSE;
     }
 
     PHYSICAL_ADDRESS low = { 0 }, high, align = { 0 };
@@ -111,26 +155,27 @@ static BOOLEAN NwEnableVmxOnCurrentCpu(NW_CPU_STATE* cpu) {
     *(PULONG32)cpu->vmxon_va = g_nw.vmx_revision_id;
     cpu->vmxon_pa = (ULONG64)MmGetPhysicalAddress(cpu->vmxon_va).QuadPart;
 
-    /* Adjust CR0 & CR4 fixed bits required for VMXON */
-    ULONG64 cr0 = __readcr0();
-    cr0 |= __readmsr(IA32_VMX_CR0_FIXED0);
-    cr0 &= __readmsr(IA32_VMX_CR0_FIXED1);
+    /* Adjust CR0 & CR4 fixed bits required for VMXON; save originals for rollback */
+    ULONG64 orig_cr0 = __readcr0();
+    ULONG64 cr0 = (orig_cr0 | cr0_f0) & cr0_f1;
     __writecr0(cr0);
 
-    ULONG64 cr4 = __readcr4();
-    cr4 |= (1ULL << 13); /* CR4.VMXE */
-    cr4 |= __readmsr(IA32_VMX_CR4_FIXED0);
-    cr4 &= __readmsr(IA32_VMX_CR4_FIXED1);
+    ULONG64 cr4 = ((orig_cr4 | (1ULL << 13)) | cr4_f0) & cr4_f1;
     __writecr4(cr4);
 
     if (__vmx_on(&cpu->vmxon_pa) != 0) {
+        /* Restore original CR4/CR0 so CR4.VMXE is not left dangling */
+        __writecr4(orig_cr4);
+        __writecr0(orig_cr0);
         MmFreeContiguousMemory(cpu->vmxon_va);
         cpu->vmxon_va = NULL;
+        cpu->vmxon_pa = 0;
         return FALSE;
     }
     cpu->vmx_enabled = TRUE;
     return TRUE;
 }
+#endif
 
 NTSTATUS NwVmxGlobalInit(void) {
 #if defined(__i386__) || defined(_M_IX86)
@@ -151,11 +196,16 @@ NTSTATUS NwVmxGlobalInit(void) {
         return STATUS_SUCCESS;
     }
 
-    ULONG64 vmx_basic = __readmsr(IA32_VMX_BASIC);
+    ULONG64 vmx_basic = 0, proc2_cap = 0;
+    if (!NwReadMsrSafe(IA32_VMX_BASIC, &vmx_basic) ||
+        !NwReadMsrSafe(IA32_VMX_PROCBASED_CTLS2, &proc2_cap)) {
+        g_nw.vmx_supported = FALSE;
+        g_nw.capabilities = 0;
+        return STATUS_SUCCESS;
+    }
     g_nw.vmx_revision_id = (ULONG32)(vmx_basic & 0x7FFFFFFFu);
     g_nw.capabilities = NW_CAP_VTX;
 
-    ULONG64 proc2_cap = __readmsr(IA32_VMX_PROCBASED_CTLS2);
     ULONG32 proc2_allowed1 = (ULONG32)(proc2_cap >> 32);
     if (proc2_allowed1 & CPU_BASED2_ENABLE_EPT)         g_nw.capabilities |= NW_CAP_EPT;
     if (proc2_allowed1 & CPU_BASED2_UNRESTRICTED_GUEST) g_nw.capabilities |= NW_CAP_UNRESTRICTED_GUEST;
@@ -170,7 +220,6 @@ NTSTATUS NwVmxGlobalInit(void) {
     g_nw.cpu_count = NwCpuCount();
     g_nw.cpus = (NW_CPU_STATE*)NwAllocZeroedNonPaged(sizeof(NW_CPU_STATE) * g_nw.cpu_count, NW_POOL_TAG);
     if (!g_nw.cpus) return STATUS_INSUFFICIENT_RESOURCES;
-    RtlZeroMemory(g_nw.cpus, sizeof(NW_CPU_STATE) * g_nw.cpu_count);
 
     for (ULONG32 i = 0; i < g_nw.cpu_count; ++i) {
         NW_AFF_PREV prev;
@@ -178,8 +227,12 @@ NTSTATUS NwVmxGlobalInit(void) {
         BOOLEAN ok = NwEnableVmxOnCurrentCpu(&g_nw.cpus[i]);
         NwUnpinCpu(&prev);
         if (!ok) {
+            /* Graceful passive fallback on auto-start (e.g. Hyper-V active or BIOS locked VT-x off):
+             * roll back any CPUs already enabled, expose caps = 0, and let user-mode fall back to WHPX/Soft-x86. */
             NwVmxGlobalShutdown();
-            return STATUS_HV_OPERATION_FAILED;
+            g_nw.capabilities = 0;
+            g_nw.vmx_supported = FALSE;
+            return STATUS_SUCCESS;
         }
     }
 
@@ -193,14 +246,18 @@ void NwVmxGlobalShutdown(void) {
     for (ULONG32 i = 0; i < g_nw.cpu_count; ++i) {
         if (!g_nw.cpus[i].vmx_enabled) continue;
         NW_AFF_PREV prev;
+        BOOLEAN disabled = FALSE;
         if (NwPinToCpu(i, &prev)) {
             __vmx_off();
             __writecr4(__readcr4() & ~(ULONG64)(1ULL << 13));
             NwUnpinCpu(&prev);
+            disabled = TRUE;
         }
-        if (g_nw.cpus[i].vmxon_va) {
+        /* Never free VMXON region if VMXOFF could not execute on that CPU */
+        if (disabled && g_nw.cpus[i].vmxon_va) {
             MmFreeContiguousMemory(g_nw.cpus[i].vmxon_va);
             g_nw.cpus[i].vmxon_va = NULL;
+            g_nw.cpus[i].vmxon_pa = 0;
         }
         g_nw.cpus[i].vmx_enabled = FALSE;
     }
@@ -211,8 +268,13 @@ void NwVmxGlobalShutdown(void) {
 
 NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     if (vcpu_id >= NW_MAX_VCPUS) return STATUS_INVALID_PARAMETER;
+
+    ExAcquireFastMutex(&vm->lock);
     NW_VCPU* v = &vm->vcpus[vcpu_id];
-    if (v->active) return STATUS_ALREADY_REGISTERED;
+    if (v->active) {
+        ExReleaseFastMutex(&vm->lock);
+        return STATUS_ALREADY_REGISTERED;
+    }
 
     RtlZeroMemory(v, sizeof(*v));
     ExInitializeFastMutex(&v->lock);
@@ -221,17 +283,19 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     high.QuadPart = -1LL;
     v->vmcs_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
     v->msr_bitmap_va = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, low, high, align, MmCached);
-    v->guest_fx_va = NwAllocZeroedNonPaged(512, NW_POOL_TAG);
-    v->host_fx_va  = NwAllocZeroedNonPaged(512, NW_POOL_TAG);
-    if (!v->vmcs_va || !v->msr_bitmap_va || !v->guest_fx_va || !v->host_fx_va) {
-        if (v->vmcs_va) MmFreeContiguousMemory(v->vmcs_va);
-        if (v->msr_bitmap_va) MmFreeContiguousMemory(v->msr_bitmap_va);
-        if (v->guest_fx_va) ExFreePoolWithTag(v->guest_fx_va, NW_POOL_TAG);
-        if (v->host_fx_va) ExFreePoolWithTag(v->host_fx_va, NW_POOL_TAG);
+    /* Allocate +16 bytes so FXSAVE64/FXRSTOR64 buffers are strictly 16-byte aligned even under Driver Verifier */
+    v->guest_fx_raw = NwAllocZeroedNonPaged(512 + 16, NW_POOL_TAG);
+    v->host_fx_raw  = NwAllocZeroedNonPaged(512 + 16, NW_POOL_TAG);
+    if (!v->vmcs_va || !v->msr_bitmap_va || !v->guest_fx_raw || !v->host_fx_raw) {
+        if (v->vmcs_va) { MmFreeContiguousMemory(v->vmcs_va); v->vmcs_va = NULL; }
+        if (v->msr_bitmap_va) { MmFreeContiguousMemory(v->msr_bitmap_va); v->msr_bitmap_va = NULL; }
+        if (v->guest_fx_raw) { ExFreePoolWithTag(v->guest_fx_raw, NW_POOL_TAG); v->guest_fx_raw = NULL; }
+        if (v->host_fx_raw) { ExFreePoolWithTag(v->host_fx_raw, NW_POOL_TAG); v->host_fx_raw = NULL; }
+        ExReleaseFastMutex(&vm->lock);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    RtlZeroMemory(v->guest_fx_va, 512);
-    RtlZeroMemory(v->host_fx_va, 512);
+    v->guest_fx_va = (PVOID)(((ULONG_PTR)v->guest_fx_raw + 15u) & ~(ULONG_PTR)15u);
+    v->host_fx_va  = (PVOID)(((ULONG_PTR)v->host_fx_raw + 15u) & ~(ULONG_PTR)15u);
     *(PUSHORT)((PUCHAR)v->guest_fx_va + 0)   = 0x037Fu; /* Default x87 FCW */
     *(PULONG32)((PUCHAR)v->guest_fx_va + 24) = 0x1F80u; /* Default SSE MXCSR */
 
@@ -251,6 +315,7 @@ NTSTATUS NwVcpuInit(NW_VM* vm, ULONG32 vcpu_id) {
     v->guest_pat = 0x0007040600070406ULL;
     NwInitDefaultSregs(&v->cached_sregs);
     v->active = TRUE;
+    ExReleaseFastMutex(&vm->lock);
     return STATUS_SUCCESS;
 }
 
@@ -259,17 +324,21 @@ void NwVcpuDestroy(NW_VCPU* vcpu) {
     if (vcpu->vmcs_va) {
         MmFreeContiguousMemory(vcpu->vmcs_va);
         vcpu->vmcs_va = NULL;
+        vcpu->vmcs_pa = 0;
     }
     if (vcpu->msr_bitmap_va) {
         MmFreeContiguousMemory(vcpu->msr_bitmap_va);
         vcpu->msr_bitmap_va = NULL;
+        vcpu->msr_bitmap_pa = 0;
     }
-    if (vcpu->guest_fx_va) {
-        ExFreePoolWithTag(vcpu->guest_fx_va, NW_POOL_TAG);
+    if (vcpu->guest_fx_raw) {
+        ExFreePoolWithTag(vcpu->guest_fx_raw, NW_POOL_TAG);
+        vcpu->guest_fx_raw = NULL;
         vcpu->guest_fx_va = NULL;
     }
-    if (vcpu->host_fx_va) {
-        ExFreePoolWithTag(vcpu->host_fx_va, NW_POOL_TAG);
+    if (vcpu->host_fx_raw) {
+        ExFreePoolWithTag(vcpu->host_fx_raw, NW_POOL_TAG);
+        vcpu->host_fx_raw = NULL;
         vcpu->host_fx_va = NULL;
     }
     vcpu->active = FALSE;
@@ -344,20 +413,20 @@ static void NwProgramVmcsHostState(void) {
     __vmx_vmwrite(VMCS_HOST_CR0, __readcr0());
     __vmx_vmwrite(VMCS_HOST_CR3, __readcr3());
     __vmx_vmwrite(VMCS_HOST_CR4, __readcr4());
-    __vmx_vmwrite(VMCS_HOST_FS_BASE, __readmsr(IA32_FS_BASE));
-    __vmx_vmwrite(VMCS_HOST_GS_BASE, __readmsr(IA32_GS_BASE));
-    __vmx_vmwrite(VMCS_HOST_TR_BASE, NwGetSegmentBaseFromGdt(gdtr.base, tr));
+    __vmx_vmwrite(VMCS_HOST_FS_BASE, NwReadMsr(IA32_FS_BASE));
+    __vmx_vmwrite(VMCS_HOST_GS_BASE, NwReadMsr(IA32_GS_BASE));
+    __vmx_vmwrite(VMCS_HOST_TR_BASE, NwGetSegmentBaseFromGdt(gdtr.base, gdtr.limit, tr));
     __vmx_vmwrite(VMCS_HOST_GDTR_BASE, gdtr.base);
     __vmx_vmwrite(VMCS_HOST_IDTR_BASE, idtr.base);
 
-    __vmx_vmwrite(VMCS_HOST_SYSENTER_CS, __readmsr(IA32_SYSENTER_CS));
-    __vmx_vmwrite(VMCS_HOST_SYSENTER_ESP, __readmsr(IA32_SYSENTER_ESP));
-    __vmx_vmwrite(VMCS_HOST_SYSENTER_EIP, __readmsr(IA32_SYSENTER_EIP));
-    __vmx_vmwrite(VMCS_HOST_IA32_EFER, __readmsr(IA32_EFER));
+    __vmx_vmwrite(VMCS_HOST_SYSENTER_CS, NwReadMsr(IA32_SYSENTER_CS));
+    __vmx_vmwrite(VMCS_HOST_SYSENTER_ESP, NwReadMsr(IA32_SYSENTER_ESP));
+    __vmx_vmwrite(VMCS_HOST_SYSENTER_EIP, NwReadMsr(IA32_SYSENTER_EIP));
+    __vmx_vmwrite(VMCS_HOST_IA32_EFER, NwReadMsr(IA32_EFER));
 }
 
 static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN request_irq_win) {
-    ULONG64 vmx_basic = __readmsr(IA32_VMX_BASIC);
+    ULONG64 vmx_basic = NwReadMsr(IA32_VMX_BASIC);
     BOOLEAN use_true = (vmx_basic & (1ULL << 55)) != 0;
 
     ULONG32 pin = NwAdjustControls(
@@ -407,15 +476,15 @@ static void NwProgramVmcsControlsAndGuest(NW_VM* vm, NW_VCPU* vcpu, BOOLEAN requ
     }
 
     /* Guest CR0/CR4 fixed-bit handling (with Unrestricted Guest, PE & PG may be 0!) */
-    ULONG64 cr0_fixed0 = __readmsr(IA32_VMX_CR0_FIXED0);
-    ULONG64 cr0_fixed1 = __readmsr(IA32_VMX_CR0_FIXED1);
+    ULONG64 cr0_fixed0 = NwReadMsr(IA32_VMX_CR0_FIXED0);
+    ULONG64 cr0_fixed1 = NwReadMsr(IA32_VMX_CR0_FIXED1);
     if (proc2 & CPU_BASED2_UNRESTRICTED_GUEST) {
         cr0_fixed0 &= ~0x80000001ULL; /* Allow PE=0 and PG=0 */
     }
     ULONG64 guest_cr0 = (vcpu->cached_sregs.cr0 | cr0_fixed0) & cr0_fixed1;
 
-    ULONG64 cr4_fixed0 = __readmsr(IA32_VMX_CR4_FIXED0);
-    ULONG64 cr4_fixed1 = __readmsr(IA32_VMX_CR4_FIXED1);
+    ULONG64 cr4_fixed0 = NwReadMsr(IA32_VMX_CR4_FIXED0);
+    ULONG64 cr4_fixed1 = NwReadMsr(IA32_VMX_CR4_FIXED1);
     ULONG64 guest_cr4 = (vcpu->cached_sregs.cr4 | cr4_fixed0) & cr4_fixed1;
 
     __vmx_vmwrite(VMCS_CR0_GUEST_HOST_MASK, 0);
@@ -523,7 +592,10 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
 
     /* Pin thread to current logical CPU and raise to DISPATCH_LEVEL so VMCS is never preempted */
     NW_AFF_PREV prev;
-    NwPinToCpu(NwCurrentCpuIndex(), &prev);
+    if (!NwPinToCpu(NwCurrentCpuIndex(), &prev)) {
+        ExReleaseFastMutex(&vcpu->lock);
+        return STATUS_HV_OPERATION_FAILED;
+    }
 
     KIRQL old_irql = PASSIVE_LEVEL;
     KeRaiseIrql(DISPATCH_LEVEL, &old_irql);
@@ -555,11 +627,11 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
          * SYSCALL MSRs, FXSAVE64 FPU/XMM, GDTR/IDTR) with interrupts disabled across VM-Entry/Exit! */
         NwCli();
         ULONG64 host_cr2   = __readcr2();
-        ULONG64 host_kgs   = __readmsr(IA32_KERNEL_GS_BASE);
-        ULONG64 host_star  = __readmsr(IA32_STAR);
-        ULONG64 host_lstar = __readmsr(IA32_LSTAR);
-        ULONG64 host_cstar = __readmsr(IA32_CSTAR);
-        ULONG64 host_fmask = __readmsr(IA32_FMASK);
+        ULONG64 host_kgs   = NwReadMsr(IA32_KERNEL_GS_BASE);
+        ULONG64 host_star  = NwReadMsr(IA32_STAR);
+        ULONG64 host_lstar = NwReadMsr(IA32_LSTAR);
+        ULONG64 host_cstar = NwReadMsr(IA32_CSTAR);
+        ULONG64 host_fmask = NwReadMsr(IA32_FMASK);
         NwAsmFxSave(vcpu->host_fx_va);
 
         /* NOTE: Physical CR8 (Local APIC TPR) is NEVER written with guest CR8!
@@ -567,27 +639,27 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
          * guest MOV CR8, 15 (HIGH_LEVEL) can NEVER block host clock interrupts! */
         NwAsmFxRstor(vcpu->guest_fx_va);
         __writecr2(vcpu->guest_cr2);
-        __writemsr(IA32_KERNEL_GS_BASE, vcpu->guest_kernel_gs_base);
-        __writemsr(IA32_STAR,  vcpu->guest_star);
-        __writemsr(IA32_LSTAR, vcpu->guest_lstar);
-        __writemsr(IA32_CSTAR, vcpu->guest_cstar);
-        __writemsr(IA32_FMASK, vcpu->guest_fmask);
+        NwWriteMsr(IA32_KERNEL_GS_BASE, vcpu->guest_kernel_gs_base);
+        NwWriteMsr(IA32_STAR,  vcpu->guest_star);
+        NwWriteMsr(IA32_LSTAR, vcpu->guest_lstar);
+        NwWriteMsr(IA32_CSTAR, vcpu->guest_cstar);
+        NwWriteMsr(IA32_FMASK, vcpu->guest_fmask);
 
         ULONG64 rc = NwAsmVmxRun(&vcpu->gprs);
 
         /* Save guest non-VMCS state & restore exact host CPU state BEFORE re-enabling interrupts */
         vcpu->guest_cr2 = __readcr2();
-        vcpu->guest_kernel_gs_base = __readmsr(IA32_KERNEL_GS_BASE);
+        vcpu->guest_kernel_gs_base = NwReadMsr(IA32_KERNEL_GS_BASE);
         NwAsmFxSave(vcpu->guest_fx_va);
 
         NwAsmLgdt(&saved_gdtr);
         NwAsmLidt(&saved_idtr);
         __writecr2(host_cr2);
-        __writemsr(IA32_KERNEL_GS_BASE, host_kgs);
-        __writemsr(IA32_STAR,  host_star);
-        __writemsr(IA32_LSTAR, host_lstar);
-        __writemsr(IA32_CSTAR, host_cstar);
-        __writemsr(IA32_FMASK, host_fmask);
+        NwWriteMsr(IA32_KERNEL_GS_BASE, host_kgs);
+        NwWriteMsr(IA32_STAR,  host_star);
+        NwWriteMsr(IA32_LSTAR, host_lstar);
+        NwWriteMsr(IA32_CSTAR, host_cstar);
+        NwWriteMsr(IA32_FMASK, host_fmask);
         NwAsmFxRstor(vcpu->host_fx_va);
         NwSti();
 
@@ -609,7 +681,7 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
 
         /* Keep VM_ENTRY_IA32E_MODE synchronized whenever guest transitions 32-bit <-> 64-bit */
         {
-            ULONG64 vmx_basic_cur = __readmsr(IA32_VMX_BASIC);
+            ULONG64 vmx_basic_cur = NwReadMsr(IA32_VMX_BASIC);
             BOOLEAN use_true_cur = (vmx_basic_cur & (1ULL << 55)) != 0;
             BOOLEAN lm = ((vcpu->cached_sregs.efer & (1ULL << 10)) != 0)
                       || (((vcpu->cached_sregs.efer & (1ULL << 8)) != 0) && ((vcpu->cached_sregs.cr0 & (1ULL << 31)) != 0));
@@ -691,8 +763,8 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                 if (cr_num == 4 && ac_type == 0) {
                     /* MOV CR4, reg: preserve hidden host VMXE bit while updating guest shadow */
                     ULONG64 val = *gpr & ~(1ULL << 13);
-                    ULONG64 cr4_f0 = __readmsr(IA32_VMX_CR4_FIXED0);
-                    ULONG64 cr4_f1 = __readmsr(IA32_VMX_CR4_FIXED1);
+                    ULONG64 cr4_f0 = NwReadMsr(IA32_VMX_CR4_FIXED0);
+                    ULONG64 cr4_f1 = NwReadMsr(IA32_VMX_CR4_FIXED1);
                     vcpu->cached_sregs.cr4 = val;
                     __vmx_vmwrite(VMCS_CR4_READ_SHADOW, val);
                     __vmx_vmwrite(VMCS_GUEST_CR4, (val | cr4_f0) & cr4_f1);
@@ -700,8 +772,8 @@ NTSTATUS NwVcpuRun(NW_VM* vm, NW_VCPU* vcpu, struct nw_run_vcpu* run) {
                     *gpr = vcpu->cached_sregs.cr4;
                     if (gpr_idx == 4) __vmx_vmwrite(VMCS_GUEST_RSP, vcpu->guest_rsp);
                 } else if (cr_num == 0 && ac_type == 0) {
-                    ULONG64 cr0_f0 = __readmsr(IA32_VMX_CR0_FIXED0) & ~0x80000001ULL;
-                    ULONG64 cr0_f1 = __readmsr(IA32_VMX_CR0_FIXED1);
+                    ULONG64 cr0_f0 = NwReadMsr(IA32_VMX_CR0_FIXED0) & ~0x80000001ULL;
+                    ULONG64 cr0_f1 = NwReadMsr(IA32_VMX_CR0_FIXED1);
                     vcpu->cached_sregs.cr0 = *gpr;
                     __vmx_vmwrite(VMCS_CR0_READ_SHADOW, *gpr);
                     __vmx_vmwrite(VMCS_GUEST_CR0, (*gpr | cr0_f0) & cr0_f1);

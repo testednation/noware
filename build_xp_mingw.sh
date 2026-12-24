@@ -39,6 +39,7 @@ cp "$out/NoWare-XP.exe" "$out/noware-img-xp.exe" "$pkg/"
 if [ -f build-mingw/driver-x86/noware_hv.sys ]; then
   cp build-mingw/driver-x86/noware_hv.sys build-mingw/driver-x86/noware_hv.inf \
      build-mingw/driver-x86/install_driver.cmd \
+     build-mingw/driver-x86/install_autostart.cmd \
      build-mingw/driver-x86/uninstall_driver.cmd \
      build-mingw/driver-x86/driver_ctl.cmd "$pkg/driver/"
 fi

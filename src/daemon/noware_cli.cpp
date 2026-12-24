@@ -62,7 +62,8 @@ static void PrintUsage() {
         "                       write JSON+txt report, exit code per verdict (0=pass,\n"
         "                       19=golden/regression, 20=secure-boot-violation, 2=usage).\n"
         "                       Strict/mirror/win11 enforce Secure Boot at the pre-boot\n"
-        "                       gate; --profile bios boots MBR/El Torito via legacy BIOS.\n");
+        "                       gate; --profile bios boots MBR/El Torito via legacy BIOS.\n"
+        "  driver [status|start] Check or auto-start/register the NoWareHV Ring-0 driver.\n");
 }
 
 
@@ -1163,18 +1164,48 @@ int wmain(int argc, wchar_t** argv) {
         nw_caps_info c{};
         bool r0 = noware::accel::IsNowareDriverAvailable(&c);
         bool wh = noware::accel::IsWhpxAvailable();
-        std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : %s", r0 ? "ACTIVE" : "Not loaded");
         if (r0) {
-            std::printf(" (API v%u, caps=0x%llX: %s%s%s%s, max_vcpus=%u)",
+            std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : ACTIVE (API v%u, caps=0x%llX: %s%s%s%s, max_vcpus=%u)",
                 c.api_version, (unsigned long long)c.capabilities,
                 (c.capabilities & NW_CAP_VTX) ? "VT-x " : "",
                 (c.capabilities & NW_CAP_EPT) ? "EPT " : "",
                 (c.capabilities & NW_CAP_UNRESTRICTED_GUEST) ? "UG " : "",
                 (c.capabilities & NW_CAP_VPID) ? "VPID" : "",
                 c.max_vcpus);
+        } else if (c.api_version != 0) {
+            std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : LOADED (passive mode: VT-x/EPT unavailable or Hyper-V active)");
+        } else {
+            std::printf("NoWare Ring-0 Driver (\\\\.\\NoWareHV) : Not loaded");
         }
         std::printf("\nWindows Hypervisor Platform (WHPX)  : %s\n", wh ? "AVAILABLE" : "Unavailable (Hyper-V Off)");
         return 0;
+    }
+
+    if (cmd == L"driver") {
+        std::wstring sub = (argc >= 3) ? argv[2] : L"start";
+        if (sub == L"status") {
+            nw_caps_info c{};
+            bool r0 = noware::accel::IsNowareDriverAvailable(&c);
+            if (r0) {
+                std::printf("NoWareHV Ring-0 driver: ACTIVE (API v%u, caps=0x%llX, max_vcpus=%u)\n",
+                    c.api_version, (unsigned long long)c.capabilities, c.max_vcpus);
+                return 0;
+            }
+            if (c.api_version != 0) {
+                std::printf("NoWareHV Ring-0 driver: LOADED in passive mode (VT-x/EPT unavailable or Hyper-V active)\n");
+                return 1;
+            }
+            std::printf("NoWareHV Ring-0 driver: NOT RUNNING\n");
+            return 1;
+        }
+        if (sub == L"start" || sub == L"autostart") {
+            std::string detail;
+            bool ok = noware::accel::EnsureNowareDriverRunning(&detail);
+            std::printf("%s\n", detail.c_str());
+            return ok ? 0 : 1;
+        }
+        std::fprintf(stderr, "Usage: noware-cli driver [status|start|autostart]\n");
+        return 2;
     }
 
     if (cmd == L"list-disks") return CmdListDisks();

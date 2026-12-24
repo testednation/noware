@@ -2,10 +2,79 @@
 #include <windows.h>
 #include "noware/accelerator.h"
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
 
 namespace noware::accel {
 
 namespace {
+
+bool ProbeNowareDevice(nw_caps_info* out_caps, bool* out_device_open = nullptr) {
+    if (out_device_open) *out_device_open = false;
+    HANDLE h = CreateFileW(NOWARE_HV_USER_PATH, GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    if (out_device_open) *out_device_open = true;
+    nw_caps_info c{};
+    DWORD ret = 0;
+    bool ok = DeviceIoControl(h, IOCTL_NW_CHECK_CAPS, nullptr, 0, &c, sizeof(c), &ret, nullptr) != FALSE;
+    CloseHandle(h);
+    if (ok && out_caps) *out_caps = c;
+    return ok && c.api_version == NOWARE_HV_API_VERSION && (c.capabilities & NW_CAP_EPT) != 0;
+}
+
+std::wstring FindBundledDriverPath() {
+    wchar_t exe[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring dir(exe, n);
+    size_t sl = dir.find_last_of(L"\\/");
+    if (sl != std::wstring::npos) dir.resize(sl);
+
+    const std::wstring candidates[] = {
+        dir + L"\\driver\\noware_hv.sys",
+        dir + L"\\noware_hv.sys",
+        dir + L"\\..\\driver\\noware_hv.sys"
+    };
+    for (const auto& p : candidates) {
+        DWORD attr = GetFileAttributesW(p.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return p;
+        }
+    }
+    return L"";
+}
+
+bool WaitForServiceState(SC_HANDLE svc, DWORD desired_state, DWORD timeout_ms) {
+    SERVICE_STATUS st{};
+    DWORD waited = 0;
+    while (waited < timeout_ms) {
+        if (!QueryServiceStatus(svc, &st)) return false;
+        if (st.dwCurrentState == desired_state) return true;
+        if (desired_state == SERVICE_RUNNING && st.dwCurrentState == SERVICE_STOPPED) return false;
+        Sleep(100);
+        waited += 100;
+    }
+    return QueryServiceStatus(svc, &st) && st.dwCurrentState == desired_state;
+}
+
+std::string DescribeDriverStartError(DWORD gle) {
+    if (gle == ERROR_INVALID_IMAGE_HASH || gle == 577) {
+        return "Blocked by Driver Signature Enforcement / Secure Boot (error 577; unsigned driver)";
+    }
+    if (gle == ERROR_ACCESS_DENIED) {
+        return "Administrator privileges required to install or start NoWareHV service (error 5)";
+    }
+    if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) {
+        return "Driver binary noware_hv.sys not found at registered service path (error " + std::to_string(gle) + ")";
+    }
+    if (gle == ERROR_SERVICE_MARKED_FOR_DELETE) {
+        return "NoWareHV service is pending deletion; retry shortly or reboot (error 1072)";
+    }
+    return "StartService(NoWareHV) failed (error " + std::to_string(gle) + ")";
+}
 
 class NowareRing0Vcpu final : public IVcpu {
 public:
@@ -110,12 +179,30 @@ public:
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hdev_ == INVALID_HANDLE_VALUE) {
-            if (err) *err = "Cannot open \\\\.\\NoWareHV (" + std::to_string(GetLastError()) + ")";
-            return false;
+            // Automatically try starting the NoWareHV service once per process if it isn't running yet
+            static std::once_flag s_auto_start_once;
+            std::string auto_detail;
+            std::call_once(s_auto_start_once, [&]() {
+                EnsureNowareDriverRunning(&auto_detail);
+            });
+            hdev_ = CreateFileW(NOWARE_HV_USER_PATH, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hdev_ == INVALID_HANDLE_VALUE) {
+                if (err) {
+                    *err = "Cannot open \\\\.\\NoWareHV (" + std::to_string(GetLastError()) + ")";
+                    if (!auto_detail.empty()) *err += " - " + auto_detail;
+                }
+                return false;
+            }
         }
         DWORD ret = 0;
         if (!DeviceIoControl(hdev_, IOCTL_NW_CHECK_CAPS, nullptr, 0, &caps_, sizeof(caps_), &ret, nullptr)) {
             if (err) *err = "IOCTL_NW_CHECK_CAPS failed";
+            return false;
+        }
+        if ((caps_.capabilities & NW_CAP_EPT) == 0) {
+            if (err) *err = "NoWareHV loaded in passive mode (VT-x/EPT unavailable or Hyper-V active)";
             return false;
         }
         nw_create_vm_out vm_out{};
@@ -168,16 +255,139 @@ private:
 } // namespace
 
 bool IsNowareDriverAvailable(nw_caps_info* out_caps) {
-    HANDLE h = CreateFileW(NOWARE_HV_USER_PATH, GENERIC_READ | GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    nw_caps_info c{};
-    DWORD ret = 0;
-    bool ok = DeviceIoControl(h, IOCTL_NW_CHECK_CAPS, nullptr, 0, &c, sizeof(c), &ret, nullptr) != FALSE;
-    CloseHandle(h);
-    if (ok && out_caps) *out_caps = c;
-    return ok;
+    return ProbeNowareDevice(out_caps, nullptr);
+}
+
+bool EnsureNowareDriverRunning(std::string* out_detail) {
+    nw_caps_info caps{};
+    bool dev_open = false;
+    if (ProbeNowareDevice(&caps, &dev_open)) {
+        if (out_detail) *out_detail = "NoWareHV Ring-0 VT-x/EPT driver is running.";
+        return true;
+    }
+    if (dev_open) {
+        if (out_detail) {
+            *out_detail = "NoWareHV driver is loaded in passive mode (VT-x/EPT unavailable or Hyper-V active).";
+        }
+        return false;
+    }
+
+    // Try SCM with full admin rights first (allows creating/upgrading service to SERVICE_AUTO_START);
+    // fall back to SC_MANAGER_CONNECT if running non-elevated.
+    bool can_create = true;
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
+    if (!scm) {
+        can_create = false;
+        scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    }
+    if (!scm) {
+        if (out_detail) *out_detail = DescribeDriverStartError(GetLastError());
+        return false;
+    }
+
+    SC_HANDLE svc = OpenServiceW(scm, L"NoWareHV",
+                                 SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG);
+    if (!svc) {
+        svc = OpenServiceW(scm, L"NoWareHV", SERVICE_START | SERVICE_QUERY_STATUS);
+    }
+
+    if (svc) {
+        // Upgrade existing service from DEMAND_START to AUTO_START whenever permitted
+        DWORD needed = 0;
+        QueryServiceConfigW(svc, nullptr, 0, &needed);
+        if (needed > 0) {
+            std::vector<BYTE> cfg_buf(needed);
+            auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(cfg_buf.data());
+            if (QueryServiceConfigW(svc, cfg, needed, &needed) && cfg->dwStartType == SERVICE_DEMAND_START) {
+                ChangeServiceConfigW(svc, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
+                                     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            }
+        }
+    } else if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) {
+        std::wstring bundled = FindBundledDriverPath();
+        if (bundled.empty()) {
+            CloseServiceHandle(scm);
+            if (out_detail) *out_detail = "NoWareHV service not installed and driver\\noware_hv.sys was not found.";
+            return false;
+        }
+        if (!can_create) {
+            CloseServiceHandle(scm);
+            if (out_detail) *out_detail = "Administrator privileges required to install NoWareHV service.";
+            return false;
+        }
+
+        // Copy to %SystemRoot%\System32\drivers\noware_hv.sys so boot auto-start works independently of app folder
+        std::wstring bin_path = bundled;
+        wchar_t win_dir[MAX_PATH]{};
+        UINT wlen = GetWindowsDirectoryW(win_dir, MAX_PATH);
+        if (wlen > 0 && wlen < MAX_PATH - 32) {
+            std::wstring target = std::wstring(win_dir, wlen) + L"\\System32\\drivers\\noware_hv.sys";
+            if (CopyFileW(bundled.c_str(), target.c_str(), FALSE)) {
+                bin_path = target;
+            }
+        }
+
+        svc = CreateServiceW(
+            scm,
+            L"NoWareHV",
+            L"NoWareHV Ring-0 Hypervisor Driver",
+            SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG,
+            SERVICE_KERNEL_DRIVER,
+            SERVICE_AUTO_START,
+            SERVICE_ERROR_NORMAL,
+            bin_path.c_str(),
+            nullptr, nullptr, nullptr, nullptr, nullptr);
+        if (!svc) {
+            DWORD gle = GetLastError();
+            CloseServiceHandle(scm);
+            if (out_detail) *out_detail = "CreateService(NoWareHV) failed (error " + std::to_string(gle) + ")";
+            return false;
+        }
+    } else {
+        DWORD gle = GetLastError();
+        CloseServiceHandle(scm);
+        if (out_detail) *out_detail = DescribeDriverStartError(gle);
+        return false;
+    }
+
+    SERVICE_STATUS st{};
+    if (QueryServiceStatus(svc, &st) && st.dwCurrentState == SERVICE_STOP_PENDING) {
+        WaitForServiceState(svc, SERVICE_STOPPED, 2000);
+    }
+
+    bool started = true;
+    DWORD start_err = 0;
+    if (!QueryServiceStatus(svc, &st) || st.dwCurrentState != SERVICE_RUNNING) {
+        if (!StartServiceW(svc, 0, nullptr)) {
+            start_err = GetLastError();
+            if (start_err != ERROR_SERVICE_ALREADY_RUNNING) {
+                started = false;
+            }
+        } else {
+            WaitForServiceState(svc, SERVICE_RUNNING, 3000);
+        }
+    }
+
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+
+    if (!started) {
+        if (out_detail) *out_detail = DescribeDriverStartError(start_err);
+        return false;
+    }
+
+    if (ProbeNowareDevice(&caps, &dev_open)) {
+        if (out_detail) *out_detail = "NoWareHV Ring-0 VT-x/EPT driver started automatically.";
+        return true;
+    }
+    if (dev_open) {
+        if (out_detail) {
+            *out_detail = "NoWareHV started in passive mode (VT-x/EPT unavailable or Hyper-V active).";
+        }
+        return false;
+    }
+    if (out_detail) *out_detail = "NoWareHV service started but \\\\.\\NoWareHV device did not respond.";
+    return false;
 }
 
 std::unique_ptr<IVmAccel> CreateNowareRing0Accelerator(std::string* err) {

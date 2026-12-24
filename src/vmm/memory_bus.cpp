@@ -23,6 +23,11 @@ void AddressSpace::Unregister(uint64_t base) {
         [base](const BusRegion& r) { return r.base == base; }), regions_.end());
 }
 
+void AddressSpace::Clear() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    regions_.clear();
+}
+
 bool AddressSpace::Read(uint64_t addr, uint32_t size, uint64_t& out_val) const {
     std::lock_guard<std::mutex> lk(mtx_);
     for (const auto& r : regions_) {

@@ -67,7 +67,7 @@ lib /nologo /MACHINE:X86 /OUT:build\x86\noware_vmm.lib build\x86\obj\vmm\*.obj b
 
 echo.
 echo === [3/4] Building 32-bit x86 nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
-set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib"
+set "COMMON_LIBS86=build\x86\noware_vmm.lib build\x86\noware_accel.lib build\x86\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib advapi32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
    /Fe:build\x86\nowared.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^

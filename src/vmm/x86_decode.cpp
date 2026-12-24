@@ -31,12 +31,16 @@ uint64_t ReadRegSized(nw_regs& r, int idx, uint32_t size) {
     return v;
 }
 
+constexpr size_t kMaxInsnBytes = 16;
+
 size_t ModRmExtraBytes(const uint8_t* insn, size_t pos) {
+    if (pos >= kMaxInsnBytes) return kMaxInsnBytes + 1;
     uint8_t modrm = insn[pos++];
     uint8_t mod = (modrm >> 6) & 3;
     uint8_t rm = modrm & 7;
     if (mod == 3) return pos;
     if (rm == 4) {
+        if (pos >= kMaxInsnBytes) return kMaxInsnBytes + 1;
         uint8_t sib = insn[pos++];
         if (mod == 0 && (sib & 7) == 5) pos += 4;
     }
@@ -72,6 +76,7 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
         }
     }
 
+    if (pos >= kMaxInsnBytes) return false;
     bool rex_w = (rex & 0x08) != 0;
     bool rex_r = (rex & 0x04) != 0;
     uint32_t default_sz = rex_w ? 8 : (op_size_16 ? 2 : 4);
@@ -80,9 +85,11 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
 
     // 0x88: MOV r/m8, r8 | 0x89: MOV r/m, r
     if (op == 0x88 || op == 0x89) {
+        if (pos >= kMaxInsnBytes) return false;
         uint32_t sz = (op == 0x88) ? 1 : default_sz;
         int reg = ((insn[pos] >> 3) & 7) | (rex_r ? 8 : 0);
         size_t len = ModRmExtraBytes(insn, pos);
+        if (len > kMaxInsnBytes) return false;
         uint64_t val = ReadRegSized(regs, reg, sz);
         mmio.Write(gpa, sz, val);
         regs.rip += len;
@@ -91,9 +98,11 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
 
     // 0x8A: MOV r8, r/m8 | 0x8B: MOV r, r/m
     if (op == 0x8A || op == 0x8B) {
+        if (pos >= kMaxInsnBytes) return false;
         uint32_t sz = (op == 0x8A) ? 1 : default_sz;
         int reg = ((insn[pos] >> 3) & 7) | (rex_r ? 8 : 0);
         size_t len = ModRmExtraBytes(insn, pos);
+        if (len > kMaxInsnBytes) return false;
         uint64_t val = 0;
         mmio.Read(gpa, sz, val);
         WriteRegSized(regs, reg, sz, val);
@@ -105,6 +114,7 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
     if (op == 0xC6 || op == 0xC7) {
         uint32_t sz = (op == 0xC6) ? 1 : (op_size_16 ? 2 : 4);
         size_t imm_pos = ModRmExtraBytes(insn, pos);
+        if (imm_pos > kMaxInsnBytes || sz > kMaxInsnBytes - imm_pos) return false;
         uint64_t imm = 0;
         std::memcpy(&imm, insn + imm_pos, sz);
         mmio.Write(gpa, rex_w ? 8 : sz, imm);
@@ -113,11 +123,13 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
     }
 
     // 0x0F 0xB6 / 0x0F 0xB7: MOVZX r, r/m8 / r/m16
-    if (op == 0x0F && (insn[pos] == 0xB6 || insn[pos] == 0xB7)) {
+    if (op == 0x0F && pos < kMaxInsnBytes && (insn[pos] == 0xB6 || insn[pos] == 0xB7)) {
         uint32_t src_sz = (insn[pos] == 0xB6) ? 1 : 2;
         pos++;
+        if (pos >= kMaxInsnBytes) return false;
         int reg = ((insn[pos] >> 3) & 7) | (rex_r ? 8 : 0);
         size_t len = ModRmExtraBytes(insn, pos);
+        if (len > kMaxInsnBytes) return false;
         uint64_t val = 0;
         mmio.Read(gpa, src_sz, val);
         WriteRegSized(regs, reg, default_sz, val);
@@ -141,10 +153,12 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
 
     // 0x80 / 0x81 / 0x83: ALU r/m, imm (OR/AND/XOR/CMP on MMIO)
     if (op == 0x80 || op == 0x81 || op == 0x83) {
+        if (pos >= kMaxInsnBytes) return false;
         uint32_t sz = (op == 0x80) ? 1 : default_sz;
         int alu_op = (insn[pos] >> 3) & 7;
         size_t imm_pos = ModRmExtraBytes(insn, pos);
         uint32_t imm_sz = (op == 0x80 || op == 0x83) ? 1 : (op_size_16 ? 2 : 4);
+        if (imm_pos > kMaxInsnBytes || imm_sz > kMaxInsnBytes - imm_pos) return false;
         int64_t imm = 0;
         if (imm_sz == 1) imm = (int8_t)insn[imm_pos];
         else if (imm_sz == 2) { int16_t v; std::memcpy(&v, insn + imm_pos, 2); imm = v; }
@@ -170,10 +184,12 @@ bool EmulateMmioInstruction(accel::IVcpu& vcpu, const nw_run_vcpu& run, const Ad
 
     // 0xF6 / 0xF7: TEST r/m, imm
     if (op == 0xF6 || op == 0xF7) {
+        if (pos >= kMaxInsnBytes) return false;
         uint32_t sz = (op == 0xF6) ? 1 : default_sz;
         int sub = (insn[pos] >> 3) & 7;
         size_t imm_pos = ModRmExtraBytes(insn, pos);
         uint32_t imm_sz = (sub == 0 || sub == 1) ? ((op == 0xF6) ? 1 : (op_size_16 ? 2 : 4)) : 0;
+        if (imm_pos > kMaxInsnBytes || imm_sz > kMaxInsnBytes - imm_pos) return false;
         uint64_t imm = 0;
         if (imm_sz) std::memcpy(&imm, insn + imm_pos, imm_sz);
         uint64_t val = 0;

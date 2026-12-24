@@ -2,24 +2,63 @@
 
 NW_GLOBAL g_nw;
 
-static NW_VM* NwLookupVm(ULONG32 vm_id, PFILE_OBJECT owner) {
+static NW_VM* NwAcquireVm(ULONG32 vm_id, PFILE_OBJECT owner) {
     if (vm_id == 0 || vm_id > NW_MAX_VMS) return NULL;
+    ExAcquireFastMutex(&g_nw.vm_table_lock);
     NW_VM* vm = &g_nw.vms[vm_id - 1];
-    if (!vm->active) return NULL;
-    if (owner && vm->owner_file != owner) return NULL;
+    if (!vm->active || vm->destroying || (owner && vm->owner_file != owner)) {
+        ExReleaseFastMutex(&g_nw.vm_table_lock);
+        return NULL;
+    }
+    InterlockedIncrement(&vm->ref_count);
+    ExReleaseFastMutex(&g_nw.vm_table_lock);
     return vm;
 }
 
-static void NwDestroyVmInternal(NW_VM* vm) {
-    if (!vm || !vm->active) return;
+static void NwReleaseVm(NW_VM* vm) {
+    if (vm) {
+        InterlockedDecrement(&vm->ref_count);
+    }
+}
+
+/* Must be called at PASSIVE_LEVEL WITHOUT g_nw.vm_table_lock held, after vm->destroying = TRUE */
+static void NwFinalizeDestroyVm(NW_VM* vm) {
+    if (!vm) return;
+    /* Wait for all in-flight IOCTLs referencing this VM to drain before freeing VMCS/EPT/MDLs */
+    LARGE_INTEGER delay;
+    delay.QuadPart = -10000LL; /* 1 ms relative */
+    while (InterlockedCompareExchange(&vm->ref_count, 0, 0) > 0) {
+        KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+
     for (ULONG32 i = 0; i < NW_MAX_VCPUS; ++i) {
         if (vm->vcpus[i].active) {
             NwVcpuDestroy(&vm->vcpus[i]);
         }
     }
     NwEptDestroyVm(vm);
+
+    ExAcquireFastMutex(&g_nw.vm_table_lock);
     vm->active = FALSE;
+    vm->destroying = FALSE;
     vm->owner_file = NULL;
+    ExReleaseFastMutex(&g_nw.vm_table_lock);
+}
+
+static void NwCleanupFileVms(PFILE_OBJECT fo) {
+    for (ULONG32 i = 0; i < NW_MAX_VMS; ++i) {
+        NW_VM* victim = NULL;
+        ExAcquireFastMutex(&g_nw.vm_table_lock);
+        if (g_nw.vms[i].active && !g_nw.vms[i].destroying &&
+            (fo == NULL || g_nw.vms[i].owner_file == fo)) {
+            g_nw.vms[i].destroying = TRUE;
+            victim = &g_nw.vms[i];
+        }
+        ExReleaseFastMutex(&g_nw.vm_table_lock);
+        if (victim) {
+            NwFinalizeDestroyVm(victim);
+        }
+    }
 }
 
 static NTSTATUS NW_DRIVER_API NwDispatchCreate(PDEVICE_OBJECT dev, PIRP irp) {
@@ -30,19 +69,23 @@ static NTSTATUS NW_DRIVER_API NwDispatchCreate(PDEVICE_OBJECT dev, PIRP irp) {
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS NW_DRIVER_API NwDispatchCleanup(PDEVICE_OBJECT dev, PIRP irp) {
+    UNREFERENCED_PARAMETER(dev);
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
+    /* Immediately reclaim VMs and pinned RAM MDLs as soon as the last user handle closes */
+    NwCleanupFileVms(sp->FileObject);
+
+    irp->IoStatus.Status = STATUS_SUCCESS;
+    irp->IoStatus.Information = 0;
+    IoCompleteRequest(irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS NW_DRIVER_API NwDispatchClose(PDEVICE_OBJECT dev, PIRP irp) {
     UNREFERENCED_PARAMETER(dev);
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
-    PFILE_OBJECT fo = sp->FileObject;
-
-    /* Automatically clean up any VMs owned by the closing handle (crash-safe!) */
-    ExAcquireFastMutex(&g_nw.vm_table_lock);
-    for (ULONG32 i = 0; i < NW_MAX_VMS; ++i) {
-        if (g_nw.vms[i].active && g_nw.vms[i].owner_file == fo) {
-            NwDestroyVmInternal(&g_nw.vms[i]);
-        }
-    }
-    ExReleaseFastMutex(&g_nw.vm_table_lock);
+    /* Idempotent safety net in case Close arrives without prior Cleanup */
+    NwCleanupFileVms(sp->FileObject);
 
     irp->IoStatus.Status = STATUS_SUCCESS;
     irp->IoStatus.Information = 0;
@@ -88,15 +131,18 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
             ExAcquireFastMutex(&g_nw.vm_table_lock);
             NW_VM* found = NULL;
             for (ULONG32 i = 0; i < NW_MAX_VMS; ++i) {
-                if (!g_nw.vms[i].active) {
+                if (!g_nw.vms[i].active && !g_nw.vms[i].destroying) {
                     found = &g_nw.vms[i];
                     RtlZeroMemory(found, sizeof(*found));
                     found->vm_id = i + 1;
                     found->owner_file = fo;
                     ExInitializeFastMutex(&found->lock);
+                    KeInitializeSpinLock(&found->slots_spinlock);
                     status = NwEptInitVm(found);
                     if (NT_SUCCESS(status)) {
                         found->active = TRUE;
+                    } else {
+                        found->owner_file = NULL;
                     }
                     break;
                 }
@@ -116,29 +162,38 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         case IOCTL_NW_DESTROY_VM: {
             if (in_len < sizeof(nw_u32)) { status = STATUS_INVALID_PARAMETER; break; }
             nw_u32 vm_id = *(nw_u32*)buf;
+            NW_VM* victim = NULL;
             ExAcquireFastMutex(&g_nw.vm_table_lock);
-            NW_VM* vm = NwLookupVm(vm_id, fo);
-            if (!vm) status = STATUS_NOT_FOUND;
-            else NwDestroyVmInternal(vm);
+            if (vm_id > 0 && vm_id <= NW_MAX_VMS) {
+                NW_VM* cand = &g_nw.vms[vm_id - 1];
+                if (cand->active && !cand->destroying && cand->owner_file == fo) {
+                    cand->destroying = TRUE;
+                    victim = cand;
+                }
+            }
             ExReleaseFastMutex(&g_nw.vm_table_lock);
+            if (!victim) status = STATUS_NOT_FOUND;
+            else NwFinalizeDestroyVm(victim);
             break;
         }
 
         case IOCTL_NW_SET_MEMORY_REGION: {
             if (in_len < sizeof(struct nw_memory_region)) { status = STATUS_INVALID_PARAMETER; break; }
             const struct nw_memory_region* req = (const struct nw_memory_region*)buf;
-            NW_VM* vm = NwLookupVm(req->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(req->vm_id, fo);
             if (!vm) { status = STATUS_NOT_FOUND; break; }
             status = NwEptSetMemoryRegion(vm, req);
+            NwReleaseVm(vm);
             break;
         }
 
         case IOCTL_NW_CREATE_VCPU: {
             if (in_len < sizeof(struct nw_create_vcpu_in)) { status = STATUS_INVALID_PARAMETER; break; }
             const struct nw_create_vcpu_in* req = (const struct nw_create_vcpu_in*)buf;
-            NW_VM* vm = NwLookupVm(req->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(req->vm_id, fo);
             if (!vm) { status = STATUS_NOT_FOUND; break; }
             status = NwVcpuInit(vm, req->vcpu_id);
+            NwReleaseVm(vm);
             break;
         }
 
@@ -147,11 +202,13 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
                 status = STATUS_BUFFER_TOO_SMALL; break;
             }
             struct nw_regs* r = (struct nw_regs*)buf;
-            NW_VM* vm = NwLookupVm(r->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(r->vm_id, fo);
             if (!vm || r->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[r->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             status = NwVcpuGetRegs(&vm->vcpus[r->vcpu_id], r);
+            NwReleaseVm(vm);
             if (NT_SUCCESS(status)) info = sizeof(*r);
             break;
         }
@@ -159,11 +216,13 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         case IOCTL_NW_SET_REGS: {
             if (in_len < sizeof(struct nw_regs)) { status = STATUS_INVALID_PARAMETER; break; }
             const struct nw_regs* r = (const struct nw_regs*)buf;
-            NW_VM* vm = NwLookupVm(r->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(r->vm_id, fo);
             if (!vm || r->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[r->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             status = NwVcpuSetRegs(&vm->vcpus[r->vcpu_id], r);
+            NwReleaseVm(vm);
             break;
         }
 
@@ -172,11 +231,13 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
                 status = STATUS_BUFFER_TOO_SMALL; break;
             }
             struct nw_sregs* sr = (struct nw_sregs*)buf;
-            NW_VM* vm = NwLookupVm(sr->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(sr->vm_id, fo);
             if (!vm || sr->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[sr->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             status = NwVcpuGetSregs(&vm->vcpus[sr->vcpu_id], sr);
+            NwReleaseVm(vm);
             if (NT_SUCCESS(status)) info = sizeof(*sr);
             break;
         }
@@ -184,19 +245,22 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         case IOCTL_NW_SET_SREGS: {
             if (in_len < sizeof(struct nw_sregs)) { status = STATUS_INVALID_PARAMETER; break; }
             const struct nw_sregs* sr = (const struct nw_sregs*)buf;
-            NW_VM* vm = NwLookupVm(sr->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(sr->vm_id, fo);
             if (!vm || sr->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[sr->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             status = NwVcpuSetSregs(&vm->vcpus[sr->vcpu_id], sr);
+            NwReleaseVm(vm);
             break;
         }
 
         case IOCTL_NW_INJECT_IRQ: {
             if (in_len < sizeof(struct nw_irq_inject)) { status = STATUS_INVALID_PARAMETER; break; }
             const struct nw_irq_inject* irq = (const struct nw_irq_inject*)buf;
-            NW_VM* vm = NwLookupVm(irq->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(irq->vm_id, fo);
             if (!vm || irq->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[irq->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             NW_VCPU* v = &vm->vcpus[irq->vcpu_id];
@@ -204,6 +268,7 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
             v->pending_irq = *irq;
             v->has_pending_irq = TRUE;
             ExReleaseFastMutex(&v->lock);
+            NwReleaseVm(vm);
             break;
         }
 
@@ -212,11 +277,13 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
                 status = STATUS_BUFFER_TOO_SMALL; break;
             }
             struct nw_run_vcpu* run = (struct nw_run_vcpu*)buf;
-            NW_VM* vm = NwLookupVm(run->vm_id, fo);
+            NW_VM* vm = NwAcquireVm(run->vm_id, fo);
             if (!vm || run->vcpu_id >= NW_MAX_VCPUS || !vm->vcpus[run->vcpu_id].active) {
+                NwReleaseVm(vm);
                 status = STATUS_NOT_FOUND; break;
             }
             status = NwVcpuRun(vm, &vm->vcpus[run->vcpu_id], run);
+            NwReleaseVm(vm);
             if (NT_SUCCESS(status)) info = sizeof(*run);
             break;
         }
@@ -233,11 +300,7 @@ static NTSTATUS NW_DRIVER_API NwDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
 }
 
 static void NW_DRIVER_API NwDriverUnload(PDRIVER_OBJECT drv) {
-    ExAcquireFastMutex(&g_nw.vm_table_lock);
-    for (ULONG32 i = 0; i < NW_MAX_VMS; ++i) {
-        if (g_nw.vms[i].active) NwDestroyVmInternal(&g_nw.vms[i]);
-    }
-    ExReleaseFastMutex(&g_nw.vm_table_lock);
+    NwCleanupFileVms(NULL);
 
     NwVmxGlobalShutdown();
 
@@ -275,8 +338,9 @@ NTSTATUS NW_DRIVER_API DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg_path)
         return status;
     }
 
-    drv->MajorFunction[IRP_MJ_CREATE] = NwDispatchCreate;
-    drv->MajorFunction[IRP_MJ_CLOSE]  = NwDispatchClose;
+    drv->MajorFunction[IRP_MJ_CREATE]  = NwDispatchCreate;
+    drv->MajorFunction[IRP_MJ_CLEANUP] = NwDispatchCleanup;
+    drv->MajorFunction[IRP_MJ_CLOSE]   = NwDispatchClose;
     drv->MajorFunction[IRP_MJ_DEVICE_CONTROL] = NwDispatchIoctl;
     drv->DriverUnload = NwDriverUnload;
     dev_obj->Flags |= DO_BUFFERED_IO;

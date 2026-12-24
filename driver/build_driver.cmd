@@ -22,8 +22,8 @@ link /nologo /DRIVER /SUBSYSTEM:NATIVE /NODEFAULTLIB /ENTRY:DriverEntry /INTEGRI
 
 echo === Test-Signing noware_hv.sys ===
 pwsh -NoProfile -Command ^
-  "$pfx = 'C:\Users\Administrator\Documents\NoWare\build\driver\noware_test.pfx'; " ^
-  "$cer = 'C:\Users\Administrator\Documents\NoWare\build\driver\noware_test.cer'; " ^
+  "$pfx = 'build\driver\noware_test.pfx'; " ^
+  "$cer = 'build\driver\noware_test.cer'; " ^
   "if (-not (Test-Path $pfx)) { " ^
   "  $rsa = [System.Security.Cryptography.RSA]::Create(2048); " ^
   "  $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=NoWareHV Test Cert', $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1); " ^

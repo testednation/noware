@@ -443,14 +443,18 @@ BOOL WINAPI CtrlHandler(DWORD) { g_stop.store(true); return TRUE; }
 int main() {
     SetConsoleCtrlHandler(CtrlHandler, TRUE);
     std::printf("nowared v%s — NoWare Hypervisor, WSLReloaded & Docker Replacement Daemon\n", NOWARE_VERSION_STR);
+    std::string drv_detail;
+    accel::EnsureNowareDriverRunning(&drv_detail);
     nw_caps_info c{};
     if (accel::IsNowareDriverAvailable(&c)) {
         std::printf("  Accelerator   : NoWare Ring-0 VT-x/EPT (caps=0x%llX, max_vcpus=%u)\n",
             (unsigned long long)c.capabilities, c.max_vcpus);
     } else if (accel::IsWhpxAvailable()) {
         std::printf("  Accelerator   : WHPX (Windows Hypervisor Platform)\n");
+        if (!drv_detail.empty()) std::printf("  Ring-0 Note   : %s\n", drv_detail.c_str());
     } else {
         std::printf("  Accelerator   : Software x86 BIOS / Standby\n");
+        if (!drv_detail.empty()) std::printf("  Ring-0 Note   : %s\n", drv_detail.c_str());
     }
     std::printf("  VMM Control   : %ls\n", ipc::kControlPipeName);
     std::printf("  Docker Engine : \\\\.\\pipe\\docker_engine  &  tcp://127.0.0.1:2375\n");

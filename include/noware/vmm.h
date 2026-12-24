@@ -405,6 +405,7 @@ public:
 private:
     void VcpuThreadMain(uint32_t idx);
     void StartApVcpu(uint32_t ap_id, uint8_t sipi_vector);
+    void CleanupResources();
 
     VmConfig cfg_;
     std::unique_ptr<accel::IVmAccel> accel_;

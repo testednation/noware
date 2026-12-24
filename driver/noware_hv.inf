@@ -32,7 +32,7 @@ noware_hv.sys
 [ServiceInstall]
 DisplayName=%ServiceDesc%
 ServiceType=1
-StartType=3
+StartType=2
 ErrorControl=1
 ServiceBinary=%12%\noware_hv.sys
 

@@ -99,7 +99,7 @@ public:
         // 2. IPv4 Packet (ICMP Echo, DHCP Server, Real Host-Proxied DNS/UDP!)
         if (ethertype == 0x0800 && len >= 34) {
             uint8_t ihl = (frame[14] & 0x0F) * 4;
-            if ((size_t)(14 + ihl) > len) return false;
+            if (ihl < 20 || (size_t)(14 + ihl) > len) return false;
             uint8_t proto = frame[23];
 
             // 2A. ICMP Echo Request -> Instant Ping Reply from 10.0.2.2!
@@ -177,11 +177,12 @@ private:
         if (dhcp_len < 244) return false;
         const uint8_t* d = eth + dhcp_off;
         uint8_t msg_type = 1;
-        for (size_t i = 240; i + 2 < dhcp_len;) {
+        for (size_t i = 240; i + 2 <= dhcp_len;) {
             uint8_t opt = d[i];
             if (opt == 255) break;
             if (opt == 0) { i++; continue; }
             uint8_t olen = d[i + 1];
+            if (i + 2 + olen > dhcp_len) break;
             if (opt == 53 && olen >= 1) { msg_type = d[i + 2]; break; }
             i += 2 + olen;
         }

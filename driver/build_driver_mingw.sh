@@ -52,7 +52,8 @@ build_driver() {
     "$out/driver.o" "$out/vmx.o" "$out/ept.o" "$out/vmx_asm.o" \
     "$out/noware_hv.res.o" -lntoskrnl -lhal
   cp driver/noware_hv.inf driver/install_driver.cmd \
-     driver/uninstall_driver.cmd driver/driver_ctl.cmd "$out/"
+     driver/install_autostart.cmd driver/uninstall_driver.cmd \
+     driver/driver_ctl.cmd "$out/"
   echo "   -> $out/noware_hv.sys ($(stat -c%s "$out/noware_hv.sys") bytes, unsigned)"
 }
 

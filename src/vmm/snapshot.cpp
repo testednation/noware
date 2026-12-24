@@ -105,9 +105,9 @@ bool RestoreVmSnapshotFile(
         if (err) *err = "Invalid .nwsnap file magic";
         return false;
     }
-    if (hdr.ram_size > mem.Size()) {
+    if (hdr.ram_size > mem.Size() || hdr.nonzero_pages > mem.Size() / 4096ULL) {
         CloseHandle(h);
-        if (err) *err = "Snapshot RAM size exceeds current VM memory";
+        if (err) *err = "Snapshot RAM size or page count exceeds current VM memory";
         return false;
     }
 

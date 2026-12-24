@@ -67,7 +67,7 @@ lib /nologo /OUT:build\noware_vmm.lib build\obj\vmm\*.obj build\obj\gpu\*.obj bu
 
 echo.
 echo === [4/5] Building nowared.exe, noware-cli.exe, noware-vmrun.exe, and NoWare.exe ===
-set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib"
+set "COMMON_LIBS=build\noware_vmm.lib build\noware_accel.lib build\noware_blk.lib ws2_32.lib d3d11.lib dxgi.lib winmm.lib wininet.lib setupapi.lib bcrypt.lib shell32.lib user32.lib wintrust.lib advapi32.lib"
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\nowared.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vmrun.exe /Fo:build\obj\daemon\ || exit /b 1
@@ -81,7 +81,7 @@ cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude sr
 echo.
 echo === [5/5] Building Automated Tests ===
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_blk.cpp build\noware_blk.lib /Fe:build\test_blk.exe /Fo:build\obj\ || exit /b 1
-cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmm.cpp build\noware_accel.lib /Fe:build\test_vmm.exe /Fo:build\obj\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_vmm.cpp build\noware_accel.lib advapi32.lib /Fe:build\test_vmm.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_pillars.cpp %COMMON_LIBS% /Fe:build\test_pillars.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_file_transfer_docker.cpp %COMMON_LIBS% /Fe:build\test_file_transfer_docker.exe /Fo:build\obj\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_dmg.cpp build\noware_blk.lib /Fe:build\test_dmg.exe /Fo:build\obj\ || exit /b 1

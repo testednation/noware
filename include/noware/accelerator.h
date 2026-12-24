@@ -51,6 +51,10 @@ public:
 std::unique_ptr<IVmAccel> CreateAccelerator(AccelKind preferred = AccelKind::Auto, std::string* err = nullptr);
 
 bool IsNowareDriverAvailable(nw_caps_info* out_caps = nullptr);
+// Attempts to automatically start the NoWareHV kernel driver (and register it with
+// SERVICE_AUTO_START if elevated and driver\noware_hv.sys is bundled next to the exe).
+// Returns true if \\.\NoWareHV is up and reports usable VT-x/EPT capabilities.
+bool EnsureNowareDriverRunning(std::string* out_detail = nullptr);
 bool IsWhpxAvailable();
 bool IsAppleHvfAvailable();
 

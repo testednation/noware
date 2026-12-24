@@ -226,6 +226,7 @@ typedef struct _NW_MEM_SLOT {
     ULONG64 size;
     ULONG64 hva;
     PMDL mdl;
+    PVOID sys_va;
 } NW_MEM_SLOT;
 
 typedef struct _NW_VCPU {
@@ -252,7 +253,9 @@ typedef struct _NW_VCPU {
     ULONG64 guest_sysenter_eip;
     ULONG64 guest_mtrr_def_type;
     ULONG64 guest_pat;
+    PVOID   guest_fx_raw;
     PVOID   guest_fx_va;
+    PVOID   host_fx_raw;
     PVOID   host_fx_va;
     BOOLEAN has_pending_irq;
     struct nw_irq_inject pending_irq;
@@ -263,6 +266,8 @@ typedef struct _NW_VCPU {
 
 typedef struct _NW_VM {
     BOOLEAN active;
+    BOOLEAN destroying;
+    volatile LONG ref_count;
     ULONG32 vm_id;
     PFILE_OBJECT owner_file;
     PVOID ept_pml4_va;
@@ -270,6 +275,7 @@ typedef struct _NW_VM {
     ULONG64 eptp;
     LIST_ENTRY ept_pages;
     NW_MEM_SLOT slots[NW_MAX_MEM_SLOTS];
+    KSPIN_LOCK slots_spinlock;
     NW_VCPU vcpus[NW_MAX_VCPUS];
     FAST_MUTEX lock;
 } NW_VM;

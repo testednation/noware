@@ -366,10 +366,13 @@ void RefreshHostStatus() {
 }
 
 void InitDefaultVms() {
+    noware::accel::EnsureNowareDriverRunning();
     RefreshHostStatus();
     g_app.vnets = noware::parity::LoadVirtualNetworks();
     if (g_app.selected_vnet >= (int)g_app.vnets.size()) g_app.selected_vnet = 0;
-    CreateDirectoryW(L"C:\\Users\\Administrator\\Documents\\NoWare\\snapshots", nullptr);
+    std::wstring snap_dir = noware::features::GetNoWareDataRoot() + L"\\snapshots";
+    CreateDirectoryW(noware::features::GetNoWareDataRoot().c_str(), nullptr);
+    CreateDirectoryW(snap_dir.c_str(), nullptr);
 
     // 1. Windows 11 UEFI + vTPM 2.0 + SVGA3D Workstation VM
     {
@@ -1656,7 +1659,7 @@ void RenderFrame() {
     DrawTextBox(hv_info, g_app.font_small.Get(), D2D1::RectF(host_card.left + 12, host_card.top + 30, host_card.right - 12, host_card.bottom - 36), D2D1::ColorF(0xC9D1D9, 1.0f));
     if (!g_app.ring0_ok) {
         AddAndDrawButton({ D2D1::RectF(host_card.left + 12, host_card.bottom - 34, host_card.right - 12, host_card.bottom - 8),
-                           L"Start Ring-0 Driver", L"Start NoWareHV", L"Starts the signed noware_hv.sys VT-x/EPT driver.", BTN_START_DRIVER, 0, true });
+                           L"Start Ring-0 Driver", L"Start NoWareHV", L"Starts and enables auto-start for the bundled noware_hv.sys VT-x/EPT driver.", BTN_START_DRIVER, 0, true });
     }
 
     // ---- Center Workspace View Switcher Tabs ----
@@ -2258,9 +2261,26 @@ void HandleButtonClick(int id, int tag = 0) {
     if (id == BTN_TAB_WSL)       { RefreshHostStatus(); g_app.active_tab = ViewTab::WslDocker; return; }
 
     if (id == BTN_START_DRIVER) {
-        ShellExecuteW(g_app.hwnd, L"open", L"sc.exe", L"start NoWareHV", nullptr, SW_HIDE);
-        Sleep(400); RefreshHostStatus();
-        g_app.toast = g_app.ring0_ok ? L"Ring-0 Intel VT-x/EPT Driver started!" : L"Could not start NoWareHV — run as Administrator.";
+        std::string drv_detail;
+        if (!noware::accel::EnsureNowareDriverRunning(&drv_detail)) {
+            // If non-elevated or service not installed, elevate install_driver.cmd --auto via UAC
+            std::wstring script = ExeDirW() + L"\\driver\\install_driver.cmd";
+            if (GetFileAttributesW(script.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::wstring args = L"/c \"" + script + L"\" --auto";
+                ShellExecuteW(g_app.hwnd, L"runas", L"cmd.exe", args.c_str(), ExeDirW().c_str(), SW_SHOWNORMAL);
+            } else {
+                ShellExecuteW(g_app.hwnd, L"runas", L"sc.exe", L"start NoWareHV", nullptr, SW_HIDE);
+            }
+            Sleep(600);
+        }
+        RefreshHostStatus();
+        if (g_app.ring0_ok) {
+            g_app.toast = L"Ring-0 Intel VT-x/EPT Driver started (auto-start enabled)!";
+        } else if (!drv_detail.empty()) {
+            g_app.toast = Utf8ToW(drv_detail);
+        } else {
+            g_app.toast = L"Could not start NoWareHV — check UAC prompt or Secure Boot/test-signing.";
+        }
         return;
     }
 
@@ -2386,7 +2406,9 @@ void HandleButtonClick(int id, int tag = 0) {
             return;
         }
         int idx = (int)cur->snap_tree.nodes.size() + 1;
-        std::wstring sp = L"C:\\Users\\Administrator\\Documents\\NoWare\\snapshots\\" + cur->config.id + L"_snap" + std::to_wstring(idx) + L".nwsnap";
+        std::wstring snap_dir = noware::features::GetNoWareDataRoot() + L"\\snapshots";
+        CreateDirectoryW(snap_dir.c_str(), nullptr);
+        std::wstring sp = snap_dir + L"\\" + cur->config.id + L"_snap" + std::to_wstring(idx) + L".nwsnap";
         uint64_t bytes = 0; std::string err;
         if (cur->machine->SaveSnapshot(sp, &bytes, &err)) {
             noware::parity::AddSnapshotNode(
@@ -2440,7 +2462,9 @@ void HandleButtonClick(int id, int tag = 0) {
         } else g_app.toast = L"Power On the VM first to reset.";
     } else if (id == BTN_SUSPEND_VM) {
         if (cur->machine && cur->machine->GetTelemetry().running) {
-            std::wstring sp = L"C:\\Users\\Administrator\\Documents\\NoWare\\snapshots\\" + cur->config.id + L"_suspended.nwmem";
+            std::wstring snap_dir = noware::features::GetNoWareDataRoot() + L"\\snapshots";
+            CreateDirectoryW(snap_dir.c_str(), nullptr);
+            std::wstring sp = snap_dir + L"\\" + cur->config.id + L"_suspended.nwmem";
             std::string err;
             if (cur->machine->SuspendToDisk(sp, nullptr, &err)) {
                 cur->machine.reset();
@@ -2608,7 +2632,8 @@ void HandleButtonClick(int id, int tag = 0) {
             } else g_app.toast = L"Import failed: " + Utf8ToW(err);
         }
     } else if (id == BTN_WSL_START_DAEMON) {
-        ShellExecuteW(g_app.hwnd, L"open", L"C:\\Users\\Administrator\\Documents\\NoWare\\build\\nowared.exe", nullptr, nullptr, SW_SHOWMINNOACTIVE);
+        std::wstring daemon_exe = ExeDirW() + L"\\nowared.exe";
+        ShellExecuteW(g_app.hwnd, L"open", daemon_exe.c_str(), nullptr, ExeDirW().c_str(), SW_SHOWMINNOACTIVE);
         Sleep(400); RefreshHostStatus();
         g_app.toast = g_app.wsl_status.nowared_running ? L"nowared.exe daemon running — WSLReloaded is now backed by NoWare!" : L"Launched nowared.exe";
     } else if (id == BTN_WSL_LAUNCH_DOCKER) {
@@ -2624,7 +2649,9 @@ void HandleButtonClick(int id, int tag = 0) {
             g_app.toast = L"Inspected WSLReloaded distro.vhd (" + Utf8ToW(g_app.inspection.table_type) + L")";
         }
     } else if (id == BTN_WSL_REGISTER_DOCKER) {
-        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_docker_replacement.cmd\"", nullptr, SW_HIDE);
+        std::wstring script = ExeDirW() + L"\\register_docker_replacement.cmd";
+        std::wstring args = L"/c \"" + script + L"\"";
+        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", args.c_str(), ExeDirW().c_str(), SW_HIDE);
         Sleep(400);
         RefreshHostStatus();
         g_app.toast = L"Registered NoWare as Windows Docker Engine Replacement (DOCKER_HOST + context 'noware' + docker-compose.yml)!";
@@ -2922,7 +2949,9 @@ void HandleButtonClick(int id, int tag = 0) {
     } else if (id == BTN_MIN_TRAY) {
         MinimizeToTray();
     } else if (id == BTN_REG_CONTEXT_MENU) {
-        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", L"/c \"C:\\Users\\Administrator\\Documents\\NoWare\\register_context_menu.cmd\"", nullptr, SW_HIDE);
+        std::wstring script = ExeDirW() + L"\\register_context_menu.cmd";
+        std::wstring args = L"/c \"" + script + L"\"";
+        ShellExecuteW(g_app.hwnd, L"open", L"cmd.exe", args.c_str(), ExeDirW().c_str(), SW_HIDE);
         Sleep(350);
         g_app.toast = L"Registered 'Boot with NoWare' context menu for all 15 VM/disk/ISO/DMG/OVA formats!";
     } else if (id == BTN_FULLSCREEN) {

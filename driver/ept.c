@@ -85,6 +85,31 @@ static NTSTATUS NwEptMapPage(NW_VM* vm, ULONG64 gpa, ULONG64 hpa, BOOLEAN readon
     return STATUS_SUCCESS;
 }
 
+static void NwEptUnmapPage(NW_VM* vm, ULONG64 gpa) {
+    if (!vm->ept_pml4_va) return;
+    ULONG64* pml4 = (ULONG64*)vm->ept_pml4_va;
+    ULONG32 i4 = (ULONG32)((gpa >> 39) & 0x1FF);
+    ULONG32 i3 = (ULONG32)((gpa >> 30) & 0x1FF);
+    ULONG32 i2 = (ULONG32)((gpa >> 21) & 0x1FF);
+    ULONG32 i1 = (ULONG32)((gpa >> 12) & 0x1FF);
+
+    if ((pml4[i4] & EPT_READ) == 0) return;
+    ULONG64* pdpt = NwFindVaForPa(vm, pml4[i4] & EPT_ADDR_MASK);
+    if (!pdpt || (pdpt[i3] & EPT_READ) == 0) return;
+    ULONG64* pd = NwFindVaForPa(vm, pdpt[i3] & EPT_ADDR_MASK);
+    if (!pd || (pd[i2] & EPT_READ) == 0) return;
+    ULONG64* pt = NwFindVaForPa(vm, pd[i2] & EPT_ADDR_MASK);
+    if (!pt) return;
+    pt[i1] = 0;
+}
+
+static void NwEptUnmapRange(NW_VM* vm, ULONG64 gpa, ULONG64 size) {
+    ULONG64 num_pages = size >> 12;
+    for (ULONG64 i = 0; i < num_pages; ++i) {
+        NwEptUnmapPage(vm, gpa + (i << 12));
+    }
+}
+
 NTSTATUS NwEptInitVm(NW_VM* vm) {
     InitializeListHead(&vm->ept_pages);
     vm->ept_pml4_va = NwAllocEptPage(vm, &vm->ept_pml4_pa);
@@ -94,22 +119,39 @@ NTSTATUS NwEptInitVm(NW_VM* vm) {
     return STATUS_SUCCESS;
 }
 
-static void NwUnlockSlot(NW_MEM_SLOT* slot) {
-    if (slot->mdl) {
-        MmUnlockPages(slot->mdl);
-        IoFreeMdl(slot->mdl);
+static void NwUnlockSlot(NW_VM* vm, NW_MEM_SLOT* slot) {
+    ULONG64 old_gpa = 0, old_size = 0;
+    PMDL old_mdl = NULL;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&vm->slots_spinlock, &irql);
+    if (slot->active) {
+        old_gpa = slot->gpa;
+        old_size = slot->size;
+        old_mdl = slot->mdl;
+        slot->active = FALSE;
+        slot->gpa = 0;
+        slot->size = 0;
+        slot->hva = 0;
         slot->mdl = NULL;
+        slot->sys_va = NULL;
     }
-    slot->active = FALSE;
-    slot->gpa = 0;
-    slot->size = 0;
-    slot->hva = 0;
+    KeReleaseSpinLock(&vm->slots_spinlock, irql);
+
+    /* Clear stale EPT PTEs BEFORE unlocking physical pages so guest can never touch reclaimed host RAM */
+    if (old_size > 0) {
+        NwEptUnmapRange(vm, old_gpa, old_size);
+    }
+    if (old_mdl) {
+        MmUnlockPages(old_mdl);
+        IoFreeMdl(old_mdl);
+    }
 }
 
 void NwEptDestroyVm(NW_VM* vm) {
     for (ULONG32 i = 0; i < NW_MAX_MEM_SLOTS; ++i) {
         if (vm->slots[i].active) {
-            NwUnlockSlot(&vm->slots[i]);
+            NwUnlockSlot(vm, &vm->slots[i]);
         }
     }
     while (!IsListEmpty(&vm->ept_pages)) {
@@ -140,12 +182,16 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
         /* Cap single slot at 2GB for MDL safety; larger RAM uses multiple slots */
         return STATUS_INVALID_PARAMETER;
     }
+    if (req->guest_phys_addr > 0x000FFFFFFFFFFFFFULL ||
+        req->memory_size > (0x000FFFFFFFFFFFFFULL - req->guest_phys_addr)) {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     ExAcquireFastMutex(&vm->lock);
 
     NW_MEM_SLOT* slot = &vm->slots[req->slot];
     if (slot->active) {
-        NwUnlockSlot(slot);
+        NwUnlockSlot(vm, slot);
     }
 
     if (req->memory_size == 0) {
@@ -178,6 +224,9 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
         return status;
     }
 
+    /* Pre-map system VA at PASSIVE_LEVEL so DISPATCH_LEVEL EPT reads never allocate PTEs */
+    PVOID sys_va = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
+
     PPFN_NUMBER pfns = MmGetMdlPfnArray(mdl);
     ULONG64 num_pages = req->memory_size >> 12;
     for (ULONG64 i = 0; i < num_pages; ++i) {
@@ -185,6 +234,8 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
         ULONG64 hpa = ((ULONG64)pfns[i]) << 12;
         status = NwEptMapPage(vm, gpa, hpa, readonly);
         if (!NT_SUCCESS(status)) {
+            /* Roll back any partially mapped EPT PTEs before unlocking pages */
+            NwEptUnmapRange(vm, req->guest_phys_addr, i << 12);
             MmUnlockPages(mdl);
             IoFreeMdl(mdl);
             ExReleaseFastMutex(&vm->lock);
@@ -192,12 +243,16 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
         }
     }
 
-    slot->active = TRUE;
+    KIRQL irql;
+    KeAcquireSpinLock(&vm->slots_spinlock, &irql);
     slot->flags = req->flags;
     slot->gpa = req->guest_phys_addr;
     slot->size = req->memory_size;
     slot->hva = req->userspace_addr;
     slot->mdl = mdl;
+    slot->sys_va = sys_va;
+    slot->active = TRUE;
+    KeReleaseSpinLock(&vm->slots_spinlock, irql);
 
     ExReleaseFastMutex(&vm->lock);
     return STATUS_SUCCESS;
@@ -206,17 +261,20 @@ NTSTATUS NwEptSetMemoryRegion(NW_VM* vm, const struct nw_memory_region* req) {
 
 BOOLEAN NwEptReadGuestBytes(NW_VM* vm, ULONG64 gpa, PVOID dst, ULONG32 len) {
     if (!dst || len == 0 || len > 16) return FALSE;
+    BOOLEAN ok = FALSE;
+    KIRQL irql;
+    KeAcquireSpinLock(&vm->slots_spinlock, &irql);
     for (ULONG32 i = 0; i < NW_MAX_MEM_SLOTS; ++i) {
         NW_MEM_SLOT* s = &vm->slots[i];
-        if (!s->active || !s->mdl) continue;
-        if (gpa >= s->gpa && (gpa + len) <= (s->gpa + s->size)) {
-            PVOID sys_va = MmGetSystemAddressForMdlSafe(s->mdl, NormalPagePriority);
-            if (!sys_va) return FALSE;
-            RtlCopyMemory(dst, (PUCHAR)sys_va + (gpa - s->gpa), len);
-            return TRUE;
+        if (!s->active || !s->sys_va) continue;
+        if (gpa >= s->gpa && (gpa - s->gpa) <= s->size && (ULONG64)len <= s->size - (gpa - s->gpa)) {
+            RtlCopyMemory(dst, (PUCHAR)s->sys_va + (gpa - s->gpa), len);
+            ok = TRUE;
+            break;
         }
     }
-    return FALSE;
+    KeReleaseSpinLock(&vm->slots_spinlock, irql);
+    return ok;
 }
 
 BOOLEAN NwTranslateGvaToGpa(NW_VM* vm, ULONG64 cr0, ULONG64 cr3, ULONG64 cr4, ULONG64 efer, ULONG64 gva, ULONG64* out_gpa) {

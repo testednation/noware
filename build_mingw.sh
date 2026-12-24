@@ -39,7 +39,7 @@ src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm
 GPU="src/gpu/framebuffer_hub.cpp src/gpu/svga3d.cpp src/gpu/virtio_gpu.cpp src/gpu/media_capture.cpp"
 NET="src/net/slirp_nat.cpp src/net/vnc_web_server.cpp src/net/serial_tcp_update.cpp"
 CORE="$BLK $ACCEL $VMM $GPU $NET"
-LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -lmpr -lwintrust"
+LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -lmpr -lwintrust -ladvapi32"
 
 build_arch() {
   local arch="$1" triple="$2"
@@ -105,6 +105,7 @@ build_arch() {
     cp "build-mingw/driver-$arch/noware_hv.sys" \
        "build-mingw/driver-$arch/noware_hv.inf" \
        "build-mingw/driver-$arch/install_driver.cmd" \
+       "build-mingw/driver-$arch/install_autostart.cmd" \
        "build-mingw/driver-$arch/uninstall_driver.cmd" \
        "build-mingw/driver-$arch/driver_ctl.cmd" "$pkg/driver/"
     echo "   driver -> $pkg/driver/noware_hv.sys (unsigned)"

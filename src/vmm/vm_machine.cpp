@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "noware/vmm.h"
 #include "noware/devices.h"
+#include "noware/features.h"
 #include "noware/ipc.h"
 #include "noware/virtualbox_parity.h"
 #include "noware/live_p1.h"
@@ -66,6 +67,13 @@ void VmMachine::SetSerialOutputCallback(Uart16550::TxCallback cb) {
 
 bool VmMachine::Start(std::string* err) {
     if (running_.load()) return true;
+    CleanupResources();
+
+    struct StartRollback {
+        VmMachine* self;
+        bool armed = true;
+        ~StartRollback() { if (armed) self->CleanupResources(); }
+    } rollback{ this, true };
 
     accel_ = accel::CreateAccelerator(cfg_.accelerator, err);
     if (!accel_) return false;
@@ -355,7 +363,7 @@ bool VmMachine::Start(std::string* err) {
     if (cfg_.enable_virtio_fs) {
         std::wstring share_dir = cfg_.shared_folder_path;
         if (share_dir.empty()) {
-            share_dir = L"C:\\Users\\Administrator\\Documents\\NoWareShare";
+            share_dir = noware::features::GetNoWareDataRoot() + L"\\share";
         }
         auto fs_dev = CreateVirtioFsDevice(mem_, *irq_, 11, "noware", share_dir);
         pci_->AttachDevice(next_pci_dev, fs_dev);
@@ -423,7 +431,11 @@ bool VmMachine::Start(std::string* err) {
     std::memset(ap_started_, 0, sizeof(ap_started_));
     ap_started_[0] = true;
     active_vcpus_.store(1);
-    vcpu_threads_.emplace_back(&VmMachine::VcpuThreadMain, this, 0);
+    {
+        std::lock_guard<std::mutex> lk(smp_mtx_);
+        vcpu_threads_.emplace_back(&VmMachine::VcpuThreadMain, this, 0);
+    }
+    rollback.armed = false;
     return true;
 }
 
@@ -457,15 +469,15 @@ void VmMachine::StartApVcpu(uint32_t ap_id, uint8_t sipi_vector) {
     }
 }
 
-void VmMachine::Stop() {
-    if (!running_.exchange(false)) return;
-    for (auto& vc : vcpus_) {
-        if (vc) vc->CancelRun();
-    }
-    for (auto& t : vcpu_threads_) {
-        if (t.joinable()) t.join();
-    }
-    vcpu_threads_.clear();
+void VmMachine::CleanupResources() {
+    pio_.Clear();
+    mmio_.Clear();
+    bochs_vga_flush_ = nullptr;
+    lapic_tick_ = nullptr;
+    hpet_tick_ = nullptr;
+    acpi_pwr_btn_ = nullptr;
+    vbox_set_mouse_ = nullptr;
+    vbox_set_display_ = nullptr;
     if (vsock_) vsock_->StopHostListener();
     vcpus_.clear();
     blk_devs_.clear();
@@ -478,10 +490,38 @@ void VmMachine::Stop() {
     vtpm2_.reset();
     extra_pci_devs_.clear();
     port_aliases_.clear();
+    pci_.reset();
+    lapic_.reset();
+    ioapic_.reset();
+    hpet_.reset();
+    fw_cfg_.reset();
+    dbgcon_.reset();
+    legacy_.reset();
+    uart_.reset();
+    irq_.reset();
     accel_.reset();
     if (rom_alloc_) { VirtualFree(rom_alloc_, 0, MEM_RELEASE); rom_alloc_ = nullptr; rom_size_ = 0; }
     if (vram_alloc_) { VirtualFree(vram_alloc_, 0, MEM_RELEASE); vram_alloc_ = nullptr; vram_size_ = 0; }
     mem_.Free();
+    active_vcpus_.store(0);
+}
+
+void VmMachine::Stop() {
+    bool was_running = running_.exchange(false);
+    if (was_running) {
+        for (auto& vc : vcpus_) {
+            if (vc) vc->CancelRun();
+        }
+    }
+    std::vector<std::thread> threads;
+    {
+        std::lock_guard<std::mutex> lk(smp_mtx_);
+        threads.swap(vcpu_threads_);
+    }
+    for (auto& t : threads) {
+        if (t.joinable()) t.join();
+    }
+    CleanupResources();
 }
 
 void VmMachine::Pause(bool pause) { paused_.store(pause); }
@@ -672,6 +712,7 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
     auto* vc = vcpus_[idx].get();
     auto t0 = std::chrono::steady_clock::now();
     auto last_fb_flush = t0;
+    int fail_log_cnt = 0;
 
     while (running_.load()) {
         if (paused_.load()) {
@@ -799,8 +840,7 @@ void VmMachine::VcpuThreadMain(uint32_t idx) {
 
             case NW_EXIT_FAIL_ENTRY:
             case NW_EXIT_UNKNOWN: {
-                static int log_cnt = 0;
-                if (log_cnt++ < 8 && serial_cb_) {
+                if (fail_log_cnt++ < 8 && serial_cb_) {
                     char msg[160]{};
                     std::snprintf(msg, sizeof(msg),
                         "\r\n[NoWare VMM] Exit=%u hw_reason=0x%X qual=0x%llX rip=0x%llX\r\n",

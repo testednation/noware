@@ -28,6 +28,7 @@ class AddressSpace {
 public:
     bool Register(uint64_t base, uint64_t size, IIoDevice* dev);
     void Unregister(uint64_t base);
+    void Clear();
 
     bool Read(uint64_t addr, uint32_t size, uint64_t& out_val) const;
     bool Write(uint64_t addr, uint32_t size, uint64_t value) const;

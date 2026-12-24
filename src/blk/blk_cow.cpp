@@ -47,7 +47,13 @@ public:
                     uint8_t hdr[24]{};
                     if (!file_.ReadAt(0, hdr, 24, err)) return false;
                     if (detail::ReadLE64(hdr) == kCowMagic) {
-                        cluster_size_ = detail::ReadLE32(hdr + 8);
+                        uint32_t hdr_cluster = detail::ReadLE32(hdr + 8);
+                        if (hdr_cluster < 4096 || hdr_cluster > (16u * 1024u * 1024u) ||
+                            (hdr_cluster & (hdr_cluster - 1u)) != 0) {
+                            if (err) *err = "Corrupt CoW overlay header: invalid cluster size";
+                            return false;
+                        }
+                        cluster_size_ = hdr_cluster;
                         info_.block_size = cluster_size_;
                         uint64_t pos = 24;
                         while (pos + 8 + cluster_size_ <= fsz) {
@@ -111,12 +117,12 @@ public:
     }
 
     bool Write(uint64_t offset, const void* buffer, size_t length, std::string* err) override {
-        g_cow_write_count.fetch_add(1);
-        g_cow_write_bytes.fetch_add(length);
-        if (offset + length > info_.virtual_size) {
+        if (offset > info_.virtual_size || (uint64_t)length > info_.virtual_size - offset) {
             if (err) *err = "Write past end of CoW disk";
             return false;
         }
+        g_cow_write_count.fetch_add(1);
+        g_cow_write_bytes.fetch_add(length);
         std::lock_guard<std::mutex> lk(mtx_);
         const auto* src = static_cast<const uint8_t*>(buffer);
         size_t done = 0;

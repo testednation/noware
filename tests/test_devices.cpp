@@ -847,6 +847,67 @@ static void TestBootProof() {
           "boot: JSON distinguishes executed vs simulated");
 }
 
+static void TestStabilityFixes(const fs::path& dir) {
+    std::printf("-- stability regressions --\n");
+    // 1. AddressSpace::Clear() removes all registered devices (VM Reset UAF guard)
+    {
+        GuestMemory mem; mem.Allocate(1ull << 20);
+        FakeIrq irq;
+        NvmeController nv(mem, irq, 11, nullptr);
+        AddressSpace as;
+        as.Register(0xFE000000ull, 0x4000, &nv);
+        uint64_t val = 0;
+        CHECK(as.Read(0xFE000008ull, 4, val) && val == 0x00010400,
+              "stability: AddressSpace reads registered device");
+        as.Clear();
+        CHECK(!as.Read(0xFE000008ull, 4, val),
+              "stability: AddressSpace::Clear removes all regions");
+    }
+
+    // 2. CoW Write() uint64 overflow rejection
+    {
+        auto base_img = dir / "cow-base.raw";
+        std::string err;
+        noware::blk::CreateDisk(W(base_img), noware::blk::DiskFormat::Raw, 1ull << 20, false, &err);
+        auto base = noware::blk::OpenDisk(W(base_img), true, noware::blk::DiskFormat::Raw, &err);
+        auto cow = noware::blk::OpenCowOverlay(std::move(base), L"", 65536, &err);
+        CHECK(cow != nullptr, "stability: ephemeral CoW opens");
+        uint8_t buf[64]{};
+        CHECK(cow && !cow->Write(UINT64_MAX - 16, buf, sizeof(buf), &err),
+              "stability: CoW rejects uint64 offset+length overflow");
+    }
+
+    // 3. CoW corrupt persistent header rejection (cluster_size == 0 and non-power-of-two)
+    {
+        auto base_img = dir / "cow-base2.raw";
+        std::string err;
+        noware::blk::CreateDisk(W(base_img), noware::blk::DiskFormat::Raw, 1ull << 20, false, &err);
+
+        auto write_bad_hdr = [](const fs::path& p, uint32_t bad_cluster) {
+            uint8_t hdr[24]{};
+            uint64_t magic = 0x31574F43574EULL; // "NWCOW1\0\0"
+            uint64_t vsz = 1ull << 20;
+            std::memcpy(hdr + 0, &magic, 8);
+            std::memcpy(hdr + 8, &bad_cluster, 4);
+            std::memcpy(hdr + 16, &vsz, 8);
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+        };
+
+        auto bad0 = dir / "bad-cluster-0.nwdiff";
+        write_bad_hdr(bad0, 0);
+        auto base1 = noware::blk::OpenDisk(W(base_img), true, noware::blk::DiskFormat::Raw, &err);
+        auto cow1 = noware::blk::OpenCowOverlay(std::move(base1), W(bad0), 65536, &err);
+        CHECK(cow1 == nullptr, "stability: CoW rejects zero cluster_size header");
+
+        auto bad5k = dir / "bad-cluster-5000.nwdiff";
+        write_bad_hdr(bad5k, 5000);
+        auto base2 = noware::blk::OpenDisk(W(base_img), true, noware::blk::DiskFormat::Raw, &err);
+        auto cow2 = noware::blk::OpenCowOverlay(std::move(base2), W(bad5k), 65536, &err);
+        CHECK(cow2 == nullptr, "stability: CoW rejects non-power-of-two cluster_size header");
+    }
+}
+
 int main() {
     std::printf("=== NoWare AHCI/NVMe/e1000 device tests ===\n");
     fs::path dir = fs::temp_directory_path() / "noware-test-devices";
@@ -859,6 +920,7 @@ int main() {
     TestMsixE1000();
     TestNvmeBar64();
     TestBootProof();
+    TestStabilityFixes(dir);
     std::printf("=== %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

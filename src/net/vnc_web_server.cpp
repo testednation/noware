@@ -94,7 +94,7 @@ struct RemoteDisplayServer::Impl {
         uint32_t w = 0, h = 0;
         SnapshotFrame(px, w, h);
 
-        const char name[] = "NoWare v1.3.0 VNC";
+        const char name[] = "NoWare v" NOWARE_VERSION_STR " VNC";
         uint32_t nameLen = (uint32_t)std::strlen(name);
         std::vector<uint8_t> init(24 + nameLen, 0);
         init[0] = (uint8_t)(w >> 8); init[1] = (uint8_t)(w & 0xFF);
@@ -150,10 +150,9 @@ struct RemoteDisplayServer::Impl {
             } else if (msgType == 6) { // ClientCutText
                 uint8_t hdr[7]; if (!RecvAll(cli, hdr, 7)) break;
                 uint32_t len = ((uint32_t)hdr[3] << 24) | ((uint32_t)hdr[4] << 16) | ((uint32_t)hdr[5] << 8) | hdr[6];
-                if (len < 1024 * 1024) {
-                    std::vector<uint8_t> txt(len);
-                    if (len > 0 && !RecvAll(cli, txt.data(), len)) break;
-                }
+                if (len >= 1024 * 1024) break;
+                std::vector<uint8_t> txt(len);
+                if (len > 0 && !RecvAll(cli, txt.data(), len)) break;
             } else {
                 break;
             }
