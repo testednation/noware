@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.9.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.10.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.9.0 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.10.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -72,6 +72,8 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\nowared.cpp %COMMON
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_cli.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-cli.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vmrun.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vboxmanage.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-vboxmanage.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_hyperv.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-hyperv.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_wsl.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-wsl.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-mcp.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib build\obj\noware_x64.res /Fe:build\noware-guest-agent.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
@@ -95,4 +97,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_devices.cpp %COMMON
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_functional.cpp %COMMON_LIBS% /Fe:build\test_functional.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.9.0 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.10.0 X64 TARGETS BUILT SUCCESSFULLY ===

@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    std::printf("NoWare Guest Agent v2.9.0 active -> http://%s:%u (Seamless Mouse + Clipboard + Auto-Mapped Share)\n",
+    std::printf("NoWare Guest Agent v2.10.0 active -> http://%s:%u (Seamless Mouse + Clipboard + Auto-Mapped Share)\n",
                 g_host.c_str(), (unsigned)g_port);
     if (auto_map) AutoMapSharedNetworkDrive();
 

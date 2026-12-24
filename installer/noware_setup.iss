@@ -1,27 +1,31 @@
-; NoWare Workstation Inno Setup script (v2.9.0)
+; NoWare Workstation Inno Setup script (v2.10.0)
 ;
-; Packages the REAL portable-suite payload produced by build_mingw.sh
+; Packages BOTH 64-bit (x64) and 32-bit (x86) suites produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86), including:
 ;   - Cross-compiled Ring-0 hypervisor driver (driver\noware_hv.sys with
-;     Intel VT-x/EPT + Nested VT-x + Shadow EPT02) installed & auto-started
-;     on boot (Admin install).
+;     Intel VT-x/EPT + Nested VT-x + Shadow EPT02 on x64, runtime-gated x86
+;     driver on 32-bit) installed & auto-started on boot (Admin install).
+;   - Drop-in Hyper-V Replacement (noware-hyperv.exe + PowerShell NoWareHyperV
+;     module + hyperv shim + optional Microsoft Hyper-V hypervisor disablement
+;     so bare-metal VT-x is owned by NoWare).
+;   - Drop-in WSL2 Replacement (noware-wsl.exe + wsl shim in user PATH on
+;     Ring-0 VT-x/EPT + VirtIO-VSOCK + VirtIO-FS + Docker Engine — zero Hyper-V).
 ;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)
 ;     with Windows High-Performance Discrete GPU preference registration
 ;     (HKCU\Software\Microsoft\DirectX\UserGpuPreferences -> GpuPreference=2).
 ;   - Nested Virtualization defaults (enable_nested_virt=1) persisted to
-;     noware_defaults.cfg + HKCU\Software\NoWare\Defaults, plus an optional
-;     task to enable Windows Hypervisor Platform (WHPX) for Hyper-V coexistence.
+;     noware_defaults.cfg + HKCU\Software\NoWare\Defaults.
 ;
 ; Compile (Inno Setup 6.7+ / 7.x):
 ;   ISCC /DArch=x64 installer\noware_setup.iss            -> Setup-x64 (admin)
-;   ISCC /DArch=x86 installer\noware_setup.iss            -> Setup-x86 (admin)
+;   ISCC /DArch=x86 installer\noware_setup.iss            -> Setup-x86 (admin, 32-bit)
 ;   ISCC /DArch=x64 /DPerUser installer\noware_setup.iss  -> Setup-x64-PerUser
-;   ISCC /DArch=x86 /DPerUser installer\noware_setup.iss  -> Setup-x86-PerUser
+;   ISCC /DArch=x86 /DPerUser installer\noware_setup.iss  -> Setup-x86-PerUser (32-bit)
 #ifndef Arch
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.9.0"
+#define MyAppVersion "2.10.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -73,14 +77,20 @@ ArchitecturesAllowed=x86compatible
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Additional icons:"
 Name: "contextmenu"; Description: "Add 'Boot with NoWare' + 'Boot as Bare Metal with NoWare' context menus to all 15 supported formats (.iso, .dmg, .vhd, .vhdx, .vmdk, .qcow2, .vdi, .raw, .img, .flp, .vmx, .vbox, .ova, .ovf, .nwvm)"; GroupDescription: "Integrations:"
-Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replacement (sets DOCKER_HOST for your user)"; GroupDescription: "Integrations:"; Flags: unchecked
+Name: "dockerreg"; Description: "Register NoWare as Windows Docker Engine Replacement (sets DOCKER_HOST for your user)"; GroupDescription: "Drop-In System Replacements:"
+#ifdef PerUser
+Name: "hypervreplace"; Description: "Replace Hyper-V CLI/PowerShell with NoWare (installs NoWareHyperV PowerShell module & hyperv shim; per-user does not modify bcdedit)"; GroupDescription: "Drop-In System Replacements:"
+#else
+Name: "hypervreplace"; Description: "Replace Microsoft Hyper-V with NoWare (installs PowerShell NoWareHyperV cmdlets, hyperv CLI shim, and disables Microsoft Hyper-V hypervisor launch so Ring-0 VT-x/EPT is free)"; GroupDescription: "Drop-In System Replacements:"
+#endif
+Name: "wslreplace"; Description: "Replace WSL2 with NoWare WSL Engine (registers wsl CLI shim on Ring-0 VT-x/EPT + VirtIO-VSOCK/FS — zero Hyper-V required)"; GroupDescription: "Drop-In System Replacements:"
 Name: "gpuaccel"; Description: "Enable Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL, 256 MB VRAM) and assign High-Performance discrete GPU in Windows Graphics Settings"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 / WHPX) by default for VMs"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 #ifdef PerUser
 Name: "driverinstall"; Description: "Install the NoWare Ring-0 hypervisor driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #else
 Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + Nested VT-x driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
-Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
+Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence instead of replacing Hyper-V (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #endif
 
 [Files]
@@ -89,11 +99,14 @@ Source: "{#PayloadDir}\nowared.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-vmrun.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-vboxmanage.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\noware-hyperv.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\noware-wsl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-guest-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\noware-img.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\test_live_hardware.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\test_devices.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\test_functional.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\latest.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\live-hardware.md"; DestDir: "{app}\docs"; Flags: ignoreversion
@@ -108,6 +121,8 @@ Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Fl
 Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\register_hyperv_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\register_wsl_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "configure_accel.cmd"; DestDir: "{app}"; Flags: ignoreversion
 
 [Registry]
@@ -123,6 +138,8 @@ Root: HKCU; Subkey: "Software\NoWare\Defaults"; ValueType: dword; ValueName: "en
 
 [Icons]
 Name: "{group}\NoWare Workstation v{#MyAppVersion} ({#Arch})"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\noware.ico"
+Name: "{group}\NoWare WSL2 Terminal"; Filename: "{cmd}"; Parameters: "/k """"{app}\noware-wsl.exe"" --status"""; IconFilename: "{app}\assets\noware.ico"
+Name: "{group}\NoWare Hyper-V Manager CLI"; Filename: "{cmd}"; Parameters: "/k """"{app}\noware-hyperv.exe"" status"""; IconFilename: "{app}\assets\noware.ico"
 Name: "{group}\NoWare Hardware & Driver Status"; Filename: "{cmd}"; Parameters: "/k """"{app}\noware-cli.exe"" status"""; IconFilename: "{app}\assets\noware.ico"
 Name: "{group}\NoWare Live Hardware Boot Test Guide"; Filename: "{app}\docs\live-hardware.md"
 Name: "{autodesktop}\NoWare Workstation v{#MyAppVersion}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\noware.ico"; Tasks: desktopicon
@@ -130,6 +147,13 @@ Name: "{autodesktop}\NoWare Workstation v{#MyAppVersion}"; Filename: "{app}\{#My
 [Run]
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_context_menu.cmd"""; Tasks: contextmenu; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_docker_replacement.cmd"""; Tasks: dockerreg; Flags: runhidden waituntilterminated
+#ifdef PerUser
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_hyperv_replacement.cmd"" --appdir ""{app}"""; Tasks: hypervreplace; Flags: runhidden waituntilterminated
+#else
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_hyperv_replacement.cmd"" --appdir ""{app}"" --disable-ms-hyperv"; Tasks: hypervreplace and (not whpxenable); Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_hyperv_replacement.cmd"" --appdir ""{app}"""; Tasks: hypervreplace and whpxenable; Flags: runhidden waituntilterminated
+#endif
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_wsl_replacement.cmd"" --appdir ""{app}"""; Tasks: wslreplace; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 1 --gpu3d 1 --vram 256 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: nestedvirt and gpuaccel; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 1 --gpu3d 0 --vram 128 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: nestedvirt and (not gpuaccel); Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gpu3d 1 --vram 256 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: (not nestedvirt) and gpuaccel; Flags: runhidden waituntilterminated
@@ -143,9 +167,12 @@ Filename: "{sys}\dism.exe"; Parameters: "/Online /Enable-Feature /FeatureName:Hy
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#MyAppVersion}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_wsl_replacement.cmd"" --appdir ""{app}"" --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareWSL"
+Filename: "{cmd}"; Parameters: "/c ""{app}\register_hyperv_replacement.cmd"" --appdir ""{app}"" --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHyperV"
 #ifndef PerUser
 Filename: "{cmd}"; Parameters: "/c sc stop NoWareHV & sc delete NoWareHV & del /F /Q ""%SystemRoot%\System32\drivers\noware_hv.sys"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"
 #endif
 
 [UninstallDelete]
 Type: files; Name: "{app}\noware_defaults.cfg"
+Type: filesandordirs; Name: "{app}\shims"

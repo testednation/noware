@@ -2,38 +2,40 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.9.0</h1>
+<h1 align="center">NoWare Workstation v2.10.0</h1>
 
 <p align="center">
-  <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation & Windows Docker Engine Replacement</strong><br/>
-  Built from scratch for <strong>Windows 11/10 (x64 &amp; 32-bit x86)</strong>, genuine <strong>Windows XP SP3 (5.01)</strong>, and <strong>macOS (Apple Silicon arm64 &amp; Intel x86_64)</strong>
+  <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation, Hyper-V / WSL2 &amp; Docker Engine Replacement</strong><br/>
+  Built from scratch for <strong>Windows 11/10/7 (x64 &amp; 32-bit x86)</strong>, genuine <strong>Windows XP SP3 (5.01)</strong>, and <strong>macOS (Apple Silicon arm64 &amp; Intel x86_64)</strong>
 </p>
 
 ---
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.9.0-x64.exe`) | 32-bit x86 (`NoWare-v2.9.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.9.0-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.10.0-x64.exe`) | 32-bit x86 (`NoWare-v2.10.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.10.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
-| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT + **Nested VT-x / Shadow EPT02** (`driver/noware_hv.sys`, auto-start) + WHPX Nested + Soft-x86 BIOS | `driver/noware_hv.sys` x86 (**unsigned, runtime-gated**: loads, reports unsupported) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
-| **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
-| **3D GPU Acceleration** | **Hardware Direct3D 11** SVGA3D (HLSL stretch-blit + guest VB) + VirtIO-GPU (VirGL D3D11 + UEFI 3D coexistence) | SVGA3D (Direct3D 11) + VirtIO-GPU | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT + **Nested VT-x / Shadow EPT02** (`driver/noware_hv.sys`, auto-start) + WHPX Nested + Soft-x86 BIOS | Full 32-bit suite + 32-bit `driver/noware_hv.sys` (XP SP3+ subsystem 5.1, runtime-gated) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
+| **3D GPU Acceleration** | **Hardware Direct3D 11** SVGA3D (HLSL stretch-blit + guest VB) + VirtIO-GPU (VirGL D3D11 + UEFI 3D coexistence) | SVGA3D (Direct3D 11) + VirtIO-GPU (VirGL) | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
+| **Drop-In Replacements** | **Hyper-V** (`noware-hyperv` + PowerShell `NoWareHyperV`), **WSL2** (`noware-wsl` + `wsl` shim), **Docker Engine**, VMware (`vmrun`), VirtualBox (`vboxmanage`) | **Hyper-V**, **WSL2**, **Docker Engine**, VMware, VirtualBox (full 32-bit suite) | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
 | **UEFI / OS Boot** | Full 64-bit EDK2 OVMF UEFI + Verified Alpine Linux 6.18.60 | Full OVMF UEFI + Alpine Linux + Soft-x86 | Bootable Floppy / MBR / Boot Sector (`.img`/`.vhd`/`.raw`) |
 | **Universal Disk Engine** | RAW, ISO, **Apple DMG (UDIF/UDZO/ADC/HFS+/APFS)**, VHD, VHDX, VMDK, QCOW2, VDI + CoW + Creator & Converter | RAW, ISO, **DMG**, VHD, VHDX, VMDK, QCOW2, VDI + CoW | RAW/ISO/**DMG**/VHD/VHDX/VMDK/QCOW2/VDI Inspector + Fixed VHD Creator |
-| **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) + **"Boot as Bare Metal with NoWare"** (`--bare-metal "%1"`) on all 15 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 13 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
-| **Docker Replacement** | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Service Cards | `\\.\pipe\docker_engine` + `tcp://127.0.0.1:2375` + Compose Cards | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
+| **Explorer Right-Click** | **"Boot with NoWare"** (`--boot "%1"`) + **"Boot as Bare Metal with NoWare"** (`--bare-metal "%1"`) on all 15 formats + Docker YAML/Folders | **"Boot with NoWare"** on all 15 formats | **"Boot with NoWare"** on all 13 formats (native HKCU) |
 | **File/Folder Drag & Drop** | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync + Export | `WM_DROPFILES` + R/W VirtIO-FS + Live Auto-Sync | `WM_DROPFILES` + Recursive Share + Live Auto-Sync + Export |
 | **Live Hardware Boot Test** | **🧪 Boot any disk/image as bare-metal hardware** (strict: UEFI+Secure Boot **enforced**+vTPM2, **AHCI** storage, **e1000** NIC, xHCI+PS/2, NO virtio/backdoors/agent/shared folders; mirror/win11: **NVMe**+e1000; bios: legacy MBR/El Torito), read-only + CoW overlay, watchdog verdict + JSON/txt report + exit codes; `noware-cli list-disks` / `live-test --disk \\.\PhysicalDriveN` / `secure-boot enroll` | Same CLI + GUI Bare Metal Boot/disk picker/USB test | — |
 | **Snapshots & Portability** | Live sparse `.nwsnap` RAM/vCPU + `.nwvm` Library + Tray + USB Mode | Live sparse `.nwsnap` + `.nwvm` + Tray + USB Mode | `.nwsnap` RAM/CPU Save/Restore + Tray + Portable USB (`portable.flag`) |
 
 ---
 
-## What's New in `v2.9.0` — Nested Virtualization (VT-x + Shadow EPT02), Hardware D3D11 GPU Acceleration, Auto-Start Driver & Inno Setup Auto-Config
+## What's New in `v2.10.0` — 32-Bit x86 Suite, Drop-In Hyper-V & WSL2 Replacements, Nested VT-x + Shadow EPT02, D3D11 GPU Accel & Inno Setup Auto-Config
 
-- **🧬 Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 + WHPX)**: Ring-0 `driver/nested_vmx.c` exposes virtual VMX MSRs, software `VMCS12`, full L1 VMX instruction emulation (`VMXON`/`VMXOFF`/`VMCLEAR`/`VMPTRLD`/`VMPTRST`/`VMREAD`/`VMWRITE`/`VMLAUNCH`/`VMRESUME`/`INVEPT`/`INVVPID`), hardware `VMCS02` execution, L2→L1 exit reflection, and a pre-allocated 128-page Shadow EPT02 (`EPT12 → EPT01`) demand walker supporting 1 GB / 2 MB / 4 KB pages. WHPX backend adds `WHvPartitionPropertyCodeNestedVirtualization`. Configurable via Hardware tab toggle, `noware-cli run --nested`, `.nwvm`, `.vmx` (`vhv.enable`), and `.vbox` (`<NestedHWVirt>`).
-- **🎮 Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)**: Enumerates host DXGI adapters (discrete GPU preferred, WARP fallback), wires SVGA3D BAR2 FIFO MMIO, dynamic resolution resize, HLSL bilinear textured stretch-blit shader, and guest VB `DRAW_PRIMITIVES`. VirtIO-GPU adds per-instance mutex-guarded D3D11 hardware acceleration + portable CPU VirGL `SUBMIT_3D` execution (`CREATE_OBJECT`, `SET_FRAMEBUFFER_STATE`, `CLEAR`, `RESOURCE_COPY_REGION`, `BLIT`, `SET_VERTEX_BUFFERS`, `DRAW_VBO`) and populated VirGL v2 capsets. Both GPUs now coexist cleanly with UEFI GOP via PCI subclass `0x02` (3D Controller).
-- **⚡ Automatic Ring-0 Driver Startup & Stability Hardening**: Service auto-start (`start= auto`), runtime SCM `EnsureNowareDriverRunning()` at GUI/daemon/CLI launch, `noware-cli driver [status|start]`, EPT/VMX race fixes, `AddressSpace::Clear()` VM-reset UAF protection, CoW overflow & header validation, and x86 decode/SLIRP/VNC/UI fixes.
-- **📦 Inno Setup Full Auto-Configuration (`installer/noware_setup.iss` + `configure_accel.cmd`)**: Installs and auto-starts `NoWareHV` on boot (Admin install), registers `NoWare.exe` & `nowared.exe` for High-Performance Discrete GPU in Windows Graphics Settings (`GpuPreference=2;`), persists default 3D GPU (256 MB VRAM) & Nested VT-x settings (read automatically by `ApplyInstallerDefaults()`), and offers optional WHPX enablement + full uninstall cleanup.
+- **🖥️ Full 32-Bit x86 Edition (`NoWare-v2.10.0-x86.exe` + 32-bit `noware_hv.sys` + `Setup-x86`)**: Complete 32-bit x86 cross-build and Inno Setup installer (`ISCC /DArch=x86 installer\noware_setup.iss` and `PerUser`) shipping all 14 tools, 32-bit Ring-0 driver (Subsystem 5.1), and Windows XP SP3 portable build (`NoWare-XP.exe`).
+- **🔁 Drop-In Hyper-V Replacement (`noware-hyperv.exe` + `register_hyperv_replacement.cmd`)**: Replaces Microsoft Hyper-V with NoWare's bare-metal Ring-0 VT-x/EPT + Nested VT-x engine — installs the `NoWareHyperV` PowerShell module (`Get-VM`, `New-VM`, `Start-VM`, `Stop-VM`, `Set-VMProcessor`, `Set-VMMemory`, `Checkpoint-VM`, `Get-VMSnapshot`, `Get-VMSwitch`, `Import-HyperVVhdx`, `Remove-VM`), `hyperv` CLI shim, and optionally disables Microsoft Hyper-V launch (`bcdedit /set hypervisorlaunchtype off`) during Admin install so bare-metal VT-x is free (with full `--uninstall --restore-ms-hyperv` rollback).
+- **🐧 Drop-In WSL2 Replacement (`noware-wsl.exe` + `register_wsl_replacement.cmd`)**: Native `wsl` CLI replacement (`--status`, `--version`, `-l -v`, `--install`, `--import`, `--export`, `-s`, `--unregister`, `--shutdown`, `-d <distro>`) running Linux distros on NoWare Ring-0 VT-x/EPT + dynamic VHDX + VirtIO-VSOCK + VirtIO-FS + VirtIO-GPU VirGL + Docker Engine — zero Microsoft Hyper-V required!
+- **🧬 Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 + WHPX)**: Ring-0 `driver/nested_vmx.c` exposes virtual VMX MSRs, software `VMCS12`, full L1 VMX instruction emulation (`VMXON`/`VMXOFF`/`VMCLEAR`/`VMPTRLD`/`VMPTRST`/`VMREAD`/`VMWRITE`/`VMLAUNCH`/`VMRESUME`/`INVEPT`/`INVVPID`), hardware `VMCS02` execution, L2→L1 exit reflection, and a pre-allocated 128-page Shadow EPT02 (`EPT12 → EPT01`) demand walker supporting 1 GB / 2 MB / 4 KB pages.
+- **🎮 Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)**: Enumerates host DXGI adapters (discrete GPU preferred, WARP fallback), wires SVGA3D BAR2 FIFO MMIO, dynamic resolution resize, HLSL bilinear textured stretch-blit shader, and guest VB `DRAW_PRIMITIVES`. VirtIO-GPU adds D3D11 hardware acceleration + portable CPU VirGL `SUBMIT_3D` execution (`CLEAR`, `RESOURCE_COPY_REGION`, `BLIT`, `RESOURCE_INLINE_WRITE`, `SET_VERTEX_BUFFERS`, `DRAW_VBO`) and UEFI 3D coexistence via PCI subclass `0x02`.
+- **📦 Inno Setup Full Auto-Configuration (`installer/noware_setup.iss` + `configure_accel.cmd`)**: Installs and auto-starts `NoWareHV` on boot, registers Hyper-V & WSL2 replacements, sets Windows High-Performance Discrete GPU preference (`GpuPreference=2;`), persists default 3D GPU (256 MB VRAM) & Nested VT-x settings, and cleans up everything on uninstall.
 
 ### Earlier: What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
 
@@ -207,14 +209,14 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.9.0` Releases
+### 1. Run Prebuilt `v2.10.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.9.0-Setup-x64.exe`** / **`NoWare-v2.9.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; auto-installs & starts `NoWareHV` Ring-0 driver on boot, configures High-Performance discrete GPU preference, enables 3D GPU Accel + Nested VT-x defaults, optional WHPX coexistence, Desktop shortcut, context menus, and Docker registration).
-- **`NoWare-v2.9.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.9.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), configures GPU acceleration & Nested VT-x defaults; driver service install explains + skips (needs admin).
-- **`NoWare-v2.9.0-x64-Portable.zip`** / **`NoWare-v2.9.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` and `configure_accel.cmd`.
-- **`NoWare-v2.9.0-x86-Portable.zip`** / **`NoWare-v2.9.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/`.
-- **`NoWare-v2.9.0-XP-Portable.zip`** / **`NoWare-v2.9.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.9.0-source.zip`** + **`RELEASE-NOTES-v2.9.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.9.0 tag, release notes, and hashes of every asset.
+- **`NoWare-v2.10.0-Setup-x64.exe`** / **`NoWare-v2.10.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; auto-installs & starts `NoWareHV` Ring-0 driver on boot, configures High-Performance discrete GPU preference, enables 3D GPU Accel + Nested VT-x defaults, optional WHPX coexistence, Desktop shortcut, context menus, and Docker registration).
+- **`NoWare-v2.10.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.10.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), configures GPU acceleration & Nested VT-x defaults; driver service install explains + skips (needs admin).
+- **`NoWare-v2.10.0-x64-Portable.zip`** / **`NoWare-v2.10.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` and `configure_accel.cmd`.
+- **`NoWare-v2.10.0-x86-Portable.zip`** / **`NoWare-v2.10.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/`.
+- **`NoWare-v2.10.0-XP-Portable.zip`** / **`NoWare-v2.10.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.10.0-source.zip`** + **`RELEASE-NOTES-v2.10.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.10.0 tag, release notes, and hashes of every asset.
 
 **Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
 

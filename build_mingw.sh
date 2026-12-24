@@ -78,6 +78,10 @@ build_arch() {
   pids="$pids $!"
   $cxx $flags -municode src/daemon/noware_vboxmanage.cpp $objs $res -o "$out/noware-vboxmanage.exe" $LIBS &
   pids="$pids $!"
+  $cxx $flags -municode src/daemon/noware_hyperv.cpp $objs $res -o "$out/noware-hyperv.exe" $LIBS &
+  pids="$pids $!"
+  $cxx $flags -municode src/daemon/noware_wsl.cpp    $objs $res -o "$out/noware-wsl.exe"    $LIBS &
+  pids="$pids $!"
   $cxx $flags src/daemon/noware_mcp.cpp      $objs $res -o "$out/noware-mcp.exe"      $LIBS &
   pids="$pids $!"
   $cxx $flags src/guest/noware_guest_agent.cpp $res -o "$out/noware-guest-agent.exe" -lws2_32 -luser32 -lmpr -lshell32 &
@@ -97,10 +101,11 @@ build_arch() {
   # Portable package
   cp "$out/NoWare.exe" "$pkg/NoWare-v$VERSION-$arch.exe"
   cp "$out/nowared.exe" "$out/noware-cli.exe" "$out/noware-vmrun.exe" \
-     "$out/noware-vboxmanage.exe" "$out/noware-mcp.exe" \
-     "$out/noware-guest-agent.exe" "$out/noware-img.exe" \
-     "$out/test_live_hardware.exe" "$out/test_devices.exe" "$pkg/"
-  cp README.md latest.txt register_context_menu.cmd register_docker_replacement.cmd installer/configure_accel.cmd "$pkg/"
+     "$out/noware-vboxmanage.exe" "$out/noware-hyperv.exe" "$out/noware-wsl.exe" \
+     "$out/noware-mcp.exe" "$out/noware-guest-agent.exe" "$out/noware-img.exe" \
+     "$out/test_live_hardware.exe" "$out/test_devices.exe" "$out/test_functional.exe" "$pkg/"
+  cp README.md latest.txt register_context_menu.cmd register_docker_replacement.cmd \
+     register_hyperv_replacement.cmd register_wsl_replacement.cmd installer/configure_accel.cmd "$pkg/"
   cp docs/live-hardware.md docs/roadmap.md docs/devices.md "$pkg/"
   if [ -f "build-mingw/driver-$arch/noware_hv.sys" ]; then
     mkdir -p "$pkg/driver"

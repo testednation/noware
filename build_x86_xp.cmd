@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================================
-echo  NoWare v2.9.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
+echo  NoWare v2.10.0 - 32-bit x86 Modern + Windows XP SP3 (5.01) Edition Builder
 echo ============================================================================
 
 set "MSVC_ROOT=C:\BuildTools\VC\Tools\MSVC\14.52.37025"
@@ -26,7 +26,7 @@ if not exist build\x86\obj\ui mkdir build\x86\obj\ui
 if not exist build\xp\obj mkdir build\xp\obj
 
 echo.
-echo === [0/4] Compiling NoWare v2.9.0 Icon and Version Resource (x86/XP) ===
+echo === [0/4] Compiling NoWare v2.10.0 Icon and Version Resource (x86/XP) ===
 rc /nologo /fo build\x86\obj\noware_x86.res assets\noware.rc || exit /b 1
 
 echo.
@@ -76,6 +76,10 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vmrun.cpp %C
    /Fe:build\x86\noware-vmrun.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vboxmanage.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
    /Fe:build\x86\noware-vboxmanage.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_hyperv.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
+   /Fe:build\x86\noware-hyperv.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_wsl.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
+   /Fe:build\x86\noware-wsl.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp %COMMON_LIBS86% build\x86\obj\noware_x86.res ^
    /Fe:build\x86\noware-mcp.exe /Fo:build\x86\obj\daemon\ /link /MACHINE:X86 || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib build\x86\obj\noware_x86.res ^
@@ -99,4 +103,4 @@ link /nologo /MACHINE:X86 /NODEFAULTLIB /ENTRY:XpCliEntry /SUBSYSTEM:CONSOLE,5.0
    /OUT:build\xp\noware-img-xp.exe || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.9.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===
+echo === ALL NOWARE v2.10.0 32-BIT X86 AND WINDOWS XP SP3 (5.01) TARGETS BUILT ===

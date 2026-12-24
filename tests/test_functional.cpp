@@ -1,4 +1,4 @@
-// NoWare v2.9.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.10.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup & Ring-0 driver auto-start / GPU high-performance / Nested VT-x manifest contracts
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 9 && NOWARE_VERSION_PATCH == 0,
-          "ver: NOWARE_VERSION macros = 2.9.0");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.9.0" && std::string(NOWARE_VERSION_TAG) == "v2.9.0",
-          "ver: NOWARE_VERSION_STR/TAG = 2.9.0 / v2.9.0");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 10 && NOWARE_VERSION_PATCH == 0,
+          "ver: NOWARE_VERSION macros = 2.10.0");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.10.0" && std::string(NOWARE_VERSION_TAG) == "v2.10.0",
+          "ver: NOWARE_VERSION_STR/TAG = 2.10.0 / v2.10.0");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,43 +77,53 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.9.0") != std::string::npos, "ver: latest.txt = v2.9.0");
+    CHECK(latest.find("v2.10.0") != std::string::npos, "ver: latest.txt = v2.10.0");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.9.0") != std::string::npos, "ver: CMakeLists.txt = 2.9.0");
+    CHECK(cmake.find("VERSION 2.10.0") != std::string::npos, "ver: CMakeLists.txt = 2.10.0");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.9.0\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.9.0");
+    CHECK(iss.find("#define MyAppVersion \"2.10.0\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.10.0");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,9,0,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.9.0.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.9.0");
+    CHECK(rc.find("FILEVERSION 2,10,0,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.10.0.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.10.0");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,9,0,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.9.0");
+    CHECK(drv_rc.find("FILEVERSION 2,10,0,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.10.0");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.9.0.0") != std::string::npos && drv_inf.find("StartType=2") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.9.0.0 with StartType=2 (auto-start)");
+    CHECK(drv_inf.find("2.10.0.0") != std::string::npos && drv_inf.find("StartType=2") != std::string::npos,
+          "ver: driver/noware_hv.inf = 2.10.0.0 with StartType=2 (auto-start)");
 }
 
-// ------------------------------------------------------------------ 2. Inno Setup & Driver Auto-Start Contracts
+// ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Hyper-V & WSL Contracts
 static void TestInstallerAndDriverContracts(const fs::path& repo) {
-    std::printf("-- functional: Inno Setup & driver auto-start contracts --\n");
+    std::printf("-- functional: Inno Setup, 32-bit x86, Hyper-V & WSL replacement contracts --\n");
     if (repo.empty()) return;
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
+    CHECK(iss.find("ArchitecturesAllowed=x86compatible") != std::string::npos &&
+          iss.find("ArchitecturesAllowed=x64compatible") != std::string::npos,
+          "inno: supports both 64-bit x64 and 32-bit x86 installers");
     CHECK(iss.find("Name: \"gpuaccel\"") != std::string::npos,
           "inno: gpuaccel task defined");
     CHECK(iss.find("Name: \"nestedvirt\"") != std::string::npos,
           "inno: nestedvirt task defined");
     CHECK(iss.find("Name: \"driverinstall\"") != std::string::npos,
           "inno: driverinstall task defined");
+    CHECK(iss.find("Name: \"hypervreplace\"") != std::string::npos,
+          "inno: hypervreplace task defined");
+    CHECK(iss.find("Name: \"wslreplace\"") != std::string::npos,
+          "inno: wslreplace task defined");
     CHECK(iss.find("Name: \"whpxenable\"") != std::string::npos,
           "inno: optional whpxenable task defined");
+    CHECK(iss.find("noware-hyperv.exe") != std::string::npos &&
+          iss.find("noware-wsl.exe") != std::string::npos,
+          "inno: bundles noware-hyperv.exe and noware-wsl.exe");
     CHECK(iss.find("UserGpuPreferences") != std::string::npos &&
           iss.find("GpuPreference=2;") != std::string::npos,
           "inno: registers Windows High-Performance discrete GPU preference (GpuPreference=2)");
@@ -126,13 +136,27 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
     CHECK(iss.find("install_driver.cmd\"\" --auto --non-interactive") != std::string::npos,
           "inno: installs & auto-starts Ring-0 driver non-interactively");
     CHECK(iss.find("sc stop NoWareHV") != std::string::npos &&
+          iss.find("register_wsl_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
+          iss.find("register_hyperv_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
           iss.find("noware_defaults.cfg") != std::string::npos,
-          "inno: uninstall cleans NoWareHV service and defaults config");
+          "inno: uninstall cleanly reverts WSL, Hyper-V, NoWareHV service, and defaults");
 
     auto accel_cmd = ReadTextFile(repo / "installer" / "configure_accel.cmd");
     CHECK(accel_cmd.find("GpuPreference=2;") != std::string::npos &&
           accel_cmd.find("enable_nested_virt=") != std::string::npos,
           "inno: configure_accel.cmd writes noware_defaults.cfg and GPU registry preference");
+
+    auto hv_cmd = ReadTextFile(repo / "register_hyperv_replacement.cmd");
+    CHECK(hv_cmd.find("NoWareHyperV.psm1") != std::string::npos &&
+          hv_cmd.find("hypervisorlaunchtype off") != std::string::npos &&
+          hv_cmd.find("--restore-ms-hyperv") != std::string::npos,
+          "hyperv: register_hyperv_replacement.cmd installs PowerShell module, frees VT-x, and supports rollback");
+
+    auto wsl_cmd = ReadTextFile(repo / "register_wsl_replacement.cmd");
+    CHECK(wsl_cmd.find("wsl.cmd") != std::string::npos &&
+          wsl_cmd.find("WSL_BACKEND") != std::string::npos &&
+          wsl_cmd.find("--uninstall") != std::string::npos,
+          "wsl: register_wsl_replacement.cmd installs user-PATH wsl shim cleanly with rollback");
 
     auto drv_cmd = ReadTextFile(repo / "driver" / "install_driver.cmd");
     CHECK(drv_cmd.find("start= auto") != std::string::npos,
