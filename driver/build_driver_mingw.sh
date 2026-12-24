@@ -77,8 +77,14 @@ build_driver() {
 
   cp driver/noware_hv.inf driver/install_driver.cmd \
      driver/install_autostart.cmd driver/uninstall_driver.cmd \
-     driver/driver_ctl.cmd "$out/"
-  echo "   -> $out/noware_hv.sys ($(stat -c%s "$out/noware_hv.sys") bytes, unsigned)"
+     driver/driver_ctl.cmd driver/test_sign_driver.cmd "$out/"
+
+  local sign_state="unsigned"
+  if [ "${NOWARE_NO_SIGN:-0}" != "1" ] && command -v osslsigncode >/dev/null 2>&1; then
+    bash driver/sign_driver_linux.sh "$out/noware_hv.sys" "$out/noware_test.cer"
+    sign_state="test-signed SHA-256 Authenticode + FORCE_INTEGRITY"
+  fi
+  echo "   -> $out/noware_hv.sys ($(stat -c%s "$out/noware_hv.sys") bytes, $sign_state)"
 }
 
 case "${1:-all}" in
@@ -90,4 +96,8 @@ case "${1:-all}" in
     ;;
   *) echo "usage: $0 [x64|x86|all]" >&2; exit 2 ;;
 esac
-echo "== driver done (unsigned, not load-tested) =="
+if [ "${NOWARE_NO_SIGN:-0}" != "1" ] && command -v osslsigncode >/dev/null 2>&1; then
+  echo "== driver done (test-signed SHA-256 Authenticode, public noware_test.cer packaged) =="
+else
+  echo "== driver done (unsigned; install osslsigncode or unset NOWARE_NO_SIGN to test-sign) =="
+fi

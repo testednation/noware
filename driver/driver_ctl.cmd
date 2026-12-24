@@ -37,9 +37,25 @@ if /I "%~1"=="uninstall" (
     sc delete NoWareHV
     goto :eof
 )
+if /I "%~1"=="test-sign" (
+    if exist "%~dp0test_sign_driver.cmd" (
+        call "%~dp0test_sign_driver.cmd" --self-sign --enable-testsigning
+        exit /b %errorlevel%
+    )
+    echo test_sign_driver.cmd not found.
+    exit /b 1
+)
+if /I "%~1"=="verify-sig" (
+    if exist "%~dp0test_sign_driver.cmd" (
+        call "%~dp0test_sign_driver.cmd" --verify
+        exit /b %errorlevel%
+    )
+    echo test_sign_driver.cmd not found.
+    exit /b 1
+)
 if /I "%~1"=="status" (
     sc query NoWareHV
     sc qc NoWareHV
     goto :eof
 )
-echo Usage: driver_ctl.cmd [install^|install-demand^|autostart^|start^|stop^|uninstall^|status]
+echo Usage: driver_ctl.cmd [install^|install-demand^|autostart^|start^|stop^|uninstall^|test-sign^|verify-sig^|status]

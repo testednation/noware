@@ -1,16 +1,18 @@
-; NoWare Workstation Inno Setup script (v2.10.0)
+; NoWare Workstation Inno Setup script (v2.11.0)
 ;
 ; Packages BOTH 64-bit (x64) and 32-bit (x86) suites produced by build_mingw.sh
 ; (build-mingw\pkg-x64 / pkg-x86), including:
-;   - Cross-compiled Ring-0 hypervisor driver (driver\noware_hv.sys with
-;     Intel VT-x/EPT + Nested VT-x + Shadow EPT02 on x64, runtime-gated x86
-;     driver on 32-bit) installed & auto-started on boot (Admin install).
+;   - Cross-compiled, SHA-256 Authenticode test-signed Ring-0 hypervisor driver
+;     (driver\noware_hv.sys with FORCE_INTEGRITY + Intel VT-x/EPT + Nested VT-x
+;     + Shadow EPT02 on x64, runtime-gated x86 driver on 32-bit) + on-device
+;     machine-local test-signer (driver\test_sign_driver.cmd) installed &
+;     auto-started on boot (Admin install).
 ;   - Drop-in Hyper-V Replacement (noware-hyperv.exe + PowerShell NoWareHyperV
 ;     module + hyperv shim + optional Microsoft Hyper-V hypervisor disablement
 ;     so bare-metal VT-x is owned by NoWare).
 ;   - Drop-in WSL2 Replacement (noware-wsl.exe + wsl shim in user PATH on
 ;     Ring-0 VT-x/EPT + VirtIO-VSOCK + VirtIO-FS + Docker Engine — zero Hyper-V).
-;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)
+;   - Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D/VirGL, 256 MB VRAM)
 ;     with Windows High-Performance Discrete GPU preference registration
 ;     (HKCU\Software\Microsoft\DirectX\UserGpuPreferences -> GpuPreference=2).
 ;   - Nested Virtualization defaults (enable_nested_virt=1) persisted to
@@ -25,7 +27,7 @@
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.10.0"
+#define MyAppVersion "2.11.0"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -90,6 +92,7 @@ Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT +
 Name: "driverinstall"; Description: "Install the NoWare Ring-0 hypervisor driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #else
 Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + Nested VT-x driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
+Name: "drivertestsign"; Description: "Test-sign driver locally on this PC (creates one-time machine-local cert, signs noware_hv.sys, trusts public cert, deletes private key, and enables Windows Test Signing — requires Secure Boot off + reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence instead of replacing Hyper-V (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #endif
 
@@ -119,6 +122,8 @@ Source: "{#PayloadDir}\driver\install_driver.cmd"; DestDir: "{app}\driver"; Flag
 Source: "{#PayloadDir}\driver\install_autostart.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\uninstall_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#PayloadDir}\driver\driver_ctl.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "{#PayloadDir}\driver\test_sign_driver.cmd"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "{#PayloadDir}\driver\noware_test.cer"; DestDir: "{app}\driver"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\register_context_menu.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_docker_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\register_hyperv_replacement.cmd"; DestDir: "{app}"; Flags: ignoreversion
@@ -159,9 +164,11 @@ Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 1 --gp
 Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gpu3d 1 --vram 256 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: (not nestedvirt) and gpuaccel; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gpu3d 0 --vram 128 --appdir ""{app}"" --exe ""{#MyAppExeName}"""; Tasks: (not nestedvirt) and (not gpuaccel); Flags: runhidden waituntilterminated
 #ifdef PerUser
-Filename: "{cmd}"; Parameters: "/c echo Per-user install: the ring-0 driver service needs Administrator, so it was NOT installed. Driver files are in {app}\driver - run install_driver.cmd as Administrator later if you want it (UNSIGNED driver; see README). & pause"; Tasks: driverinstall; Flags: waituntilterminated
+Filename: "{cmd}"; Parameters: "/c echo Per-user install: the ring-0 driver service needs Administrator, so it was NOT installed. Driver files are in {app}\driver - run install_driver.cmd or test_sign_driver.cmd as Administrator later if you want it. & pause"; Tasks: driverinstall; Flags: waituntilterminated
 #else
-Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --non-interactive"; Tasks: driverinstall; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --self-sign --enable-testsigning --non-interactive"; Tasks: driverinstall and drivertestsign; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --trust-cert --non-interactive"; Tasks: driverinstall and (not drivertestsign); Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\test_sign_driver.cmd"" --self-sign --enable-testsigning --non-interactive"; Tasks: (not driverinstall) and drivertestsign; Flags: runhidden waituntilterminated
 Filename: "{sys}\dism.exe"; Parameters: "/Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart"; Tasks: whpxenable; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#MyAppVersion}"; Flags: nowait postinstall skipifsilent
@@ -170,7 +177,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#My
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_wsl_replacement.cmd"" --appdir ""{app}"" --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareWSL"
 Filename: "{cmd}"; Parameters: "/c ""{app}\register_hyperv_replacement.cmd"" --appdir ""{app}"" --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHyperV"
 #ifndef PerUser
-Filename: "{cmd}"; Parameters: "/c sc stop NoWareHV & sc delete NoWareHV & del /F /Q ""%SystemRoot%\System32\drivers\noware_hv.sys"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\uninstall_driver.cmd"" --remove-cert"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNoWareHV"
 #endif
 
 [UninstallDelete]

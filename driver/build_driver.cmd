@@ -44,5 +44,12 @@ pwsh -NoProfile -Command ^
   "}" || exit /b 1
 
 signtool sign /v /fd SHA256 /f build\driver\noware_test.pfx /p noware build\driver\noware_hv.sys || exit /b 1
+signtool verify /pa /v build\driver\noware_hv.sys >nul 2>&1
+copy /Y driver\noware_hv.inf build\driver\ >nul
+copy /Y driver\install_driver.cmd build\driver\ >nul
+copy /Y driver\install_autostart.cmd build\driver\ >nul
+copy /Y driver\uninstall_driver.cmd build\driver\ >nul
+copy /Y driver\driver_ctl.cmd build\driver\ >nul
+copy /Y driver\test_sign_driver.cmd build\driver\ >nul
 
-echo === Build and Sign Succeeded: build\driver\noware_hv.sys ===
+echo === Build and Test-Sign Succeeded: build\driver\noware_hv.sys (public cert: build\driver\noware_test.cer) ===

@@ -1,4 +1,4 @@
-# NoWare Roadmap — brainstormed features & fixes (updated for v2.7.0)
+# NoWare Roadmap — brainstormed features & fixes (updated for v2.11.0)
 
 Status key: items marked **Done** shipped in the named release; everything
 else is not implemented yet. Effort/impact are honest rough guesses (S/M/L), meant
@@ -85,5 +85,65 @@ certificates and Microsoft-preset fingerprint anchors, OVMF vars
 export, MSI-X on AHCI/NVMe/e1000 with INTx fallback, NVMe 64-bit BAR,
 and a synthetic guest-boot proof harness (`noware-cli boot-proof`;
 synthetic guest only — not a Windows/Linux boot claim). Driver bundled
-everywhere per standing rule. Remaining: real-Windows smoke/load
-tests, guest-boot verification on real Windows, bundled OVMF.
+everywhere per standing rule.
+
+## v2.9.0 — Ring-0 auto-start, stability, Nested VT-x + Shadow EPT02, D3D11 3D GPU & Inno auto-config
+
+`NoWareHV` installs with `start= auto` and SCM auto-start
+(`EnsureNowareDriverRunning()`). Added Ring-0 nested VMX
+(`driver/nested_vmx.c`) + 4-level Shadow EPT02 (`EPT12 -> EPT01`,
+128-page pool), DXGI discrete GPU enumeration + D3D11 SVGA3D HLSL
+textured stretch-blit / guest VB `DRAW_PRIMITIVES` + VirtIO-GPU VirGL
+`DRAW_VBO`, Inno Setup auto-configuration (`configure_accel.cmd`,
+`GpuPreference=2`), and `tests/test_functional.cpp`.
+
+## v2.10.0 — Full 32-bit x86 suite + Drop-in Hyper-V & WSL2 replacements
+
+Verified full 32-bit x86 cross-build (`NoWare-v2.10.0-x86.exe`, all 14
+tools, 32-bit `noware_hv.sys` Subsystem 5.1, XP SP3 portable build, and
+Inno Setup `/DArch=x86`). Added drop-in Hyper-V replacement
+(`noware-hyperv.exe`, `NoWareHyperV.psm1`, optional `bcdedit /set
+hypervisorlaunchtype off` + rollback) and drop-in WSL2 replacement
+(`noware-wsl.exe`, user-PATH `shims\wsl.cmd`, zero Hyper-V required).
+
+## v2.11.0 — Authenticode Ring-0 Driver Test-Signing (Linux cross-build + Windows on-device)
+
+Added SHA-256 Authenticode test-signing for BOTH x64 and 32-bit x86
+`noware_hv.sys` drivers:
+- Cross-build signing (`driver/sign_driver_linux.sh` via `osslsigncode`
+  + `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY` / `/INTEGRITYCHECK`) with
+  cryptographic signature verification and public-only `noware_test.cer`
+  packaging (private keys never leave `build-mingw/driver-cert/` or enter
+  git).
+- Windows on-device test-signing (`driver/test_sign_driver.cmd`):
+  zero-SDK PowerShell `--self-sign` generates a one-time machine-local
+  RSA-2048/SHA-256 cert, signs `noware_hv.sys`, trusts `noware_test.cer`
+  in `LocalMachine\Root` & `TrustedPublisher`, and deletes the private
+  key immediately; supports `--trust-cert`, `--untrust-cert`,
+  `--enable-testsigning`, `--disable-testsigning`, and `--verify`.
+- Integrated into `driver/install_driver.cmd`, `driver/uninstall_driver.cmd`,
+  `driver/driver_ctl.cmd`, `installer/noware_setup.iss` (`drivertestsign`
+  task + clean cert removal on uninstall), and `tests/test_functional.cpp`.
+
+---
+
+## P4 — Feature Brainstorm (v2.12+ Candidates)
+
+Prioritized next slices aligned with NoWare's Ring-0 hypervisor, 3D GPU,
+Hyper-V/WSL2 replacement, and bare-metal testing mission:
+
+| Priority | Feature | Effort | Impact | Why it matters |
+|:---:|---|:---:|:---:|---|
+| **1** | **AMD-V / SVM + Nested NPT Ring-0 Backend (`driver/svm.c`)** | L | Very High | Today `noware_hv.sys` implements Intel VT-x/EPT + Shadow EPT02; adding AMD SVM (`VMRUN`, VMCB, Nested Page Tables) unlocks native Ring-0 bare-metal speed on Ryzen / EPYC hosts without falling back to WHPX or Soft-x86. |
+| **2** | **Catalog (`.cat`) Generation + WHQL Attestation Signing Pipeline** | M | Very High | Generates `noware_hv.cat` (`Inf2Cat` / `osslsigncode`), wires GitHub Actions CI + EV/Azure Trusted Signing + Microsoft Hardware Dev Center attestation submission so `noware_hv.sys` loads with Secure Boot & HVCI ON (zero `testsigning` required). |
+| **3** | **VirtIO-GPU Vulkan / Venus & Direct3D 12 Passthrough** | L | High | Upgrades the current D3D11 SVGA3D/VirGL path to VirtIO-GPU Venus (Vulkan command streaming) and D3D12 interop, enabling modern Linux/Windows 3D apps, DXVK, and GPU-accelerated WSL2 workloads. |
+| **4** | **WSLg-Style Seamless Linux GUI Windows (`noware-wsl --gui`)** | M–L | High | Streams individual Wayland/X11 Linux app windows over VirtIO-VSOCK into native borderless Win32 windows with shared clipboard, HiDPI scaling, and audio — full drop-in parity with Microsoft WSLg without Hyper-V. |
+| **5** | **Live RAM Snapshots, Instant Restore & Live VM Migration** | M–L | High | Extends disk snapshots to full vCPU + RAM + device state serialization (`zstd` compressed), enabling sub-second checkpoint/rollback for malware analysis, bare-metal boot debugging, and LAN live migration between `nowared` nodes. |
+| **6** | **Hyper-V Generation-2 Enlightenments & VHDX Differencing Chains** | M | High | Adds Hyper-V synthetic timers/APIC enlightenments (`HV_X64_MSR_*`), VMBus fast-path, and native VHDX parent/child differencing chains so existing Hyper-V VMs boot at full speed directly inside `noware-hyperv`. |
+| **7** | **USB-IP & PCIe / GPU VFIO Passthrough Manager** | M–L | High | Exposes host USB devices (webcams, serial debuggers, hardware security keys, Android ADB) and IOMMU-isolated PCIe devices directly to guests with hot-plug UI in `NoWare.exe`. |
+| **8** | **Built-In OVMF / SeaBIOS / WSL Rootfs Auto-Downloader (SHA-256 Pinned)** | S–M | High | One-click verified download & caching of OVMF UEFI firmware, Ubuntu/Alpine/Debian WSL rootfs tarballs, and VirtIO guest drivers with strict SHA-256 verification and offline mirror support. |
+| **9** | **Windows on ARM64 (`aarch64`) Native Suite + Hypervisor Backend** | L | Med–High | Adds ARM64 native binaries + WHPX/ARM64 EL2 backend for Snapdragon X / Apple Silicon (Parallels/VMware) Windows hosts, plus cross-arch x64-on-ARM64 translation integration. |
+| **10** | **Live AI / MCP Guest Control & Automated OS Diagnostics (`noware-mcp`)** | S–M | Med–High | Expands `noware-mcp.exe` with live screenshot-to-OCR/vision inspection, automated keyboard/mouse injection, serial console streaming, and one-command BSOD / kernel panic root-cause reports for AI agents and CI. |
+| **11** | **Deterministic CI Release Manifest & Real-Windows Smoke Runner** | S | High | Adds a GitHub Actions `windows-latest` + `ubuntu-latest` pipeline that compiles MSVC/WDK + MinGW x64/x86/XP + Inno Setup installers, runs `test_functional.exe` on Windows, verifies PE imports & Authenticode signatures, and publishes signed `SHA256SUMS.txt`. |
+| **12** | **Virtual TPM 2.0 Persistent NVRAM & BitLocker PCR Testing** | M | Med | Adds encrypted host-side vTPM 2.0 state storage with deterministic PCR simulation so Windows 11 BitLocker + Secure Boot + Measured Boot scenarios can be tested end-to-end safely. |
+

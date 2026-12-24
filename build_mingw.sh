@@ -114,8 +114,14 @@ build_arch() {
        "build-mingw/driver-$arch/install_driver.cmd" \
        "build-mingw/driver-$arch/install_autostart.cmd" \
        "build-mingw/driver-$arch/uninstall_driver.cmd" \
-       "build-mingw/driver-$arch/driver_ctl.cmd" "$pkg/driver/"
-    echo "   driver -> $pkg/driver/noware_hv.sys (unsigned)"
+       "build-mingw/driver-$arch/driver_ctl.cmd" \
+       "build-mingw/driver-$arch/test_sign_driver.cmd" "$pkg/driver/"
+    if [ -f "build-mingw/driver-$arch/noware_test.cer" ]; then
+      cp "build-mingw/driver-$arch/noware_test.cer" "$pkg/driver/"
+      echo "   driver -> $pkg/driver/noware_hv.sys (test-signed SHA-256 Authenticode + noware_test.cer)"
+    else
+      echo "   driver -> $pkg/driver/noware_hv.sys (unsigned)"
+    fi
   else
     echo "   WARNING: no driver-$arch build; run driver/build_driver_mingw.sh first"
   fi
@@ -128,4 +134,4 @@ case "${1:-all}" in
   all) build_arch x64 x86_64-w64-mingw32; build_arch x86 i686-w64-mingw32 ;;
   *) echo "usage: $0 [x64|x86|all]" >&2; exit 2 ;;
 esac
-echo "== done: NoWare v$VERSION (WHPX disabled; driver unsigned if present) =="
+echo "== done: NoWare v$VERSION (WHPX disabled; driver test-signed if osslsigncode was available) =="

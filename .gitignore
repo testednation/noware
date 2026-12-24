@@ -10,6 +10,8 @@ firmware/
 *.res
 *.pfx
 *.cer
+*.key
+*.pem
 *.nwdiff
 *.nwsnap
 *.log

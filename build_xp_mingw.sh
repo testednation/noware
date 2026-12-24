@@ -41,7 +41,11 @@ if [ -f build-mingw/driver-x86/noware_hv.sys ]; then
      build-mingw/driver-x86/install_driver.cmd \
      build-mingw/driver-x86/install_autostart.cmd \
      build-mingw/driver-x86/uninstall_driver.cmd \
-     build-mingw/driver-x86/driver_ctl.cmd "$pkg/driver/"
+     build-mingw/driver-x86/driver_ctl.cmd \
+     build-mingw/driver-x86/test_sign_driver.cmd "$pkg/driver/"
+  if [ -f build-mingw/driver-x86/noware_test.cer ]; then
+    cp build-mingw/driver-x86/noware_test.cer "$pkg/driver/"
+  fi
 fi
 cp README.md latest.txt "$pkg/"
 cp docs/live-hardware.md docs/roadmap.md docs/devices.md "$pkg/"

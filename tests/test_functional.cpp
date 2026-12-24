@@ -1,4 +1,4 @@
-// NoWare v2.10.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.11.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup & Ring-0 driver auto-start / GPU high-performance / Nested VT-x manifest contracts
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 10 && NOWARE_VERSION_PATCH == 0,
-          "ver: NOWARE_VERSION macros = 2.10.0");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.10.0" && std::string(NOWARE_VERSION_TAG) == "v2.10.0",
-          "ver: NOWARE_VERSION_STR/TAG = 2.10.0 / v2.10.0");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 11 && NOWARE_VERSION_PATCH == 0,
+          "ver: NOWARE_VERSION macros = 2.11.0");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.11.0" && std::string(NOWARE_VERSION_TAG) == "v2.11.0",
+          "ver: NOWARE_VERSION_STR/TAG = 2.11.0 / v2.11.0");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,32 +77,32 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.10.0") != std::string::npos, "ver: latest.txt = v2.10.0");
+    CHECK(latest.find("v2.11.0") != std::string::npos, "ver: latest.txt = v2.11.0");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.10.0") != std::string::npos, "ver: CMakeLists.txt = 2.10.0");
+    CHECK(cmake.find("VERSION 2.11.0") != std::string::npos, "ver: CMakeLists.txt = 2.11.0");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.10.0\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.10.0");
+    CHECK(iss.find("#define MyAppVersion \"2.11.0\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.11.0");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,10,0,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.10.0.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.10.0");
+    CHECK(rc.find("FILEVERSION 2,11,0,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.11.0.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.11.0");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,10,0,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.10.0");
+    CHECK(drv_rc.find("FILEVERSION 2,11,0,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.11.0");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.10.0.0") != std::string::npos && drv_inf.find("StartType=2") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.10.0.0 with StartType=2 (auto-start)");
+    CHECK(drv_inf.find("2.11.0.0") != std::string::npos && drv_inf.find("StartType=2") != std::string::npos,
+          "ver: driver/noware_hv.inf = 2.11.0.0 with StartType=2 (auto-start)");
 }
 
-// ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Hyper-V & WSL Contracts
+// ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
 static void TestInstallerAndDriverContracts(const fs::path& repo) {
-    std::printf("-- functional: Inno Setup, 32-bit x86, Hyper-V & WSL replacement contracts --\n");
+    std::printf("-- functional: Inno Setup, 32-bit x86, driver test-signing, Hyper-V & WSL contracts --\n");
     if (repo.empty()) return;
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
@@ -115,6 +115,8 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
           "inno: nestedvirt task defined");
     CHECK(iss.find("Name: \"driverinstall\"") != std::string::npos,
           "inno: driverinstall task defined");
+    CHECK(iss.find("Name: \"drivertestsign\"") != std::string::npos,
+          "inno: drivertestsign task defined");
     CHECK(iss.find("Name: \"hypervreplace\"") != std::string::npos,
           "inno: hypervreplace task defined");
     CHECK(iss.find("Name: \"wslreplace\"") != std::string::npos,
@@ -124,6 +126,9 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
     CHECK(iss.find("noware-hyperv.exe") != std::string::npos &&
           iss.find("noware-wsl.exe") != std::string::npos,
           "inno: bundles noware-hyperv.exe and noware-wsl.exe");
+    CHECK(iss.find("test_sign_driver.cmd") != std::string::npos &&
+          iss.find("noware_test.cer") != std::string::npos,
+          "inno: bundles driver test-signing helper and public noware_test.cer");
     CHECK(iss.find("UserGpuPreferences") != std::string::npos &&
           iss.find("GpuPreference=2;") != std::string::npos,
           "inno: registers Windows High-Performance discrete GPU preference (GpuPreference=2)");
@@ -133,13 +138,14 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
           "inno: persists Nested VT-x and 3D GPU defaults to HKCU\\Software\\NoWare\\Defaults");
     CHECK(iss.find("configure_accel.cmd") != std::string::npos,
           "inno: bundles and invokes configure_accel.cmd");
-    CHECK(iss.find("install_driver.cmd\"\" --auto --non-interactive") != std::string::npos,
-          "inno: installs & auto-starts Ring-0 driver non-interactively");
-    CHECK(iss.find("sc stop NoWareHV") != std::string::npos &&
+    CHECK(iss.find("install_driver.cmd\"\" --auto --trust-cert --non-interactive") != std::string::npos &&
+          iss.find("install_driver.cmd\"\" --auto --self-sign --enable-testsigning --non-interactive") != std::string::npos,
+          "inno: installs & auto-starts Ring-0 driver with cert trust / local test-sign options");
+    CHECK(iss.find("uninstall_driver.cmd\"\" --remove-cert") != std::string::npos &&
           iss.find("register_wsl_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
           iss.find("register_hyperv_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
           iss.find("noware_defaults.cfg") != std::string::npos,
-          "inno: uninstall cleanly reverts WSL, Hyper-V, NoWareHV service, and defaults");
+          "inno: uninstall cleanly reverts WSL, Hyper-V, NoWareHV service + test cert, and defaults");
 
     auto accel_cmd = ReadTextFile(repo / "installer" / "configure_accel.cmd");
     CHECK(accel_cmd.find("GpuPreference=2;") != std::string::npos &&
@@ -159,8 +165,22 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
           "wsl: register_wsl_replacement.cmd installs user-PATH wsl shim cleanly with rollback");
 
     auto drv_cmd = ReadTextFile(repo / "driver" / "install_driver.cmd");
-    CHECK(drv_cmd.find("start= auto") != std::string::npos,
-          "driver: install_driver.cmd configures start= auto");
+    CHECK(drv_cmd.find("start= auto") != std::string::npos &&
+          drv_cmd.find("--self-sign") != std::string::npos &&
+          drv_cmd.find("--trust-cert") != std::string::npos,
+          "driver: install_driver.cmd configures start= auto and supports --self-sign / --trust-cert");
+
+    auto sign_sh = ReadTextFile(repo / "driver" / "sign_driver_linux.sh");
+    CHECK(sign_sh.find("0x0080") != std::string::npos &&
+          sign_sh.find("osslsigncode sign") != std::string::npos &&
+          sign_sh.find("osslsigncode verify") != std::string::npos,
+          "driver: sign_driver_linux.sh sets FORCE_INTEGRITY (0x0080) and signs/verifies SHA-256 Authenticode");
+
+    auto sign_cmd = ReadTextFile(repo / "driver" / "test_sign_driver.cmd");
+    CHECK(sign_cmd.find("Set-AuthenticodeSignature") != std::string::npos &&
+          sign_cmd.find("-DeleteKey") != std::string::npos &&
+          sign_cmd.find("--untrust-cert") != std::string::npos,
+          "driver: test_sign_driver.cmd signs on-device, deletes private key, and supports --untrust-cert");
 }
 
 // ------------------------------------------------------------------ 3. VirtIO-GPU 3D / VirGL End-to-End Pipeline

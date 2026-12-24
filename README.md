@@ -2,7 +2,7 @@
   <img src="assets/noware_icon.png" alt="NoWare Workstation Icon" width="128" height="128" />
 </p>
 
-<h1 align="center">NoWare Workstation v2.10.0</h1>
+<h1 align="center">NoWare Workstation v2.11.0</h1>
 
 <p align="center">
   <strong>Native C/C++20 KVM-Class Hypervisor, 3D GPU Workstation, Hyper-V / WSL2 &amp; Docker Engine Replacement</strong><br/>
@@ -13,9 +13,9 @@
 
 ## Highlights & Feature Matrix
 
-| Feature | Modern x64 (`NoWare-v2.10.0-x64.exe`) | 32-bit x86 (`NoWare-v2.10.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.10.0-XP.exe`, portable) |
+| Feature | Modern x64 (`NoWare-v2.11.0-x64.exe`) | 32-bit x86 (`NoWare-v2.11.0-x86.exe`) | Windows XP SP3 (`NoWare-v2.11.0-XP.exe`, portable) |
 |---|:---:|:---:|:---:|
-| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT + **Nested VT-x / Shadow EPT02** (`driver/noware_hv.sys`, auto-start) + WHPX Nested + Soft-x86 BIOS | Full 32-bit suite + 32-bit `driver/noware_hv.sys` (XP SP3+ subsystem 5.1, runtime-gated) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
+| **Hypervisor Engine** | Ring-0 Intel VT-x/EPT + **Nested VT-x / Shadow EPT02** (`driver/noware_hv.sys`, SHA-256 test-signed, auto-start) + WHPX Nested + Soft-x86 BIOS | Full 32-bit suite + 32-bit `driver/noware_hv.sys` (SHA-256 test-signed, XP SP3+ subsystem 5.1, runtime-gated) + Soft-x86 BIOS | Built-in 16-bit Real-Mode Soft-x86 CPU + BIOS (`INT 10h/13h/16h/1Ah`) + `\\.\NoWareHV` probe |
 | **Native UI Engine** | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 + Direct3D 11 + Direct2D 1.1 Fluent UI | Pure Win32 GDI Dark UI (`Subsystem 5.01`, **zero Vista+ imports**) |
 | **3D GPU Acceleration** | **Hardware Direct3D 11** SVGA3D (HLSL stretch-blit + guest VB) + VirtIO-GPU (VirGL D3D11 + UEFI 3D coexistence) | SVGA3D (Direct3D 11) + VirtIO-GPU (VirGL) | Live `80×25` VGA Text Display + GDI Telemetry Sparklines |
 | **Drop-In Replacements** | **Hyper-V** (`noware-hyperv` + PowerShell `NoWareHyperV`), **WSL2** (`noware-wsl` + `wsl` shim), **Docker Engine**, VMware (`vmrun`), VirtualBox (`vboxmanage`) | **Hyper-V**, **WSL2**, **Docker Engine**, VMware, VirtualBox (full 32-bit suite) | Built-in `\\.\pipe\docker_engine` + `:2375` + Compose Service Cards |
@@ -28,14 +28,15 @@
 
 ---
 
-## What's New in `v2.10.0` — 32-Bit x86 Suite, Drop-In Hyper-V & WSL2 Replacements, Nested VT-x + Shadow EPT02, D3D11 GPU Accel & Inno Setup Auto-Config
+## What's New in `v2.11.0` — Authenticode Driver Test-Signing, 32-Bit x86 Suite, Drop-In Hyper-V & WSL2 Replacements, Nested VT-x + Shadow EPT02 & D3D11 3D GPU
 
-- **🖥️ Full 32-Bit x86 Edition (`NoWare-v2.10.0-x86.exe` + 32-bit `noware_hv.sys` + `Setup-x86`)**: Complete 32-bit x86 cross-build and Inno Setup installer (`ISCC /DArch=x86 installer\noware_setup.iss` and `PerUser`) shipping all 14 tools, 32-bit Ring-0 driver (Subsystem 5.1), and Windows XP SP3 portable build (`NoWare-XP.exe`).
+- **🔐 Authenticode Ring-0 Driver Test-Signing (`driver/sign_driver_linux.sh` + `driver/test_sign_driver.cmd`)**: Both x64 and 32-bit x86 `noware_hv.sys` drivers now set `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY` (`/INTEGRITYCHECK`) and carry cryptographically verified **SHA-256 Authenticode test signatures** (public `noware_test.cer` bundled; private keys are never committed or distributed). On Windows, `driver\test_sign_driver.cmd --self-sign --enable-testsigning` (and the Inno Setup `drivertestsign` task) can also generate a **one-time machine-local certificate**, sign `noware_hv.sys` via PowerShell with zero WDK/SDK required, trust the public cert, and immediately delete the private key (with clean `--untrust-cert` removal on uninstall).
+- **🖥️ Full 32-Bit x86 Edition (`NoWare-v2.11.0-x86.exe` + 32-bit `noware_hv.sys` + `Setup-x86`)**: Complete 32-bit x86 cross-build and Inno Setup installer (`ISCC /DArch=x86 installer\noware_setup.iss` and `PerUser`) shipping all 14 tools, 32-bit Ring-0 driver (Subsystem 5.1), and Windows XP SP3 portable build (`NoWare-XP.exe`).
 - **🔁 Drop-In Hyper-V Replacement (`noware-hyperv.exe` + `register_hyperv_replacement.cmd`)**: Replaces Microsoft Hyper-V with NoWare's bare-metal Ring-0 VT-x/EPT + Nested VT-x engine — installs the `NoWareHyperV` PowerShell module (`Get-VM`, `New-VM`, `Start-VM`, `Stop-VM`, `Set-VMProcessor`, `Set-VMMemory`, `Checkpoint-VM`, `Get-VMSnapshot`, `Get-VMSwitch`, `Import-HyperVVhdx`, `Remove-VM`), `hyperv` CLI shim, and optionally disables Microsoft Hyper-V launch (`bcdedit /set hypervisorlaunchtype off`) during Admin install so bare-metal VT-x is free (with full `--uninstall --restore-ms-hyperv` rollback).
 - **🐧 Drop-In WSL2 Replacement (`noware-wsl.exe` + `register_wsl_replacement.cmd`)**: Native `wsl` CLI replacement (`--status`, `--version`, `-l -v`, `--install`, `--import`, `--export`, `-s`, `--unregister`, `--shutdown`, `-d <distro>`) running Linux distros on NoWare Ring-0 VT-x/EPT + dynamic VHDX + VirtIO-VSOCK + VirtIO-FS + VirtIO-GPU VirGL + Docker Engine — zero Microsoft Hyper-V required!
 - **🧬 Nested Virtualization (Intel VT-x/EPT + Shadow EPT02 + WHPX)**: Ring-0 `driver/nested_vmx.c` exposes virtual VMX MSRs, software `VMCS12`, full L1 VMX instruction emulation (`VMXON`/`VMXOFF`/`VMCLEAR`/`VMPTRLD`/`VMPTRST`/`VMREAD`/`VMWRITE`/`VMLAUNCH`/`VMRESUME`/`INVEPT`/`INVVPID`), hardware `VMCS02` execution, L2→L1 exit reflection, and a pre-allocated 128-page Shadow EPT02 (`EPT12 → EPT01`) demand walker supporting 1 GB / 2 MB / 4 KB pages.
 - **🎮 Hardware 3D GPU Acceleration (Direct3D 11 SVGA3D & VirtIO-GPU VirGL)**: Enumerates host DXGI adapters (discrete GPU preferred, WARP fallback), wires SVGA3D BAR2 FIFO MMIO, dynamic resolution resize, HLSL bilinear textured stretch-blit shader, and guest VB `DRAW_PRIMITIVES`. VirtIO-GPU adds D3D11 hardware acceleration + portable CPU VirGL `SUBMIT_3D` execution (`CLEAR`, `RESOURCE_COPY_REGION`, `BLIT`, `RESOURCE_INLINE_WRITE`, `SET_VERTEX_BUFFERS`, `DRAW_VBO`) and UEFI 3D coexistence via PCI subclass `0x02`.
-- **📦 Inno Setup Full Auto-Configuration (`installer/noware_setup.iss` + `configure_accel.cmd`)**: Installs and auto-starts `NoWareHV` on boot, registers Hyper-V & WSL2 replacements, sets Windows High-Performance Discrete GPU preference (`GpuPreference=2;`), persists default 3D GPU (256 MB VRAM) & Nested VT-x settings, and cleans up everything on uninstall.
+- **📦 Inno Setup Full Auto-Configuration (`installer/noware_setup.iss` + `configure_accel.cmd`)**: Installs and auto-starts `NoWareHV` on boot (with optional local on-device test-signing), registers Hyper-V & WSL2 replacements, sets Windows High-Performance Discrete GPU preference (`GpuPreference=2;`), persists default 3D GPU (256 MB VRAM) & Nested VT-x settings, and cleans up everything on uninstall.
 
 ### Earlier: What's New in `v2.8.0` — Secure Boot X.509 + Microsoft Preset + OVMF Vars, MSI-X + NVMe BAR64 + Boot-Proof
 
@@ -209,16 +210,16 @@
 
 ## Quick Start
 
-### 1. Run Prebuilt `v2.10.0` Releases
+### 1. Run Prebuilt `v2.11.0` Releases
 Download from the **GitLab Releases** page (mirrored on GitHub `testednation/noware`). These are all the assets that ship — if a file isn't listed here, it isn't in the release:
-- **`NoWare-v2.10.0-Setup-x64.exe`** / **`NoWare-v2.10.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; auto-installs & starts `NoWareHV` Ring-0 driver on boot, configures High-Performance discrete GPU preference, enables 3D GPU Accel + Nested VT-x defaults, optional WHPX coexistence, Desktop shortcut, context menus, and Docker registration).
-- **`NoWare-v2.10.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.10.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), configures GPU acceleration & Nested VT-x defaults; driver service install explains + skips (needs admin).
-- **`NoWare-v2.10.0-x64-Portable.zip`** / **`NoWare-v2.10.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. `driver/` and `configure_accel.cmd`.
-- **`NoWare-v2.10.0-x86-Portable.zip`** / **`NoWare-v2.10.0-x86.exe`** — Native 32-bit x86 portable suite incl. x86 `driver/`.
-- **`NoWare-v2.10.0-XP-Portable.zip`** / **`NoWare-v2.10.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + x86 driver. Portable only, no XP Setup.
-- **`NoWare-v2.10.0-source.zip`** + **`RELEASE-NOTES-v2.10.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.10.0 tag, release notes, and hashes of every asset.
+- **`NoWare-v2.11.0-Setup-x64.exe`** / **`NoWare-v2.11.0-Setup-x86.exe`** — Inno Setup installers (Program Files, admin; auto-installs & starts `NoWareHV` Ring-0 driver on boot with optional on-device test-signing, registers Hyper-V & WSL2 replacements, configures High-Performance discrete GPU preference, enables 3D GPU Accel + Nested VT-x defaults, optional WHPX coexistence, Desktop shortcut, context menus, and Docker registration).
+- **`NoWare-v2.11.0-Setup-x64-PerUser.exe`** / **`NoWare-v2.11.0-Setup-x86-PerUser.exe`** — per-user installers (`%LocalAppData%\Programs\NoWare`, **no admin**), configures GPU acceleration & Nested VT-x defaults; driver service install explains + skips (needs admin).
+- **`NoWare-v2.11.0-x64-Portable.zip`** / **`NoWare-v2.11.0-x64.exe`** — 64-bit Windows 10/11 portable suite incl. test-signed `driver/` (`noware_hv.sys`, `noware_test.cer`, `test_sign_driver.cmd`) and `configure_accel.cmd`.
+- **`NoWare-v2.11.0-x86-Portable.zip`** / **`NoWare-v2.11.0-x86.exe`** — Native 32-bit x86 portable suite incl. test-signed x86 `driver/`.
+- **`NoWare-v2.11.0-XP-Portable.zip`** / **`NoWare-v2.11.0-XP.exe`** — Windows XP SP3 edition (subsystem 5.01, zero Vista+ imports): GUI + `noware-img-xp.exe` + test-signed x86 driver. Portable only, no XP Setup.
+- **`NoWare-v2.11.0-source.zip`** + **`RELEASE-NOTES-v2.11.0.md`** + **`SHA256SUMS.txt`** — full source at the v2.11.0 tag, release notes, and hashes of every asset.
 
-**Driver warning:** `noware_hv.sys` is **unsigned and not load-tested**. 64-bit Windows with Secure Boot/HVCI will refuse it unless you enable test-signing yourself; 32-bit Windows can load it unsigned, but the x86 driver only reports unsupported (no VMX on 32-bit hosts). The prebuilt binaries are mingw cross-builds with **WHPX disabled** (MSVC build has it) and have not yet been run on real Windows/physical hardware.
+**Driver signing note:** `noware_hv.sys` (both x64 and 32-bit x86) is **SHA-256 Authenticode test-signed** with `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY` (not Microsoft WHQL attestation-signed). On 64-bit Windows with Secure Boot / HVCI enabled, Windows will refuse test-signed drivers until Secure Boot is disabled and Windows Test Signing is enabled (`driver\test_sign_driver.cmd --trust-cert --enable-testsigning`, or `--self-sign --enable-testsigning` to re-sign with a one-time machine-local certificate and delete the private key), followed by a reboot. On 32-bit Windows XP/Vista/7, the driver loads without DSE (runtime-gated where VT-x is unavailable). Cross-built MinGW packages disable WHPX (MSVC builds include it).
 
 ### 2. Register as Your System Docker Engine Replacement
 ```cmd
