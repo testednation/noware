@@ -267,3 +267,5 @@ build\noware-cli.exe run --mem 512 --seconds 5 ^
   --initrd firmware\alpine\boot\initramfs-virt ^
   --disk "C:\Program Files\VMware-WSL\distro.vhd"
 ```
+
+**Mirrors:** [GitHub](https://github.com/testednation/noware) · [GitLab](https://gitlab.com/ibay770/noware) · [GitFlic](https://gitflic.ru/project/ibay770/noware)
