@@ -1,4 +1,4 @@
-; NoWare Workstation Inno Setup script (v2.12.2)
+; NoWare Workstation Inno Setup script (v2.12.3)
 ;
 ; Packages 64-bit (x64), 32-bit (x86), and Windows on ARM64 (arm64) suites:
 ;   - Cross-compiled, SHA-256 Authenticode test-signed Ring-0 hypervisor driver
@@ -25,7 +25,7 @@
   #define Arch "x64"
 #endif
 #define MyAppName "NoWare Workstation"
-#define MyAppVersion "2.12.2"
+#define MyAppVersion "2.12.3"
 #define MyAppPublisher "NoWare Hypervisor Project"
 #define MyAppExeName "NoWare-v" + MyAppVersion + "-" + Arch + ".exe"
 #define PayloadDir "..\build-mingw\pkg-" + Arch
@@ -93,7 +93,7 @@ Name: "nestedvirt"; Description: "Enable Nested Virtualization (Intel VT-x/EPT +
 Name: "driverinstall"; Description: "Install the NoWare Ring-0 hypervisor driver service (needs Administrator - per-user install will explain and skip; driver files are still copied to the driver folder)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #else
 Name: "driverinstall"; Description: "Install and auto-start the NoWare Ring-0 VT-x/EPT + AMD-V/SVM driver service on boot (gracefully falls back to WHPX/Soft-x86 if blocked by Secure Boot/DSE)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
-Name: "drivertestsign"; Description: "Test-sign driver locally on this PC (creates one-time machine-local cert, signs noware_hv.sys, trusts public cert, deletes private key, and enables Windows Test Signing — requires Secure Boot off + reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
+Name: "drivertestsign"; Description: "Activate Windows Test Signing Mode & test-sign driver locally on this PC (notifies before activating; signs noware_hv.sys, deletes private key, runs bcdedit /set testsigning on - requires Secure Boot off + reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"
 Name: "whpxenable"; Description: "Enable Windows Hypervisor Platform (WHPX) feature for Hyper-V coexistence instead of replacing Hyper-V (optional; may require reboot)"; GroupDescription: "Hypervisor & Hardware Acceleration:"; Flags: unchecked
 #endif
 
@@ -169,9 +169,9 @@ Filename: "{cmd}"; Parameters: "/c ""{app}\configure_accel.cmd"" --nested 0 --gp
 #ifdef PerUser
 Filename: "{cmd}"; Parameters: "/c echo Per-user install: the ring-0 driver service needs Administrator, so it was NOT installed. Driver files are in {app}\driver - run install_driver.cmd or test_sign_driver.cmd as Administrator later if you want it. & pause"; Tasks: driverinstall; Flags: waituntilterminated
 #else
-Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --self-sign --enable-testsigning --non-interactive"; Tasks: driverinstall and drivertestsign; Flags: runhidden waituntilterminated
-Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --trust-cert --non-interactive"; Tasks: driverinstall and (not drivertestsign); Flags: runhidden waituntilterminated
-Filename: "{cmd}"; Parameters: "/c ""{app}\driver\test_sign_driver.cmd"" --self-sign --enable-testsigning --non-interactive"; Tasks: (not driverinstall) and drivertestsign; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --self-sign --enable-testsigning --non-interactive"; Tasks: driverinstall; Check: ShouldActivateTestMode; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\install_driver.cmd"" --auto --trust-cert --non-interactive"; Tasks: driverinstall; Check: ShouldSkipTestMode; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/c ""{app}\driver\test_sign_driver.cmd"" --self-sign --enable-testsigning --non-interactive"; Tasks: not driverinstall; Check: ShouldActivateTestMode; Flags: runhidden waituntilterminated
 Filename: "{sys}\dism.exe"; Parameters: "/Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart"; Tasks: whpxenable; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch NoWare Workstation v{#MyAppVersion}"; Flags: nowait postinstall skipifsilent
@@ -186,3 +186,93 @@ Filename: "{cmd}"; Parameters: "/c ""{app}\driver\uninstall_driver.cmd"" --remov
 [UninstallDelete]
 Type: files; Name: "{app}\noware_defaults.cfg"
 Type: filesandordirs; Name: "{app}\shims"
+
+#ifndef PerUser
+[Code]
+var
+  TestModeApproved: Boolean;
+  TestModePrompted: Boolean;
+
+procedure InitializeWizard;
+begin
+  TestModeApproved := False;
+  TestModePrompted := False;
+end;
+
+function ShouldActivateTestMode: Boolean;
+begin
+  Result := WizardIsTaskSelected('drivertestsign') and TestModeApproved;
+end;
+
+function ShouldSkipTestMode: Boolean;
+begin
+  Result := not ShouldActivateTestMode;
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  S: String;
+begin
+  S := '';
+  if MemoUserInfoInfo <> '' then S := S + MemoUserInfoInfo + NewLine + NewLine;
+  if MemoDirInfo <> '' then S := S + MemoDirInfo + NewLine + NewLine;
+  if MemoTypeInfo <> '' then S := S + MemoTypeInfo + NewLine + NewLine;
+  if MemoComponentsInfo <> '' then S := S + MemoComponentsInfo + NewLine + NewLine;
+  if MemoGroupInfo <> '' then S := S + MemoGroupInfo + NewLine + NewLine;
+  if MemoTasksInfo <> '' then S := S + MemoTasksInfo + NewLine + NewLine;
+  if WizardIsTaskSelected('drivertestsign') then
+    S := S + 'Windows Test Signing Mode Notification:' + NewLine +
+      Space + 'Setup will activate Windows Test Signing Mode (bcdedit /set testsigning on)' + NewLine +
+      Space + 'and test-sign noware_hv.sys locally (confirmation shown before activation; reboot required).' + NewLine;
+  Result := S;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Msg: String;
+begin
+  Result := True;
+  if (CurPageID = wpReady) and WizardIsTaskSelected('drivertestsign') then
+  begin
+    Msg :=
+      'Windows Test Signing Mode Notification' + #13#10 + #13#10 +
+      'NoWare Workstation is about to activate Windows Test Signing Mode (bcdedit /set testsigning on) so Windows can load the Ring-0 hypervisor driver (noware_hv.sys).' + #13#10 + #13#10 +
+      'What Setup will do:' + #13#10 +
+      '  1. Generate a one-time machine-local certificate, sign noware_hv.sys (SHA-256 + page hashes), trust the public cert, and immediately delete the private key.' + #13#10 +
+      '  2. Enable Windows Test Signing Mode via bcdedit (a small "Test Mode" watermark will appear in the bottom-right corner of the desktop).' + #13#10 +
+      '  3. Prompt to restart Windows when setup completes (UEFI Secure Boot and Memory Integrity/HVCI must be OFF for Windows to load the Ring-0 driver).' + #13#10 +
+      '  4. You can turn Test Mode off anytime via: bcdedit /set testsigning off' + #13#10 + #13#10 +
+      'Activate Windows Test Signing Mode now?' + #13#10 +
+      '(Choose No to continue installing WITHOUT activating Test Mode - NoWare will fall back to WHPX / Software x86.)';
+    case SuppressibleMsgBox(Msg, mbConfirmation, MB_YESNOCANCEL, IDYES) of
+      IDYES:
+        begin
+          TestModeApproved := True;
+          TestModePrompted := True;
+        end;
+      IDNO:
+        begin
+          TestModeApproved := False;
+          TestModePrompted := True;
+        end;
+      IDCANCEL:
+        Result := False;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssInstall) and (not TestModePrompted) then
+  begin
+    if WizardSilent and WizardIsTaskSelected('drivertestsign') then
+      TestModeApproved := True;
+  end;
+end;
+
+function NeedRestart: Boolean;
+begin
+  Result := TestModeApproved;
+end;
+#endif

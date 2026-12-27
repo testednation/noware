@@ -185,6 +185,8 @@ echo [NoWare] Removing NoWareHV test-signing certificates from LocalMachine stor
 goto :do_bcd
 
 :do_bcd
+set "BCDEDIT=bcdedit.exe"
+if exist "%SystemRoot%\Sysnative\bcdedit.exe" set "BCDEDIT=%SystemRoot%\Sysnative\bcdedit.exe"
 if "%DO_DISABLE_HVCI%"=="1" (
   echo [NoWare] Disabling HVCI Memory Integrity ^(required for test-signed Ring-0 drivers^)...
   reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity" /v Enabled /t REG_DWORD /d 0 /f >nul 2>&1
@@ -192,7 +194,7 @@ if "%DO_DISABLE_HVCI%"=="1" (
 )
 if "%DO_ENABLE_TS%"=="1" (
   echo [NoWare] Enabling Windows Test Signing ^(bcdedit /set testsigning on^)...
-  bcdedit /set testsigning on >nul 2>&1
+  "%BCDEDIT%" /set testsigning on >nul 2>&1
   if errorlevel 1 (
     echo [NoWare] BLOCKED: bcdedit /set testsigning on failed ^(UEFI Secure Boot is ON^).
     echo          Fix: Disable Secure Boot in UEFI/BIOS, boot Windows, then re-run:
@@ -204,12 +206,14 @@ if "%DO_ENABLE_TS%"=="1" (
 )
 if "%DO_DISABLE_TS%"=="1" (
   echo [NoWare] Disabling Windows Test Signing ^(bcdedit /set testsigning off^)...
-  bcdedit /set testsigning off >nul 2>&1
+  "%BCDEDIT%" /set testsigning off >nul 2>&1
 )
 endlocal
 exit /b 0
 
 :do_diagnose
+set "BCDEDIT=bcdedit.exe"
+if exist "%SystemRoot%\Sysnative\bcdedit.exe" set "BCDEDIT=%SystemRoot%\Sysnative\bcdedit.exe"
 echo === NoWareHV Driver Signature ^& Error 577 Diagnostics ===
 set "NOWARE_SYS=%SYS%"
 set "NOWARE_SYS32=%SystemRoot%\System32\drivers\noware_hv.sys"
@@ -245,6 +249,6 @@ set "NOWARE_SYS32=%SystemRoot%\System32\drivers\noware_hv.sys"
   "if ($sb -eq 'True') { Write-Host '  >>> CAUSE OF ERROR 577: UEFI Secure Boot is ON. Disable Secure Boot in BIOS, enable test-signing, and reboot.' } " ^
   "if ($hvciRun -or ($hvciReg -eq 1)) { Write-Host '  >>> CAUSE OF ERROR 577: Memory Integrity (HVCI) is ON. Disable it in Windows Security or run: test_sign_driver.cmd --disable-hvci (then reboot).' } " ^
   "if (-not $tsActive) { Write-Host '  >>> CAUSE OF ERROR 577: Windows Test Signing is NOT active in the current boot. Run: test_sign_driver.cmd --self-sign --enable-testsigning and REBOOT.' }"
-bcdedit /enum {current} 2>nul | findstr /I "testsigning"
+"%BCDEDIT%" /enum {current} 2>nul | findstr /I "testsigning"
 endlocal
 exit /b 0

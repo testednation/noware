@@ -158,6 +158,7 @@ jobs:
           ## NoWare Workstation __TAG__
 
           ### Highlights
+          - **Installer Test Mode Activation with Pre-Activation Notification**: Administrator Inno Setup installers (`Setup-x64`, `Setup-x86`) enable Windows Test Signing Mode & local driver signing by default, display a **Windows Test Signing Mode Notification** summary on the Ready page plus a **Yes / No / Cancel confirmation dialog BEFORE activating** (`bcdedit /set testsigning on`), offer a clean reboot prompt on finish (`NeedRestart`), and resolve `%SystemRoot%\Sysnative\bcdedit.exe` on 32-bit WoW64 installs.
           - **Error 577 Driver Signing & PE Integrity Fix**: Clears `IMAGE_FILE_DLL` (`0x2000`), sets `FORCE_INTEGRITY` (`0x0080`), embeds SHA-256 PE Page Hashes (`-ph`/`/ph`), fixes leaf Code Signing cert constraints (`CA:FALSE`), fixes `test_sign_driver.cmd --self-sign --enable-testsigning` arg parsing, syncs `System32\drivers\noware_hv.sys`, and adds `--diagnose` + `--disable-hvci` with live `NtQuerySystemInformation(0x67)` Code Integrity checks.
           - **Full Ring-0 Hypervisor Stack**: Intel VT-x/EPT + Nested VT-x (Shadow EPT02) + AMD-V/SVM/NPT, auto-start `NoWareHV` driver (x64 & 32-bit x86), WHQL catalog packaging (`.cat`/`.ddf`).
           - **Drop-In Hyper-V & WSL2 Replacements**: `noware-hyperv.exe` + `NoWareHyperV` PowerShell module (Gen-2 enlightenments + VHDX differencing), `noware-wsl.exe` + `wsl` shim + WSLg seamless GUI bridge.

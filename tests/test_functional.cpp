@@ -1,4 +1,4 @@
-// NoWare v2.12.2 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.12.3 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup, 32-bit/ARM64, Driver Test-Signing, Catalog/WHQL, Hyper-V & WSL contracts
@@ -66,10 +66,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 2,
-          "ver: NOWARE_VERSION macros = 2.12.2");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.2" && std::string(NOWARE_VERSION_TAG) == "v2.12.2",
-          "ver: NOWARE_VERSION_STR/TAG = 2.12.2 / v2.12.2");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 3,
+          "ver: NOWARE_VERSION macros = 2.12.3");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.3" && std::string(NOWARE_VERSION_TAG) == "v2.12.3",
+          "ver: NOWARE_VERSION_STR/TAG = 2.12.3 / v2.12.3");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,29 +77,29 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.12.2") != std::string::npos, "ver: latest.txt = v2.12.2");
+    CHECK(latest.find("v2.12.3") != std::string::npos, "ver: latest.txt = v2.12.3");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.12.2") != std::string::npos, "ver: CMakeLists.txt = 2.12.2");
+    CHECK(cmake.find("VERSION 2.12.3") != std::string::npos, "ver: CMakeLists.txt = 2.12.3");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.12.2\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.12.2");
+    CHECK(iss.find("#define MyAppVersion \"2.12.3\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.12.3");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,12,2,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.12.2.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.12.2");
+    CHECK(rc.find("FILEVERSION 2,12,3,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.12.3.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.12.3");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,12,2,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.12.2");
+    CHECK(drv_rc.find("FILEVERSION 2,12,3,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.12.3");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.12.2.0") != std::string::npos &&
+    CHECK(drv_inf.find("2.12.3.0") != std::string::npos &&
           drv_inf.find("StartType=2") != std::string::npos &&
           drv_inf.find("CatalogFile=noware_hv.cat") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.12.2.0 with StartType=2 and CatalogFile=noware_hv.cat");
+          "ver: driver/noware_hv.inf = 2.12.3.0 with StartType=2 and CatalogFile=noware_hv.cat");
 }
 
 // ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
@@ -117,8 +117,14 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
           "inno: nestedvirt task defined");
     CHECK(iss.find("Name: \"driverinstall\"") != std::string::npos,
           "inno: driverinstall task defined");
-    CHECK(iss.find("Name: \"drivertestsign\"") != std::string::npos,
-          "inno: drivertestsign task defined");
+    auto drivertestsign_pos = iss.find("Name: \"drivertestsign\"");
+    auto drivertestsign_eol = (drivertestsign_pos != std::string::npos) ? iss.find('\n', drivertestsign_pos) : std::string::npos;
+    std::string drivertestsign_line = (drivertestsign_pos != std::string::npos)
+        ? iss.substr(drivertestsign_pos, drivertestsign_eol == std::string::npos ? std::string::npos : drivertestsign_eol - drivertestsign_pos)
+        : std::string();
+    CHECK(!drivertestsign_line.empty() &&
+          drivertestsign_line.find("Flags: unchecked") == std::string::npos,
+          "inno: drivertestsign task enabled by default on Admin installer");
     CHECK(iss.find("Name: \"hypervreplace\"") != std::string::npos,
           "inno: hypervreplace task defined");
     CHECK(iss.find("Name: \"wslreplace\"") != std::string::npos,
@@ -141,8 +147,18 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
     CHECK(iss.find("configure_accel.cmd") != std::string::npos,
           "inno: bundles and invokes configure_accel.cmd");
     CHECK(iss.find("install_driver.cmd\"\" --auto --trust-cert --non-interactive") != std::string::npos &&
-          iss.find("install_driver.cmd\"\" --auto --self-sign --enable-testsigning --non-interactive") != std::string::npos,
-          "inno: installs & auto-starts Ring-0 driver with cert trust / local test-sign options");
+          iss.find("install_driver.cmd\"\" --auto --self-sign --enable-testsigning --non-interactive") != std::string::npos &&
+          iss.find("Check: ShouldActivateTestMode") != std::string::npos &&
+          iss.find("Check: ShouldSkipTestMode") != std::string::npos,
+          "inno: installs & auto-starts Ring-0 driver with consent-gated Test Mode activation");
+    CHECK(iss.find("[Code]") != std::string::npos &&
+          iss.find("UpdateReadyMemo") != std::string::npos &&
+          iss.find("Windows Test Signing Mode Notification") != std::string::npos &&
+          iss.find("CurPageID = wpReady") != std::string::npos &&
+          iss.find("SuppressibleMsgBox(Msg, mbConfirmation, MB_YESNOCANCEL, IDYES)") != std::string::npos &&
+          iss.find("WizardSilent") != std::string::npos &&
+          iss.find("function NeedRestart: Boolean;") != std::string::npos,
+          "inno: notifies user BEFORE activating Windows Test Mode, supports Yes/No/Cancel, silent mode, and reboot prompt");
     CHECK(iss.find("uninstall_driver.cmd\"\" --remove-cert") != std::string::npos &&
           iss.find("register_wsl_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
           iss.find("register_hyperv_replacement.cmd\"\" --appdir \"\"{app}\"\" --uninstall") != std::string::npos &&
@@ -187,9 +203,10 @@ static void TestInstallerAndDriverContracts(const fs::path& repo) {
           sign_cmd.find("--untrust-cert") != std::string::npos &&
           sign_cmd.find("--diagnose") != std::string::npos &&
           sign_cmd.find("--disable-hvci") != std::string::npos &&
+          sign_cmd.find("Sysnative\\bcdedit.exe") != std::string::npos &&
           sign_cmd.find("System32\\drivers\\noware_hv.sys") != std::string::npos &&
           sign_cmd.find("if \"%MODE%\"==\"self-sign\" if \"%~2\"==\"\" set \"MODE=bcd-only\"") == std::string::npos,
-          "driver: test_sign_driver.cmd fixes --self-sign --enable-testsigning arg bug, syncs System32 copy, and adds --diagnose / --disable-hvci");
+          "driver: test_sign_driver.cmd fixes --self-sign --enable-testsigning arg bug, uses Sysnative bcdedit, syncs System32 copy, and adds --diagnose / --disable-hvci");
 
     auto accel_cpp = ReadTextFile(repo / "src" / "accel" / "noware_hv_accel.cpp");
     CHECK(accel_cpp.find("NtQuerySystemInformation") != std::string::npos &&
