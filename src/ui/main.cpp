@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <ole2.h>
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -28,12 +29,14 @@
 #include "noware/firmware_boot.h"
 #include "noware/beginner.h"
 #include <atomic>
+#include <filesystem>
 #include <thread>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <memory>
@@ -207,7 +210,8 @@ enum BtnId {
     BTN_FIRST_RUN_WIZARD,
 };
 
-static const UINT WM_NOWARE_TRAY = WM_APP + 42;
+static const UINT WM_NOWARE_TRAY       = WM_APP + 42;
+static const UINT WM_NOWARE_GUEST_DROP = WM_APP + 43;
 
 struct AppState {
     HWND hwnd = nullptr;
@@ -291,6 +295,9 @@ struct AppState {
     // v2.3.0 Seamless VM Input, Resizable Text/Splitters, and Driverless Shared Folders
     noware::share::UiSettings ui{};
     noware::share::SharedBridgeServer share_bridge;
+    std::mutex guest_drop_mtx;
+    std::vector<std::pair<noware::dnd::DndItem, std::wstring>> pending_guest_drops;
+    std::wstring last_guest_drop_path;
     std::vector<noware::vbox::SharedFolderEntry> linked_folders;
     bool vm_input_focused = false;
     bool dragging_left_split = false;
@@ -527,6 +534,131 @@ void SetUiScale(float new_scale, bool save = true) {
     g_app.toast = L"UI & Text Scale set to " + std::to_wstring(pct) + L"% (Ctrl++/Ctrl+-/Ctrl+0 or A-/A+)";
 }
 
+noware::dnd::DndPolicy ToDndPolicy(noware::vbox::ShareMode m) {
+    switch (m) {
+        case noware::vbox::ShareMode::Disabled:      return noware::dnd::DndPolicy::Disabled;
+        case noware::vbox::ShareMode::HostToGuest:   return noware::dnd::DndPolicy::HostToGuest;
+        case noware::vbox::ShareMode::GuestToHost:   return noware::dnd::DndPolicy::GuestToHost;
+        case noware::vbox::ShareMode::Bidirectional: return noware::dnd::DndPolicy::Bidirectional;
+    }
+    return noware::dnd::DndPolicy::Bidirectional;
+}
+
+void SetHostClipboardFiles(HWND hwnd, const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    size_t chars = 1;
+    for (const auto& p : paths) chars += p.size() + 1;
+    size_t bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!hg) return;
+    auto* df = static_cast<DROPFILES*>(GlobalLock(hg));
+    df->pFiles = sizeof(DROPFILES);
+    df->fWide = TRUE;
+    wchar_t* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<uint8_t*>(df) + sizeof(DROPFILES));
+    for (const auto& p : paths) {
+        std::memcpy(dst, p.data(), p.size() * sizeof(wchar_t));
+        dst += p.size();
+        *dst++ = L'\0';
+    }
+    *dst = L'\0';
+    GlobalUnlock(hg);
+    if (OpenClipboard(hwnd)) {
+        EmptyClipboard();
+        SetClipboardData(CF_HDROP, hg);
+        CloseClipboard();
+    } else {
+        GlobalFree(hg);
+    }
+}
+
+class NoWareDropSource final : public IDropSource {
+    std::atomic<LONG> ref_{1};
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource) {
+            *ppv = static_cast<IDropSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = (ULONG)--ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD grfKeyState) override {
+        if (esc) return DRAGDROP_S_CANCEL;
+        if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON)) == 0) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override {
+        return DRAGDROP_S_USEDEFAULTCURSORS;
+    }
+};
+
+bool StartNativeHostFileDragOut(HWND hwnd, const std::wstring& full_path) {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHParseDisplayName(full_path.c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
+        return false;
+    IShellFolder* folder = nullptr;
+    PCUITEMID_CHILD child = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(SHBindToParent(pidl, IID_IShellFolder, reinterpret_cast<void**>(&folder), &child)) && folder) {
+        IDataObject* dobj = nullptr;
+        if (SUCCEEDED(folder->GetUIObjectOf(hwnd, 1, &child, IID_IDataObject, nullptr, reinterpret_cast<void**>(&dobj))) && dobj) {
+            auto* src = new NoWareDropSource();
+            DWORD eff = DROPEFFECT_NONE;
+            HRESULT hr = DoDragDrop(dobj, src, DROPEFFECT_COPY, &eff);
+            ok = (hr == DRAGDROP_S_DROP || hr == DRAGDROP_S_CANCEL);
+            src->Release();
+            dobj->Release();
+        }
+        folder->Release();
+    }
+    CoTaskMemFree(pidl);
+    return ok;
+}
+
+uint64_t QueueRecursiveHostDrop(const std::wstring& share_root, const std::wstring& staged_top_name) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path root(share_root);
+    fs::path top = root / staged_top_name;
+    auto to_utf8 = [](const std::wstring& w) -> std::string {
+        if (w.empty()) return {};
+        int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+        if (n <= 0) return {};
+        std::string s(n, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+        return s;
+    };
+    uint64_t queued = 0;
+    if (fs::is_regular_file(top, ec)) {
+        uint64_t sz = fs::file_size(top, ec);
+        if (g_app.share_bridge.QueueHostToGuestDrop(to_utf8(staged_top_name), false, sz) > 0) queued++;
+        return queued;
+    }
+    if (fs::is_directory(top, ec)) {
+        std::string base8 = to_utf8(staged_top_name);
+        if (g_app.share_bridge.QueueHostToGuestDrop(base8, true, 0) > 0) queued++;
+        for (auto it = fs::recursive_directory_iterator(
+                 top, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            fs::path rel = fs::relative(it->path(), root, ec);
+            if (ec) continue;
+            std::string rel8 = to_utf8(rel.wstring());
+            bool is_dir = it->is_directory(ec);
+            uint64_t sz = is_dir ? 0 : fs::file_size(it->path(), ec);
+            if (g_app.share_bridge.QueueHostToGuestDrop(rel8, is_dir, sz) > 0) queued++;
+        }
+    }
+    return queued;
+}
+
 void SyncVmSharedBridge() {
     if (g_app.selected_vm < 0 || g_app.selected_vm >= (int)g_app.vms.size()) return;
     const auto& vm_id = g_app.vms[g_app.selected_vm]->config.id;
@@ -536,6 +668,7 @@ void SyncVmSharedBridge() {
         lfs.push_back({ f.name, f.host_path, f.read_only, f.auto_mount });
     }
     g_app.share_bridge.SetActiveVmShare(noware::features::GetVmShareDir(vm_id), lfs);
+    g_app.share_bridge.SetDragDropPolicy(ToDndPolicy(g_app.dnd_mode));
 }
 
 bool SyncDriverlessShareDrive(ManagedVm* cur, uint32_t* out_files = nullptr, std::string* err = nullptr) {
@@ -2596,6 +2729,7 @@ void HandleButtonClick(int id, int tag = 0) {
         g_app.dnd_mode  = g_app.clip_mode;
         noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/ClipboardMode", noware::vbox::ShareModeName(g_app.clip_mode));
         noware::vbox::SetGuestProperty(cur->config.id, "/VirtualBox/HostInfo/DragAndDropMode", noware::vbox::ShareModeName(g_app.dnd_mode));
+        SyncVmSharedBridge();
         g_app.toast = L"Clipboard & Drag-and-Drop Mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.clip_mode));
     } else if (id == BTN_AGENT_MCP_TOGGLE) {
         auto ap = noware::hc::LoadAgentPolicy(cur->config.id);
@@ -2855,38 +2989,69 @@ void HandleButtonClick(int id, int tag = 0) {
             }
         }
     } else if (id == BTN_SEND_FILE) {
-        std::wstring file;
-        if (PickFile(L"All Files (*.*)\0*.*\0", file)) {
-            uint64_t files = 0, bytes = 0; std::string err;
-            if (noware::features::TransferToVmShare(cur->config.id, file, &files, &bytes, &err)) {
-                g_app.shared_items = noware::features::ListVmShareItems(cur->config.id);
-                g_app.toast = L"Transferred file (" + std::to_wstring(bytes / 1024) + L" KB) to guest shared folder!";
-            } else g_app.toast = L"Transfer failed: " + Utf8ToW(err);
+        if (g_app.dnd_mode == noware::vbox::ShareMode::Disabled || g_app.dnd_mode == noware::vbox::ShareMode::GuestToHost) {
+            g_app.toast = L"Host -> Guest transfer is disabled (mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.dnd_mode)) + L"). Cycle DnD mode to enable.";
+        } else {
+            std::wstring file;
+            if (PickFile(L"All Files (*.*)\0*.*\0", file)) {
+                uint64_t files = 0, bytes = 0; std::string err;
+                if (noware::features::TransferToVmShare(cur->config.id, file, &files, &bytes, &err)) {
+                    g_app.shared_items = noware::features::ListVmShareItems(cur->config.id);
+                    SyncVmSharedBridge();
+                    size_t sl = file.find_last_of(L"\\/");
+                    std::wstring wbase = (sl != std::wstring::npos) ? file.substr(sl + 1) : file;
+                    QueueRecursiveHostDrop(noware::features::GetVmShareDir(cur->config.id), wbase);
+                    g_app.toast = L"Transferred file (" + std::to_wstring(bytes / 1024) + L" KB) -> Guest Share & Desktop Agent!";
+                } else g_app.toast = L"Transfer failed: " + Utf8ToW(err);
+            }
         }
     } else if (id == BTN_SEND_FOLDER) {
-        // Lightweight folder picker using SHBrowseForFolder-free dialog fallback: select any file inside folder or transfer parent dir
-        std::wstring file;
-        if (PickFile(L"Pick any file inside the folder to transfer its entire folder (*.*)\0*.*\0", file)) {
-            size_t sl = file.find_last_of(L"\\/");
-            std::wstring folder = (sl != std::wstring::npos) ? file.substr(0, sl) : file;
-            uint64_t files = 0, bytes = 0; std::string err;
-            if (noware::features::TransferToVmShare(cur->config.id, folder, &files, &bytes, &err)) {
-                g_app.shared_items = noware::features::ListVmShareItems(cur->config.id);
-                g_app.toast = L"Transferred folder (" + std::to_wstring(files) + L" files, " + std::to_wstring(bytes / 1024) + L" KB) to guest!";
-            } else g_app.toast = L"Folder transfer failed: " + Utf8ToW(err);
+        if (g_app.dnd_mode == noware::vbox::ShareMode::Disabled || g_app.dnd_mode == noware::vbox::ShareMode::GuestToHost) {
+            g_app.toast = L"Host -> Guest transfer is disabled (mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.dnd_mode)) + L"). Cycle DnD mode to enable.";
+        } else {
+            // Lightweight folder picker using SHBrowseForFolder-free dialog fallback: select any file inside folder or transfer parent dir
+            std::wstring file;
+            if (PickFile(L"Pick any file inside the folder to transfer its entire folder (*.*)\0*.*\0", file)) {
+                size_t sl = file.find_last_of(L"\\/");
+                std::wstring folder = (sl != std::wstring::npos) ? file.substr(0, sl) : file;
+                uint64_t files = 0, bytes = 0; std::string err;
+                if (noware::features::TransferToVmShare(cur->config.id, folder, &files, &bytes, &err)) {
+                    g_app.shared_items = noware::features::ListVmShareItems(cur->config.id);
+                    SyncVmSharedBridge();
+                    size_t sl2 = folder.find_last_of(L"\\/");
+                    std::wstring wbase = (sl2 != std::wstring::npos) ? folder.substr(sl2 + 1) : folder;
+                    QueueRecursiveHostDrop(noware::features::GetVmShareDir(cur->config.id), wbase);
+                    g_app.toast = L"Transferred folder (" + std::to_wstring(files) + L" files, " + std::to_wstring(bytes / 1024) + L" KB) -> Guest Share & Desktop Agent!";
+                } else g_app.toast = L"Folder transfer failed: " + Utf8ToW(err);
+            }
         }
     } else if (id == BTN_OPEN_SHARE) {
         std::wstring dir = noware::features::GetVmShareDir(cur->config.id);
         ShellExecuteW(g_app.hwnd, L"explore", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (id == BTN_EXPORT_SHARE) {
-        std::wstring dir = noware::features::GetVmShareDir(cur->config.id);
-        if (g_app.shared_items.empty()) {
-            g_app.toast = L"Shared folder is empty — drop files or create files in the guest first.";
+        std::wstring src_path = g_app.last_guest_drop_path;
+        if (src_path.empty() || GetFileAttributesW(src_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            src_path.clear();
+            for (const auto& it : g_app.shared_items) {
+                if (!it.is_directory) { src_path = it.full_path; break; }
+            }
+        }
+        if (src_path.empty()) {
+            g_app.toast = L"Shared folder has no files yet — drop files into Guest Desktop\\NoWare Shared\\To Host first.";
+        } else if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
+            SetHostClipboardFiles(g_app.hwnd, { src_path });
+            if (StartNativeHostFileDragOut(g_app.hwnd, src_path))
+                g_app.toast = L"Dragged guest file out to Host Explorer/Desktop!";
+            else
+                g_app.toast = L"Copied guest file to Host Clipboard (Ctrl+V anywhere on Host).";
         } else {
+            size_t sl = src_path.find_last_of(L"\\/");
+            std::wstring fname = (sl != std::wstring::npos) ? src_path.substr(sl + 1) : src_path;
+            SetHostClipboardFiles(g_app.hwnd, { src_path });
             std::wstring savePath;
-            if (PickSaveFile(L"All Files (*.*)\0*.*\0", L"", g_app.shared_items[0].name.c_str(), savePath)) {
-                if (CopyFileW(g_app.shared_items[0].full_path.c_str(), savePath.c_str(), FALSE)) {
-                    g_app.toast = L"Exported guest file to: " + savePath;
+            if (PickSaveFile(L"All Files (*.*)\0*.*\0", L"", fname.c_str(), savePath)) {
+                if (CopyFileW(src_path.c_str(), savePath.c_str(), FALSE)) {
+                    g_app.toast = L"Exported guest file to: " + savePath + L" (also ready on Host Clipboard)";
                 } else {
                     g_app.toast = L"Export failed (selected item may be a folder — click Open Shared Folder).";
                 }
@@ -3255,7 +3420,11 @@ void HandleDroppedPath(const std::wstring& path) {
         return;
     }
 
-    // Any other file or entire folder -> Link folder in-place (if enabled) OR copy into VM share + notify Guest Agent!
+    // Any other file or entire folder -> enforce DnD policy, link folder in-place (if enabled) OR copy into VM share + queue recursively for Guest Agent!
+    if (g_app.dnd_mode == noware::vbox::ShareMode::Disabled || g_app.dnd_mode == noware::vbox::ShareMode::GuestToHost) {
+        g_app.toast = L"Host -> Guest Drag-and-Drop is disabled (mode: " + Utf8ToW(noware::vbox::ShareModeName(g_app.dnd_mode)) + L"). Click Clipboard/DnD mode to enable.";
+        return;
+    }
     DWORD attr = GetFileAttributesW(path.c_str());
     bool is_dir = (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
     if (is_dir && g_app.ui.drop_folder_links) {
@@ -3280,12 +3449,9 @@ void HandleDroppedPath(const std::wstring& path) {
         SyncVmSharedBridge();
         size_t sl = path.find_last_of(L"\\/");
         std::wstring wbase = (sl != std::wstring::npos) ? path.substr(sl + 1) : path;
-        int n = WideCharToMultiByte(CP_UTF8, 0, wbase.c_str(), -1, nullptr, 0, nullptr, nullptr);
-        std::string base8(n > 1 ? n - 1 : 0, '\0');
-        if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wbase.c_str(), -1, base8.data(), n - 1, nullptr, nullptr);
-        if (!is_dir && !base8.empty()) g_app.share_bridge.NotifyFileDropped(base8);
+        uint64_t queued = QueueRecursiveHostDrop(noware::features::GetVmShareDir(cur->config.id), wbase);
         g_app.drop_flash_frames = 150;
-        g_app.toast = L"Drag & Drop shared " + std::to_wstring(files) + L" file(s) (" + std::to_wstring(bytes / 1024) + L" KB) -> Guest Share & Desktop Agent!";
+        g_app.toast = L"Host -> Guest Drag & Drop queued " + std::to_wstring(queued) + L" item(s) (" + std::to_wstring(files) + L" file(s), " + std::to_wstring(bytes / 1024) + L" KB) -> Guest Desktop!";
     } else {
         g_app.toast = L"Drop transfer failed: " + Utf8ToW(err);
     }
@@ -3597,12 +3763,57 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDROP hd = (HDROP)wp;
             UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0);
             for (UINT i = 0; i < cnt; ++i) {
-                wchar_t buf[MAX_PATH]{};
-                if (DragQueryFileW(hd, i, buf, MAX_PATH) > 0) {
-                    HandleDroppedPath(buf);
+                UINT len = DragQueryFileW(hd, i, nullptr, 0);
+                if (len > 0 && len < 32768) {
+                    std::wstring p(len + 1, L'\0');
+                    if (DragQueryFileW(hd, i, p.data(), len + 1) > 0) {
+                        p.resize(len);
+                        HandleDroppedPath(p);
+                    }
                 }
             }
             DragFinish(hd);
+            return 0;
+        }
+
+        case WM_NOWARE_GUEST_DROP: {
+            std::vector<std::pair<noware::dnd::DndItem, std::wstring>> batch;
+            {
+                std::lock_guard<std::mutex> lk(g_app.guest_drop_mtx);
+                batch.swap(g_app.pending_guest_drops);
+            }
+            std::vector<std::wstring> clip_files;
+            std::wstring last_rel;
+            uint64_t total_bytes = 0;
+            wchar_t prof[MAX_PATH]{};
+            DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+            std::filesystem::path recv_root = (pn > 0 && pn < MAX_PATH)
+                ? (std::filesystem::path(prof) / L"Desktop" / L"NoWare Received")
+                : std::filesystem::path(L"C:\\NoWare_Received");
+            for (const auto& kv : batch) {
+                const auto& item = kv.first;
+                const auto& host_path = kv.second;
+                if (item.is_dir) continue;
+                std::error_code ec;
+                std::filesystem::path mirrored = recv_root / Utf8ToW(item.rel_path);
+                std::filesystem::create_directories(mirrored.parent_path(), ec);
+                std::filesystem::copy_file(host_path, mirrored, std::filesystem::copy_options::overwrite_existing, ec);
+                std::wstring final_p = ec ? host_path : mirrored.wstring();
+                clip_files.push_back(final_p);
+                g_app.last_guest_drop_path = final_p;
+                last_rel = Utf8ToW(item.rel_path);
+                total_bytes += item.size_bytes;
+            }
+            if (!clip_files.empty()) {
+                SetHostClipboardFiles(hwnd, clip_files);
+                if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
+                    g_app.shared_items = noware::features::ListVmShareItems(g_app.vms[g_app.selected_vm]->config.id);
+                }
+                g_app.drop_flash_frames = 150;
+                g_app.toast = L"Guest -> Host Drop: received " + std::to_wstring(clip_files.size()) +
+                              L" file(s) (" + last_rel + L", " + std::to_wstring(total_bytes / 1024) +
+                              L" KB) -> Desktop\\NoWare Received & Host Clipboard (Ctrl+V)!";
+            }
             return 0;
         }
 
@@ -3638,7 +3849,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    OleInitialize(nullptr);
     g_app.ui = noware::share::LoadUiSettings();
     InitDefaultVms();
     // Load any saved .nwvm profiles from user library or portable USB folder
@@ -3656,6 +3867,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
     if (g_app.selected_vm >= 0 && g_app.selected_vm < (int)g_app.vms.size()) {
         g_app.shared_items = noware::features::ListVmShareItems(g_app.vms[g_app.selected_vm]->config.id);
     }
+    g_app.share_bridge.SetOnGuestFileDroppedCallback([](const noware::dnd::DndItem& item, const std::wstring& host_path) {
+        {
+            std::lock_guard<std::mutex> lk(g_app.guest_drop_mtx);
+            g_app.pending_guest_drops.emplace_back(item, host_path);
+        }
+        if (g_app.hwnd) PostMessageW(g_app.hwnd, WM_NOWARE_GUEST_DROP, 0, 0);
+    });
     g_app.share_bridge.Start(8088);
     SyncVmSharedBridge();
 
@@ -3755,5 +3973,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    OleUninitialize();
     return 0;
 }

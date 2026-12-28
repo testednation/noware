@@ -670,17 +670,42 @@ void SharedBridgeServer::SetOnGuestClipboardCallback(std::function<void(const st
     on_guest_clip_ = std::move(cb);
 }
 
+void SharedBridgeServer::SetDragDropPolicy(noware::dnd::DndPolicy policy) {
+    dnd_queue_.SetPolicy(policy);
+}
+
+noware::dnd::DndPolicy SharedBridgeServer::GetDragDropPolicy() const {
+    return dnd_queue_.Policy();
+}
+
+uint64_t SharedBridgeServer::QueueHostToGuestDrop(const std::string& rel_path, bool is_dir, uint64_t size_bytes) {
+    uint64_t seq = dnd_queue_.Enqueue(noware::dnd::DndDirection::HostToGuest, rel_path, is_dir, size_bytes);
+    if (seq > 0 && !is_dir) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        drop_filename_ = noware::dnd::SanitizeRelPath(rel_path);
+        drop_seq_ = seq;
+    }
+    return seq;
+}
+
 void SharedBridgeServer::NotifyFileDropped(const std::string& filename) {
+    QueueHostToGuestDrop(filename, false, 0);
+}
+
+void SharedBridgeServer::SetOnGuestFileDroppedCallback(
+    std::function<void(const noware::dnd::DndItem&, const std::wstring&)> cb) {
     std::lock_guard<std::mutex> lk(mtx_);
-    drop_filename_ = filename;
-    drop_seq_++;
+    on_guest_drop_ = std::move(cb);
+}
+
+std::vector<noware::dnd::DndItem> SharedBridgeServer::PollGuestToHostDrops(uint64_t since_seq) const {
+    return dnd_queue_.PollSince(noware::dnd::DndDirection::GuestToHost, since_seq);
 }
 
 std::wstring SharedBridgeServer::ResolveSharedPath(const std::string& rel_url, bool* out_read_only) {
     if (out_read_only) *out_read_only = false;
-    std::string rel = UrlDecode(rel_url);
-    if (rel.find("..") != std::string::npos) return {};
-    while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+    std::string rel = noware::dnd::SanitizeRelPath(noware::dnd::UrlDecodePath(rel_url));
+    if (rel.empty()) return {};
 
     std::lock_guard<std::mutex> lk(mtx_);
     // Check if first segment matches a LinkedFolder name
@@ -727,11 +752,11 @@ void SharedBridgeServer::ListenLoop() {
 
 void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
     SOCKET cs = (SOCKET)client_sock;
-    DWORD tv = 2000;
+    DWORD tv = 3000;
     setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 
     std::string req;
-    char buf[4096];
+    char buf[8192];
     int n = recv(cs, buf, sizeof(buf), 0);
     if (n <= 0) return;
     req.append(buf, n);
@@ -741,12 +766,12 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
     std::string hdrs = req.substr(0, hdr_end);
     std::string body = req.substr(hdr_end + 4);
 
-    // Read remaining Content-Length bytes if any
+    // Read remaining Content-Length bytes if any (up to 64 MiB for dragged files)
     size_t cl_pos = hdrs.find("Content-Length:");
     if (cl_pos == std::string::npos) cl_pos = hdrs.find("content-length:");
     if (cl_pos != std::string::npos) {
         size_t cl = (size_t)std::strtoull(hdrs.c_str() + cl_pos + 15, nullptr, 10);
-        while (body.size() < cl && body.size() < 32 * 1024 * 1024) {
+        while (body.size() < cl && body.size() < 64 * 1024 * 1024) {
             int r = recv(cs, buf, sizeof(buf), 0);
             if (r <= 0) break;
             body.append(buf, r);
@@ -754,8 +779,29 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
     }
 
     std::istringstream iss(hdrs);
-    std::string method, target;
-    iss >> method >> target;
+    std::string method, full_target;
+    iss >> method >> full_target;
+    std::string target = full_target;
+    std::string query;
+    size_t qpos = full_target.find('?');
+    if (qpos != std::string::npos) {
+        target = full_target.substr(0, qpos);
+        query = full_target.substr(qpos + 1);
+    }
+
+    auto query_param = [&](const std::string& key) -> std::string {
+        size_t p = 0;
+        while (p < query.size()) {
+            size_t amp = query.find('&', p);
+            if (amp == std::string::npos) amp = query.size();
+            size_t eq = query.find('=', p);
+            if (eq != std::string::npos && eq < amp && query.substr(p, eq - p) == key) {
+                return query.substr(eq + 1, amp - (eq + 1));
+            }
+            p = amp + 1;
+        }
+        return {};
+    };
 
     auto send_resp = [&](int code, const char* status, const char* ctype, const std::string& payload, const char* extra_hdr = "") {
         std::ostringstream oss;
@@ -808,7 +854,63 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
         }
         return;
     }
+    if (target == "/api/dnd/mode") {
+        send_resp(200, "OK", "text/plain; charset=utf-8", noware::dnd::PolicyName(dnd_queue_.Policy()));
+        return;
+    }
+    if (target == "/api/dnd/host-to-guest") {
+        if (!dnd_queue_.Allows(noware::dnd::DndDirection::HostToGuest)) {
+            send_resp(403, "Forbidden", "text/plain", "Host -> Guest drag-and-drop disabled");
+            return;
+        }
+        uint64_t since = std::strtoull(query_param("since").c_str(), nullptr, 10);
+        auto items = dnd_queue_.PollSince(noware::dnd::DndDirection::HostToGuest, since);
+        send_resp(200, "OK", "text/plain; charset=utf-8", noware::dnd::SerializeItems(items));
+        return;
+    }
+    if (target == "/api/dnd/guest-to-host") {
+        if (method == "POST") {
+            if (!dnd_queue_.Allows(noware::dnd::DndDirection::GuestToHost)) {
+                send_resp(403, "Forbidden", "text/plain", "Guest -> Host drag-and-drop disabled");
+                return;
+            }
+            std::string raw_path = noware::dnd::UrlDecodePath(query_param("path"));
+            bool is_dir = (query_param("dir") == "1" || query_param("dir") == "true");
+            std::wstring sdir;
+            std::function<void(const noware::dnd::DndItem&, const std::wstring&)> cb;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                sdir = share_dir_;
+                cb = on_guest_drop_;
+            }
+            if (sdir.empty()) {
+                send_resp(503, "Service Unavailable", "text/plain", "No active VM share directory");
+                return;
+            }
+            std::filesystem::path host_path;
+            noware::dnd::DndItem item;
+            std::string err;
+            if (!noware::dnd::StageGuestPayloadToHost(
+                    raw_path, is_dir, body.data(), body.size(),
+                    std::filesystem::path(sdir), dnd_queue_, &host_path, &item, &err)) {
+                send_resp(400, "Bad Request", "text/plain", err.empty() ? "Invalid guest drop" : err);
+                return;
+            }
+            if (cb) cb(item, host_path.wstring());
+            send_resp(201, "Created", "text/plain; charset=utf-8",
+                      std::to_string(item.seq) + "\t" + noware::dnd::UrlEncodePath(item.rel_path));
+            return;
+        }
+        uint64_t since = std::strtoull(query_param("since").c_str(), nullptr, 10);
+        auto items = dnd_queue_.PollSince(noware::dnd::DndDirection::GuestToHost, since);
+        send_resp(200, "OK", "text/plain; charset=utf-8", noware::dnd::SerializeItems(items));
+        return;
+    }
     if (target == "/api/drop") {
+        if (!dnd_queue_.Allows(noware::dnd::DndDirection::HostToGuest)) {
+            send_resp(200, "OK", "text/plain; charset=utf-8", "0\n");
+            return;
+        }
         std::lock_guard<std::mutex> lk(mtx_);
         send_resp(200, "OK", "text/plain; charset=utf-8", std::to_string(drop_seq_) + "\n" + drop_filename_);
         return;
@@ -866,6 +968,8 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
 
         if (method == "PUT") {
             if (ro) { send_resp(403, "Forbidden", "text/plain", "Shared folder is Read-Only"); return; }
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(fpath).parent_path(), ec);
             std::ofstream out{std::filesystem::path(fpath), std::ios::binary | std::ios::trunc};
             if (!out) { send_resp(500, "Error", "text/plain", "Cannot write file"); return; }
             if (!body.empty()) out.write(body.data(), (std::streamsize)body.size());
@@ -874,7 +978,8 @@ void SharedBridgeServer::HandleClient(uintptr_t client_sock) {
         }
         if (method == "MKCOL") {
             if (ro) { send_resp(403, "Forbidden", "text/plain", "Read-Only"); return; }
-            CreateDirectoryW(fpath.c_str(), nullptr);
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(fpath), ec);
             send_resp(201, "Created", "text/plain", "Created");
             return;
         }

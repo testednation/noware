@@ -1,4 +1,4 @@
-// NoWare v2.12.3 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
+// NoWare v2.13.0 End-to-End Functional Test Suite (portable: Linux/macOS/Windows)
 // Exercises:
 //  1. Version consistency across version.h, latest.txt, CMakeLists.txt, Inno Setup, .rc, .inf
 //  2. Inno Setup, 32-bit/ARM64, Driver Test-Signing, Catalog/WHQL, Hyper-V & WSL contracts
@@ -13,6 +13,9 @@
 #include "noware/ioctl.h"
 #include "noware/vm_config.h"
 #include "noware/v212_features.h"
+#include "noware/drag_drop.h"
+#include "noware/firmware_boot.h"
+#include "noware/soft_x86.h"
 
 #include <algorithm>
 #include <array>
@@ -66,10 +69,10 @@ static void Wr64(GuestMemory& m, uint64_t a, uint64_t v) { m.Write(a, &v, 8); }
 // ------------------------------------------------------------------ 1. Version Consistency
 static void TestVersionConsistency(const fs::path& repo) {
     std::printf("-- functional: version consistency --\n");
-    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 12 && NOWARE_VERSION_PATCH == 3,
-          "ver: NOWARE_VERSION macros = 2.12.3");
-    CHECK(std::string(NOWARE_VERSION_STR) == "2.12.3" && std::string(NOWARE_VERSION_TAG) == "v2.12.3",
-          "ver: NOWARE_VERSION_STR/TAG = 2.12.3 / v2.12.3");
+    CHECK(NOWARE_VERSION_MAJOR == 2 && NOWARE_VERSION_MINOR == 13 && NOWARE_VERSION_PATCH == 0,
+          "ver: NOWARE_VERSION macros = 2.13.0");
+    CHECK(std::string(NOWARE_VERSION_STR) == "2.13.0" && std::string(NOWARE_VERSION_TAG) == "v2.13.0",
+          "ver: NOWARE_VERSION_STR/TAG = 2.13.0 / v2.13.0");
 
     if (repo.empty()) {
         std::printf("[SKIP] repo root not adjacent to binary; skipping repo file manifest checks\n");
@@ -77,29 +80,29 @@ static void TestVersionConsistency(const fs::path& repo) {
     }
 
     auto latest = ReadTextFile(repo / "latest.txt");
-    CHECK(latest.find("v2.12.3") != std::string::npos, "ver: latest.txt = v2.12.3");
+    CHECK(latest.find("v2.13.0") != std::string::npos, "ver: latest.txt = v2.13.0");
 
     auto cmake = ReadTextFile(repo / "CMakeLists.txt");
-    CHECK(cmake.find("VERSION 2.12.3") != std::string::npos, "ver: CMakeLists.txt = 2.12.3");
+    CHECK(cmake.find("VERSION 2.13.0") != std::string::npos, "ver: CMakeLists.txt = 2.13.0");
 
     auto iss = ReadTextFile(repo / "installer" / "noware_setup.iss");
-    CHECK(iss.find("#define MyAppVersion \"2.12.3\"") != std::string::npos,
-          "ver: installer/noware_setup.iss = 2.12.3");
+    CHECK(iss.find("#define MyAppVersion \"2.13.0\"") != std::string::npos,
+          "ver: installer/noware_setup.iss = 2.13.0");
 
     auto rc = ReadTextFile(repo / "assets" / "noware.rc");
-    CHECK(rc.find("FILEVERSION 2,12,3,0") != std::string::npos &&
-          rc.find("\"NoWare-v2.12.3.exe\"") != std::string::npos,
-          "ver: assets/noware.rc = 2.12.3");
+    CHECK(rc.find("FILEVERSION 2,13,0,0") != std::string::npos &&
+          rc.find("\"NoWare-v2.13.0.exe\"") != std::string::npos,
+          "ver: assets/noware.rc = 2.13.0");
 
     auto drv_rc = ReadTextFile(repo / "driver" / "noware_hv.rc");
-    CHECK(drv_rc.find("FILEVERSION 2,12,3,0") != std::string::npos,
-          "ver: driver/noware_hv.rc = 2.12.3");
+    CHECK(drv_rc.find("FILEVERSION 2,13,0,0") != std::string::npos,
+          "ver: driver/noware_hv.rc = 2.13.0");
 
     auto drv_inf = ReadTextFile(repo / "driver" / "noware_hv.inf");
-    CHECK(drv_inf.find("2.12.3.0") != std::string::npos &&
+    CHECK(drv_inf.find("2.13.0.0") != std::string::npos &&
           drv_inf.find("StartType=2") != std::string::npos &&
           drv_inf.find("CatalogFile=noware_hv.cat") != std::string::npos,
-          "ver: driver/noware_hv.inf = 2.12.3.0 with StartType=2 and CatalogFile=noware_hv.cat");
+          "ver: driver/noware_hv.inf = 2.13.0.0 with StartType=2 and CatalogFile=noware_hv.cat");
 }
 
 // ------------------------------------------------------------------ 2. Inno Setup, 32-bit, Driver Test-Signing, Hyper-V & WSL Contracts
@@ -855,6 +858,181 @@ static void TestV212AllTwelveFeatures(const fs::path& repo, const fs::path& dir)
     }
 }
 
+// ------------------------------------------------------------------ 7. Bidirectional Host <-> Guest Drag-and-Drop
+static void TestBidirectionalDragAndDrop(const fs::path& repo, const fs::path& dir) {
+    std::printf("-- functional: bidirectional Host <-> Guest drag-and-drop --\n");
+    using namespace noware::dnd;
+
+    // Path sanitization & traversal defense
+    CHECK(SanitizeRelPath("docs\\My Report (1).pdf") == "docs/My Report (1).pdf" &&
+          SanitizeRelPath("/leading/file.txt") == "leading/file.txt" &&
+          SanitizeRelPath("../escape.exe").empty() &&
+          SanitizeRelPath("a/../../escape.exe").empty() &&
+          SanitizeRelPath("C:\\Windows\\system32\\cmd.exe").empty() &&
+          SanitizeRelPath("//server/share/file.txt").empty(),
+          "dnd: SanitizeRelPath normalizes slashes and blocks traversal/drive/UNC paths");
+
+    // URL percent-encoding & wire serialization round-trip
+    std::string raw = "My Folder/Report (2026) #1.pdf";
+    std::string enc = UrlEncodePath(raw);
+    CHECK(enc.find("%20") != std::string::npos &&
+          enc.find("%23") != std::string::npos &&
+          UrlDecodePath(enc) == raw,
+          "dnd: UrlEncodePath/UrlDecodePath round-trips spaces, parens & special chars");
+
+    DragDropQueue q;
+    q.SetPolicy(DndPolicy::Disabled);
+    CHECK(q.Enqueue(DndDirection::HostToGuest, "a.txt", false, 10) == 0 &&
+          q.Enqueue(DndDirection::GuestToHost, "b.txt", false, 10) == 0,
+          "dnd: Disabled policy blocks both Host->Guest and Guest->Host");
+
+    q.SetPolicy(DndPolicy::HostToGuest);
+    CHECK(q.Enqueue(DndDirection::HostToGuest, "a.txt", false, 10) == 1 &&
+          q.Enqueue(DndDirection::GuestToHost, "b.txt", false, 10) == 0,
+          "dnd: HostToGuest policy allows Host->Guest and blocks Guest->Host");
+
+    q.SetPolicy(DndPolicy::GuestToHost);
+    CHECK(q.Enqueue(DndDirection::HostToGuest, "c.txt", false, 10) == 0 &&
+          q.Enqueue(DndDirection::GuestToHost, "b.txt", false, 10) == 1,
+          "dnd: GuestToHost policy allows Guest->Host and blocks Host->Guest");
+
+    q.Clear();
+    q.SetPolicy(DndPolicy::Bidirectional);
+
+    // Multi-file & recursive folder staging Host -> Guest
+    fs::path dnd_dir = dir / "dnd_test";
+    std::error_code ec;
+    fs::remove_all(dnd_dir, ec);
+    fs::path src_folder = dnd_dir / "host_src" / "Project Files";
+    fs::path share_root = dnd_dir / "vm_share";
+    fs::create_directories(src_folder / "sub dir");
+    {
+        std::ofstream f1(src_folder / "hello world.txt", std::ios::binary);
+        f1 << "Host to Guest payload 1";
+        std::ofstream f2(src_folder / "sub dir" / "notes (v2).txt", std::ios::binary);
+        f2 << "Nested recursive folder payload";
+    }
+    StageSummary sum;
+    std::string err;
+    uint64_t seq_before = q.LatestSeq(DndDirection::HostToGuest);
+    CHECK(StageHostPathToGuest(src_folder, share_root, q, &sum, &err) &&
+          sum.files_staged == 2 && sum.dirs_staged >= 2 &&
+          fs::exists(share_root / "Project Files" / "hello world.txt") &&
+          fs::exists(share_root / "Project Files" / "sub dir" / "notes (v2).txt"),
+          "dnd: StageHostPathToGuest stages nested folders & spaces-in-names recursively");
+
+    auto h2g_items = q.PollSince(DndDirection::HostToGuest, seq_before);
+    std::string wire = SerializeItems(h2g_items);
+    auto parsed = ParseItems(wire, DndDirection::HostToGuest);
+    CHECK(parsed.size() == h2g_items.size() && parsed.size() >= 4,
+          "dnd: Multi-file/folder wire SerializeItems/ParseItems preserves every queued item without overwrite");
+
+    // Guest -> Host payload staging + traversal rejection
+    const std::string g_payload = "Guest-to-Host file contents from WinPE/Windows guest!";
+    fs::path out_host_path;
+    DndItem out_item;
+    CHECK(StageGuestPayloadToHost("exports/Guest Log (1).txt", false,
+                                  g_payload.data(), g_payload.size(),
+                                  share_root, q, &out_host_path, &out_item, &err) &&
+          fs::exists(out_host_path) &&
+          ReadTextFile(out_host_path) == g_payload &&
+          out_item.rel_path == "exports/Guest Log (1).txt",
+          "dnd: StageGuestPayloadToHost writes Guest->Host payload into FromGuest/ bit-for-bit");
+
+    CHECK(!StageGuestPayloadToHost("../../outside.exe", false, "x", 1, share_root, q, nullptr, nullptr, &err),
+          "dnd: StageGuestPayloadToHost rejects directory traversal attempts");
+
+    if (!repo.empty()) {
+        auto sb_cpp = ReadTextFile(repo / "src" / "vmm" / "shared_bridge.cpp");
+        auto ga_cpp = ReadTextFile(repo / "src" / "guest" / "noware_guest_agent.cpp");
+        auto ui_cpp = ReadTextFile(repo / "src" / "ui" / "main.cpp");
+        CHECK(sb_cpp.find("/api/dnd/host-to-guest") != std::string::npos &&
+              sb_cpp.find("/api/dnd/guest-to-host") != std::string::npos &&
+              sb_cpp.find("/api/dnd/mode") != std::string::npos &&
+              ga_cpp.find("/api/dnd/host-to-guest?since=") != std::string::npos &&
+              ga_cpp.find("/api/dnd/guest-to-host?path=") != std::string::npos &&
+              ga_cpp.find("To Host") != std::string::npos &&
+              ga_cpp.find("CF_HDROP") != std::string::npos &&
+              ui_cpp.find("WM_NOWARE_GUEST_DROP") != std::string::npos &&
+              ui_cpp.find("DoDragDrop") != std::string::npos &&
+              ui_cpp.find("QueueRecursiveHostDrop") != std::string::npos,
+              "dnd: SharedBridge, Guest Agent & Host GUI wire full bidirectional Host<->Guest drag-and-drop");
+    }
+}
+
+// ------------------------------------------------------------------ 8. ISO / UEFI El Torito / Secure Boot / soft_x86 Fixes
+static void TestIsoSecureBootAndSoftX86Fixes(const fs::path& repo) {
+    std::printf("-- functional: El Torito UEFI, Authenticode RFC 3161 & soft_x86 shift fixes --\n");
+
+    // 1. Dual-mode BIOS + UEFI (0xEF) El Torito boot catalog parsing
+    std::vector<uint8_t> sec17(2048, 0), sec20(2048, 0);
+    sec17[0] = 0;
+    std::memcpy(sec17.data() + 1, "CD001", 5);
+    std::memcpy(sec17.data() + 7, "EL TORITO SPECIFICATION", 23);
+    sec17[0x47] = 20; // catalog LBA = 20
+
+    // Validation entry (32 bytes, checksum words sum to 0)
+    sec20[0] = 0x01; sec20[1] = 0x00; sec20[30] = 0x55; sec20[31] = 0xAA;
+    uint32_t sum = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 14) continue;
+        sum += (uint16_t)(sec20[i * 2] | (sec20[i * 2 + 1] << 8));
+    }
+    uint16_t cksum = (uint16_t)(0x10000u - (sum & 0xFFFFu));
+    sec20[28] = (uint8_t)(cksum & 0xFF);
+    sec20[29] = (uint8_t)(cksum >> 8);
+    // Initial BIOS entry @ 32: bootable, no-emul, load_seg=0x07C0, sectors=4, LBA=41
+    sec20[32] = 0x88; sec20[34] = 0xC0; sec20[35] = 0x07; sec20[38] = 4; sec20[40] = 41;
+    // Section Header @ 64: final (0x91), platform=0xEF (UEFI), 1 entry
+    sec20[64] = 0x91; sec20[65] = 0xEF; sec20[66] = 1;
+    // Section Entry @ 96: bootable, no-emul, sectors=1, LBA=173
+    sec20[96] = 0x88; sec20[102] = 1; sec20[104] = 173;
+
+    auto et = noware::fwboot::ParseElTorito([&](uint64_t lba, uint8_t* out) {
+        if (lba == 17) { std::memcpy(out, sec17.data(), 2048); return true; }
+        if (lba == 20) { std::memcpy(out, sec20.data(), 2048); return true; }
+        return false;
+    });
+    CHECK(et.found && et.initial.bootable && et.initial.load_lba == 41 &&
+          et.efi_found && et.efi.bootable && et.efi.load_lba == 173,
+          "iso: ParseElTorito extracts both BIOS initial entry (LBA 41) and UEFI 0xEF section entry (LBA 173)");
+
+    // 2. soft_x86 16-bit shift imm8 (0xC1) + PUSH imm8 (0x6A) + PUSH imm16 (0x68)
+    {
+        noware::softx86::SoftX86Machine m;
+        // MOV BX, 0x0120; SHR BX, 4 (=0x0012); PUSH 0x5B; POP AX; ADD AX, BX (=0x006D); PUSH 0x1000; POP CX; ADD AX, CX (=0x106D); HLT
+        uint8_t code[512]{};
+        const uint8_t prog[] = {
+            0xBB, 0x20, 0x01,       // mov bx, 0x0120
+            0xC1, 0xEB, 0x04,       // shr bx, 4      -> bx = 0x0012
+            0x6A, 0x5B,             // push 0x5B
+            0x58,                   // pop ax         -> ax = 0x005B
+            0x01, 0xD8,             // add ax, bx     -> ax = 0x006D
+            0x68, 0x00, 0x10,       // push 0x1000
+            0x59,                   // pop cx         -> cx = 0x1000
+            0x01, 0xC8,             // add ax, cx     -> ax = 0x106D
+            0xF4                    // hlt
+        };
+        std::memcpy(code, prog, sizeof(prog));
+        code[510] = 0x55; code[511] = 0xAA;
+        m.LoadBootSector(code, 0x80);
+        m.Step(64);
+        CHECK(m.IsHalted() && m.UnsupportedOpcode() == 0 && m.RegAX() == 0x106D,
+              "soft_x86: executes 0xC1 (SHR r/m16, imm8), 0x6A (PUSH imm8) & 0x68 (PUSH imm16) cleanly");
+    }
+
+    if (!repo.empty()) {
+        auto sb_x509 = ReadTextFile(repo / "src" / "vmm" / "secure_boot_x509.cpp");
+        auto lp1 = ReadTextFile(repo / "src" / "vmm" / "live_p1.cpp");
+        CHECK(sb_x509.find("content_value_bytes") != std::string::npos &&
+              sb_x509.find("1.3.6.1.4.1.311.3.3.1") != std::string::npos &&
+              lp1.find("looks_like_fat_bpb") != std::string::npos &&
+              lp1.find("eltorito-efi") != std::string::npos &&
+              lp1.find("0x%02X") != std::string::npos,
+              "iso/sb: RFC 2315 inner digest, RFC 3161 timestamp, FAT12 superfloppy, El Torito EFI ESP & hex opcode format present");
+    }
+}
+
 int main() {
     std::printf("=== NoWare v%s Functional Test Suite ===\n", NOWARE_VERSION_STR);
     fs::path repo = FindRepoRoot();
@@ -867,6 +1045,8 @@ int main() {
     TestShadowEpt02WalkLogic();
     TestBlockFormatsFunctional(dir);
     TestV212AllTwelveFeatures(repo, dir);
+    TestBidirectionalDragAndDrop(repo, dir);
+    TestIsoSecureBootAndSoftX86Fixes(repo);
 
     std::printf("=== Functional Tests: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

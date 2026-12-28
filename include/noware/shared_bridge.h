@@ -6,6 +6,7 @@
 #include <atomic>
 #include <thread>
 #include <functional>
+#include "noware/drag_drop.h"
 
 namespace noware::share {
 
@@ -54,7 +55,8 @@ bool BuildMacOsDmgShareImage(
 //  - Driverless Windows/Linux WebDAV share: http://10.0.2.2:8088 (or 127.0.0.1:8088)
 //  - Seamless absolute mouse sync (/api/mouse)
 //  - Bidirectional Host <-> Guest clipboard (/api/clipboard)
-//  - Live Drag-and-Drop push notifications (/api/drop)
+//  - Full Bidirectional Host <-> Guest Drag-and-Drop (/api/dnd/host-to-guest,
+//    /api/dnd/guest-to-host, /api/dnd/mode, plus legacy /api/drop)
 class SharedBridgeServer {
 public:
     SharedBridgeServer() = default;
@@ -69,7 +71,14 @@ public:
     void PushMouse(uint16_t abs_x, uint16_t abs_y, uint8_t buttons, int wheel);
     void SetHostClipboard(const std::string& utf8);
     void SetOnGuestClipboardCallback(std::function<void(const std::string&)> cb);
-    void NotifyFileDropped(const std::string& filename);
+
+    // Bidirectional Drag-and-Drop control & multi-file/folder queue
+    void SetDragDropPolicy(noware::dnd::DndPolicy policy);
+    noware::dnd::DndPolicy GetDragDropPolicy() const;
+    uint64_t QueueHostToGuestDrop(const std::string& rel_path, bool is_dir = false, uint64_t size_bytes = 0);
+    void NotifyFileDropped(const std::string& filename); // backwards-compatible wrapper
+    void SetOnGuestFileDroppedCallback(std::function<void(const noware::dnd::DndItem&, const std::wstring&)> cb);
+    std::vector<noware::dnd::DndItem> PollGuestToHostDrops(uint64_t since_seq) const;
 
 private:
     void ListenLoop();
@@ -91,6 +100,8 @@ private:
     uint64_t clip_seq_ = 0;
     std::string clip_text_;
     std::function<void(const std::string&)> on_guest_clip_;
+    std::function<void(const noware::dnd::DndItem&, const std::wstring&)> on_guest_drop_;
+    noware::dnd::DragDropQueue dnd_queue_;
     uint64_t drop_seq_ = 0;
     std::string drop_filename_;
 };

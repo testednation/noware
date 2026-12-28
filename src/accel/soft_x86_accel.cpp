@@ -764,15 +764,23 @@ bool SoftX86Machine::Step(uint32_t max_steps) {
                          else if (m.reg == 2) write_rm16(m, (uint16_t)~read_rm16(m));
                          else if (m.reg == 3) write_rm16(m, alu16(5, 0, read_rm16(m)));
                          break; }
+            case 0x68: { uint16_t imm = Read16(Phys(cs_, ip_)); ip_ = (uint16_t)(ip_ + 2);
+                         Push16(imm); break; }
+            case 0x6A: { int8_t simm = (int8_t)Read8(Phys(cs_, ip_++));
+                         Push16((uint16_t)(int16_t)simm); break; }
+            case 0xC0: case 0xC1:
             case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
                 auto m = decode_modrm();
-                int count = (op == 0xD0 || op == 0xD1) ? 1 : (cx_ & 0xFF);
+                int count = 1;
+                if (op == 0xC0 || op == 0xC1) count = Read8(Phys(cs_, ip_++)) & 0x1F;
+                else if (op == 0xD2 || op == 0xD3) count = (cx_ & 0x1F);
                 bool wide = (op & 1) != 0;
                 for (int i = 0; i < count; ++i) {
                     if (wide) {
                         uint16_t v = read_rm16(m);
                         uint16_t r = v;
-                        if (m.reg == 4) { flags_ = (flags_ & ~1) | (v >> 15); r = (uint16_t)(v << 1); }
+                        uint16_t cf = flags_ & 1;
+                        if (m.reg == 4 || m.reg == 6) { flags_ = (flags_ & ~1) | (v >> 15); r = (uint16_t)(v << 1); }
                         else if (m.reg == 5) { flags_ = (flags_ & ~1) | (v & 1); r = (uint16_t)(v >> 1); }
                         else if (m.reg == 7) { flags_ = (flags_ & ~1) | (v & 1);
                             r = (uint16_t)((v >> 1) | (v & 0x8000)); }
@@ -780,12 +788,20 @@ bool SoftX86Machine::Step(uint32_t max_steps) {
                             r = (uint16_t)((v << 1) | (v >> 15)); }
                         else if (m.reg == 1) { flags_ = (flags_ & ~1) | (v & 1);
                             r = (uint16_t)((v >> 1) | ((v & 1) << 15)); }
+                        else if (m.reg == 2) { flags_ = (flags_ & ~1) | (v >> 15);
+                            r = (uint16_t)((v << 1) | cf); }
+                        else if (m.reg == 3) { flags_ = (flags_ & ~1) | (v & 1);
+                            r = (uint16_t)((v >> 1) | (cf << 15)); }
                         write_rm16(m, r);
-                        if (r == 0) flags_ |= 0x40; else flags_ &= ~0x40;
+                        if (m.reg >= 4) {
+                            if (r == 0) flags_ |= 0x40; else flags_ &= ~0x40;
+                            if (r & 0x8000) flags_ |= 0x80; else flags_ &= ~0x80;
+                        }
                     } else {
                         uint8_t v = read_rm8(m);
                         uint8_t r = v;
-                        if (m.reg == 4) { flags_ = (flags_ & ~1) | (v >> 7); r = (uint8_t)(v << 1); }
+                        uint8_t cf = flags_ & 1;
+                        if (m.reg == 4 || m.reg == 6) { flags_ = (flags_ & ~1) | (v >> 7); r = (uint8_t)(v << 1); }
                         else if (m.reg == 5) { flags_ = (flags_ & ~1) | (v & 1); r = (uint8_t)(v >> 1); }
                         else if (m.reg == 7) { flags_ = (flags_ & ~1) | (v & 1);
                             r = (uint8_t)((v >> 1) | (v & 0x80)); }
@@ -793,8 +809,15 @@ bool SoftX86Machine::Step(uint32_t max_steps) {
                             r = (uint8_t)((v << 1) | (v >> 7)); }
                         else if (m.reg == 1) { flags_ = (flags_ & ~1) | (v & 1);
                             r = (uint8_t)((v >> 1) | ((v & 1) << 7)); }
+                        else if (m.reg == 2) { flags_ = (flags_ & ~1) | (v >> 7);
+                            r = (uint8_t)((v << 1) | cf); }
+                        else if (m.reg == 3) { flags_ = (flags_ & ~1) | (v & 1);
+                            r = (uint8_t)((v >> 1) | (cf << 7)); }
                         write_rm8(m, r);
-                        if (r == 0) flags_ |= 0x40; else flags_ &= ~0x40;
+                        if (m.reg >= 4) {
+                            if (r == 0) flags_ |= 0x40; else flags_ &= ~0x40;
+                            if (r & 0x80) flags_ |= 0x80; else flags_ &= ~0x80;
+                        }
                     }
                 }
                 break;

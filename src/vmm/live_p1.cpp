@@ -124,18 +124,38 @@ std::vector<Partition> ListPartitions(blk::IBlockDevice& dev) {
     }
     uint8_t mbr[512]{};
     if (ReadAt(dev, 0, mbr, 512) && mbr[510] == 0x55 && mbr[511] == 0xAA) {
-        for (int i = 0; i < 4; ++i) {
-            const uint8_t* e = mbr + 446 + i * 16;
-            if (e[4] == 0) continue;
-            uint32_t lba = R32(e + 8), secs = R32(e + 12);
-            if (!lba || !secs) continue;
-            Partition p;
-            p.off = (uint64_t)lba * 512;
-            p.size = (uint64_t)secs * 512;
-            p.is_esp = e[4] == 0xEF;
-            p.entry_off = 446 + (uint64_t)i * 16;
-            p.kind = "mbr";
-            out.push_back(p);
+        // Detect unpartitioned FAT12/16/32 superfloppy images (such as El Torito
+        // efisys.img) whose boot-sector error strings occupy bytes 446..509.
+        bool looks_like_fat_bpb = false;
+        if (mbr[0] == 0xEB || mbr[0] == 0xE9) {
+            uint16_t bps = R16(mbr + 11);
+            uint8_t spc = mbr[13];
+            uint16_t rsvd = R16(mbr + 14);
+            uint8_t nfats = mbr[16];
+            uint32_t tot = R16(mbr + 19) ? R16(mbr + 19) : R32(mbr + 32);
+            uint32_t fsz = R16(mbr + 22) ? R16(mbr + 22) : R32(mbr + 36);
+            if ((bps == 512 || bps == 1024 || bps == 2048 || bps == 4096) &&
+                spc && (spc & (spc - 1)) == 0 && rsvd && nfats >= 1 && nfats <= 2 &&
+                tot > rsvd && fsz > 0) {
+                looks_like_fat_bpb = true;
+            }
+        }
+        if (!looks_like_fat_bpb) {
+            for (int i = 0; i < 4; ++i) {
+                const uint8_t* e = mbr + 446 + i * 16;
+                if (e[4] == 0) continue;
+                if (e[0] != 0x00 && e[0] != 0x80) continue;
+                uint32_t lba = R32(e + 8), secs = R32(e + 12);
+                if (!lba || !secs) continue;
+                if ((uint64_t)lba * 512 >= dev.SizeBytes()) continue;
+                Partition p;
+                p.off = (uint64_t)lba * 512;
+                p.size = (uint64_t)secs * 512;
+                p.is_esp = e[4] == 0xEF;
+                p.entry_off = 446 + (uint64_t)i * 16;
+                p.kind = "mbr";
+                out.push_back(p);
+            }
         }
     }
     if (out.empty()) {
@@ -383,6 +403,23 @@ bool FindEspVolume(blk::IBlockDevice& dev, FatVol* out, std::vector<FatFile>* fi
                 if (files) *files = fs;
                 return true;
             }
+        }
+    }
+    // Check ISO9660 El Torito platform 0xEF embedded FAT EFI System Partition image.
+    auto et = fwboot::ParseElTorito([&dev](uint64_t lba2048, uint8_t* out2048) {
+        return ReadAt(dev, lba2048 * 2048ULL, out2048, 2048);
+    });
+    if (et.efi_found && et.efi.load_lba > 0) {
+        Partition p;
+        p.off = (uint64_t)et.efi.load_lba * 2048ULL;
+        p.size = (p.off < dev.SizeBytes()) ? (dev.SizeBytes() - p.off) : 0;
+        p.is_esp = true;
+        p.kind = "eltorito-efi";
+        FatVol v;
+        if (p.size >= 512 && ParseFat(dev, p, &v)) {
+            *out = v;
+            if (files) *files = ListFatFiles(dev, v);
+            return true;
         }
     }
     return false;
@@ -1841,6 +1878,15 @@ std::vector<EspBootImage> ScanEspBootImages(blk::IBlockDevice& dev) {
         "efi/boot/grubx64.efi", "efi/systemd/systemd-bootx64.efi",
         "efi/boot/boot.efi",
     };
+    bool has_x64_primary = false;
+    for (auto& f : files) {
+        if (f.is_dir) continue;
+        std::string lp = Lower(f.path);
+        if (lp == "efi/boot/bootx64.efi" || lp == "efi/microsoft/boot/bootmgfw.efi") {
+            has_x64_primary = true;
+            break;
+        }
+    }
     for (auto& f : files) {
         if (f.is_dir) continue;
         std::string lp = Lower(f.path);
@@ -1848,8 +1894,15 @@ std::vector<EspBootImage> ScanEspBootImages(blk::IBlockDevice& dev) {
         if (lp.size() < 4 || lp.substr(lp.size() - 4) != ".efi") continue;
         EspBootImage img;
         img.path = f.path;
-        for (const char* prim : kPrimary)
-            if (lp == prim) img.primary = true;
+        for (const char* prim : kPrimary) {
+            if (lp == prim) {
+                if (has_x64_primary &&
+                    (lp == "efi/boot/bootia32.efi" || lp == "efi/boot/bootaa64.efi")) {
+                    continue;
+                }
+                img.primary = true;
+            }
+        }
         if (!ReadFatFile(dev, v, f, &img.bytes)) continue;
         out.push_back(std::move(img));
         if (out.size() >= 64) break;
@@ -2006,14 +2059,15 @@ BiosBootResult RunLegacyBiosBoot(blk::IBlockDevice& dev, bool is_iso,
     }
     r.halted = machine.IsHalted();
     r.serial = serial;
+    char op_hex[16]{};
+    std::snprintf(op_hex, sizeof(op_hex), "0x%02X", (unsigned)r.unsupported_opcode);
     r.detail = "legacy BIOS boot: " + how + "; executed " +
                std::to_string(r.instructions) + " instruction(s), INT 13h " +
                std::to_string(r.disk_reads) + " sector read(s) / " +
                std::to_string(r.disk_writes) + " overlay write(s)" +
                (r.reboot_loop ? "; INT 19h reboot loop (bounded at 3)" : "") +
                (r.unsupported_opcode
-                    ? "; halted on unsupported opcode 0x" +
-                      std::to_string(r.unsupported_opcode) +
+                    ? "; halted on unsupported opcode " + std::string(op_hex) +
                       " (protected-mode/32-bit boot code is beyond this "
                       "real-mode engine — stated, not faked)"
                     : r.halted ? "; guest halted (HLT)"

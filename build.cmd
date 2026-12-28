@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ================================================================
-echo  NoWare v2.12.3 - Native C/C++ KVM-Class Hypervisor and 3D Build
+echo  NoWare v2.13.0 - Native C/C++ KVM-Class Hypervisor and 3D Build
 echo ================================================================
 
 if not exist build\driver\noware_hv.sys (
@@ -25,7 +25,7 @@ if not exist build\obj\daemon mkdir build\obj\daemon
 if not exist build\obj\ui mkdir build\obj\ui
 
 echo.
-echo === [0/5] Compiling NoWare v2.12.3 Icon and Version Resource ===
+echo === [0/5] Compiling NoWare v2.13.0 Icon and Version Resource ===
 rc /nologo /fo build\obj\noware_x64.res assets\noware.rc || exit /b 1
 
 echo.
@@ -55,7 +55,7 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\vmm\virtio_core.cpp src\vmm\virtio_devices.cpp src\vmm\virtio_fs_balloon.cpp ^
    src\vmm\audio_usb.cpp src\vmm\snapshot.cpp src\vmm\vm_importer.cpp ^
    src\vmm\file_transfer.cpp src\vmm\docker_compose.cpp src\vmm\vm_profiles.cpp ^
-   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\firmware_boot.cpp src\vmm\secure_boot_x509.cpp src\vmm\beginner.cpp src\vmm\vm_machine.cpp ^
+   src\vmm\ova_clone.cpp src\vmm\vmware_parity.cpp src\vmm\virtualbox_parity.cpp src\vmm\hypercore_vmpal.cpp src\vmm\shared_bridge.cpp src\vmm\drag_drop.cpp src\vmm\firmware.cpp src\vmm\live_hardware.cpp src\vmm\live_p1.cpp src\vmm\firmware_boot.cpp src\vmm\secure_boot_x509.cpp src\vmm\beginner.cpp src\vmm\vm_machine.cpp ^
    /Fo:build\obj\vmm\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude /c ^
    src\gpu\framebuffer_hub.cpp src\gpu\svga3d.cpp src\gpu\virtio_gpu.cpp src\gpu\media_capture.cpp ^
@@ -75,9 +75,9 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_vboxmanage.c
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_hyperv.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-hyperv.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_wsl.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-wsl.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\daemon\noware_mcp.cpp %COMMON_LIBS% build\obj\noware_x64.res /Fe:build\noware-mcp.exe /Fo:build\obj\daemon\ || exit /b 1
-cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib build\obj\noware_x64.res /Fe:build\noware-guest-agent.exe /Fo:build\obj\daemon\ || exit /b 1
+cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude src\guest\noware_guest_agent.cpp ws2_32.lib user32.lib mpr.lib shell32.lib build\obj\noware_x64.res /Fe:build\noware-guest-agent.exe /Fo:build\obj\daemon\ || exit /b 1
 cl /nologo /utf-8 /O2 /EHsc /MT /W3 /std:c++20 /DUNICODE /D_UNICODE /Iinclude src\ui\main.cpp %COMMON_LIBS% build\obj\noware_x64.res ^
-   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib ^
+   user32.lib gdi32.lib comdlg32.lib shell32.lib dwmapi.lib d2d1.lib dwrite.lib ole32.lib uuid.lib ^
    /Fe:build\NoWare.exe /Fo:build\obj\ui\ /link /SUBSYSTEM:WINDOWS || exit /b 1
 
 echo.
@@ -97,4 +97,4 @@ cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_devices.cpp %COMMON
 cl /nologo /O2 /EHsc /MT /W3 /std:c++20 /Iinclude tests\test_functional.cpp %COMMON_LIBS% /Fe:build\test_functional.exe /Fo:build\obj\ || exit /b 1
 
 echo.
-echo === ALL NOWARE v2.12.3 X64 TARGETS BUILT SUCCESSFULLY ===
+echo === ALL NOWARE v2.13.0 X64 TARGETS BUILT SUCCESSFULLY ===

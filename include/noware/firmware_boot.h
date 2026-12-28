@@ -128,6 +128,8 @@ struct ElToritoInfo {
     bool found = false;
     std::string detail; // why not, when found=false
     ElToritoEntry initial;
+    bool efi_found = false;
+    ElToritoEntry efi;
 };
 // Parse an ISO9660 image held in a byte reader: sector(lba2048, out2048).
 ElToritoInfo ParseElTorito(

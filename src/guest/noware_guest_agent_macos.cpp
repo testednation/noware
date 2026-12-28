@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::printf("NoWare macOS Guest Agent v2.12.3 active -> http://%s:%u\n", g_host.c_str(), (unsigned)g_port);
+    std::printf("NoWare macOS Guest Agent v2.13.0 active -> http://%s:%u\n", g_host.c_str(), (unsigned)g_port);
     if (auto_map) AutoMountMacWebDav();
 
     uint64_t last_mouse_seq = 0, last_clip_seq = 0, last_drop_seq = 0;
@@ -170,18 +170,47 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            // 3. Host -> Guest multi-file/folder drag-and-drop queue
             std::string dresp;
-            if (HttpRequest("GET", "/api/drop", "", dresp)) {
-                size_t nl = dresp.find('\n');
-                if (nl != std::string::npos) {
-                    uint64_t seq = std::strtoull(dresp.c_str(), nullptr, 10);
-                    std::string fname = dresp.substr(nl + 1);
-                    while (!fname.empty() && (fname.back() == '\r' || fname.back() == '\n')) fname.pop_back();
-                    if (seq > last_drop_seq && !fname.empty()) {
-                        last_drop_seq = seq;
+            if (HttpRequest("GET", "/api/dnd/host-to-guest?since=" + std::to_string(last_drop_seq), "", dresp) && !dresp.empty()) {
+                size_t pos = 0;
+                while (pos < dresp.size()) {
+                    size_t eol = dresp.find('\n', pos);
+                    if (eol == std::string::npos) eol = dresp.size();
+                    std::string line = dresp.substr(pos, eol - pos);
+                    pos = eol + 1;
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                    size_t t1 = line.find('\t');
+                    size_t t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
+                    size_t t3 = (t2 == std::string::npos) ? std::string::npos : line.find('\t', t2 + 1);
+                    if (t1 == std::string::npos || t2 == std::string::npos || t3 == std::string::npos) continue;
+                    uint64_t seq = std::strtoull(line.c_str(), nullptr, 10);
+                    bool is_dir = (line[t1 + 1] == 'D' || line[t1 + 1] == 'd');
+                    std::string rel_enc = line.substr(t3 + 1);
+                    if (seq <= last_drop_seq || rel_enc.empty()) continue;
+                    last_drop_seq = seq;
+                    // Basic decode for %20
+                    std::string rel;
+                    for (size_t k = 0; k < rel_enc.size(); ++k) {
+                        if (rel_enc[k] == '%' && k + 2 < rel_enc.size()) {
+                            unsigned v = 0;
+                            if (std::sscanf(rel_enc.c_str() + k + 1, "%2x", &v) == 1) {
+                                rel.push_back((char)v);
+                                k += 2;
+                                continue;
+                            }
+                        }
+                        rel.push_back(rel_enc[k]);
+                    }
+                    if (rel.find("..") != std::string::npos) continue;
+                    std::string dst = GetMacDesktopDropDir() + "/" + rel;
+                    if (is_dir) {
+                        mkdir(dst.c_str(), 0755);
+                    } else {
                         std::string fdata;
-                        if (HttpRequest("GET", "/files/" + fname, "", fdata)) {
-                            std::string dst = GetMacDesktopDropDir() + "/" + fname;
+                        if (HttpRequest("GET", "/files/" + rel_enc, "", fdata)) {
+                            size_t sl = dst.find_last_of('/');
+                            if (sl != std::string::npos) mkdir(dst.substr(0, sl).c_str(), 0755);
                             if (FILE* fp = std::fopen(dst.c_str(), "wb")) {
                                 if (!fdata.empty()) std::fwrite(fdata.data(), 1, fdata.size(), fp);
                                 std::fclose(fp);

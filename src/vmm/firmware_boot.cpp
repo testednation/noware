@@ -491,12 +491,54 @@ ElToritoInfo ParseElTorito(
     static const char* kMedia[] = {"no-emulation", "1.2MB floppy emulation",
                                    "1.44MB floppy emulation",
                                    "2.88MB floppy emulation", "hard-disk emulation"};
-    info.initial.detail = std::string("El Torito initial entry: ") +
-        (info.initial.bootable ? "bootable, " : "NOT bootable, ") +
-        (info.initial.media_type < 5 ? kMedia[info.initial.media_type] : "unknown media") +
-        ", load LBA " + std::to_string(info.initial.load_lba) +
-        ", " + std::to_string(info.initial.sector_count) + " virtual sector(s)";
-    info.detail = info.initial.detail;
+    auto fmt_entry = [&](const char* label, const ElToritoEntry& ent) {
+        return std::string(label) + ": " +
+            (ent.bootable ? "bootable, " : "NOT bootable, ") +
+            (ent.media_type < 5 ? kMedia[ent.media_type] : "unknown media") +
+            ", load LBA " + std::to_string(ent.load_lba) +
+            ", " + std::to_string(ent.sector_count) + " virtual sector(s)";
+    };
+    info.initial.detail = fmt_entry("El Torito initial entry", info.initial);
+
+    // If the validation entry itself specifies platform 0xEF (UEFI-only ISO),
+    // expose the initial entry as the EFI boot image too.
+    if (sec[1] == 0xEF && info.initial.bootable && info.initial.load_lba > 0) {
+        info.efi_found = true;
+        info.efi = info.initial;
+        info.efi.detail = fmt_entry("El Torito EFI entry", info.efi);
+    }
+
+    // Walk El Torito section headers (0x90 = more sections follow, 0x91 = final section)
+    // to locate platform 0xEF (UEFI) boot image entries in dual-mode BIOS+UEFI ISOs.
+    size_t pos = 64;
+    while (pos + 32 <= 2048) {
+        uint8_t hdr_id = sec[pos];
+        if (hdr_id != 0x90 && hdr_id != 0x91) break;
+        uint8_t platform = sec[pos + 1];
+        uint16_t count = R16(sec + pos + 2);
+        pos += 32;
+        for (uint16_t i = 0; i < count && pos + 32 <= 2048; ++i, pos += 32) {
+            const uint8_t* se = sec + pos;
+            if (platform == 0xEF && !info.efi_found && se[0] == 0x88) {
+                info.efi_found = true;
+                info.efi.bootable = true;
+                info.efi.media_type = se[1] & 0x0F;
+                info.efi.load_segment = R16(se + 2);
+                info.efi.sector_count = R16(se + 6);
+                info.efi.load_lba = R32(se + 8);
+                info.efi.detail = fmt_entry("El Torito EFI entry", info.efi);
+            }
+            // Skip any extension entries following this section entry (bit 5 of media byte)
+            while ((se[1] & 0x20) && pos + 32 < 2048) {
+                pos += 32;
+                se = sec + pos;
+            }
+        }
+        if (hdr_id == 0x91) break;
+    }
+
+    info.detail = info.initial.detail +
+        (info.efi_found ? ("; " + info.efi.detail) : "");
     return info;
 }
 

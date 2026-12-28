@@ -35,11 +35,11 @@ src/vmm/devices_e1000.cpp src/vmm/msix.cpp src/vmm/boot_proof.cpp src/vmm/tpm2.c
 src/vmm/virtio_fs_balloon.cpp src/vmm/audio_usb.cpp src/vmm/snapshot.cpp src/vmm/vm_importer.cpp
 src/vmm/file_transfer.cpp src/vmm/docker_compose.cpp src/vmm/vm_profiles.cpp src/vmm/ova_clone.cpp
 src/vmm/vmware_parity.cpp src/vmm/virtualbox_parity.cpp src/vmm/hypercore_vmpal.cpp
-src/vmm/shared_bridge.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/secure_boot_x509.cpp src/vmm/beginner.cpp src/vmm/vm_machine.cpp"
+src/vmm/shared_bridge.cpp src/vmm/drag_drop.cpp src/vmm/firmware.cpp src/vmm/live_hardware.cpp src/vmm/live_p1.cpp src/vmm/firmware_boot.cpp src/vmm/secure_boot_x509.cpp src/vmm/beginner.cpp src/vmm/vm_machine.cpp"
 GPU="src/gpu/framebuffer_hub.cpp src/gpu/svga3d.cpp src/gpu/virtio_gpu.cpp src/gpu/media_capture.cpp"
 NET="src/net/slirp_nat.cpp src/net/vnc_web_server.cpp src/net/serial_tcp_update.cpp"
 CORE="$BLK $ACCEL $VMM $GPU $NET"
-LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -lmpr -lwintrust -ladvapi32"
+LIBS="-lws2_32 -ld3d11 -ldxgi -lwinmm -lwininet -lsetupapi -lbcrypt -lshell32 -luser32 -lgdi32 -lcomdlg32 -ldwmapi -ld2d1 -ldwrite -lole32 -luuid -lmpr -lwintrust -ladvapi32"
 
 build_arch() {
   local arch="$1" triple="$2"

@@ -217,9 +217,36 @@ void SharedBridgeServer::SetOnGuestClipboardCallback(std::function<void(const st
     on_guest_clip_ = std::move(cb);
 }
 
+void SharedBridgeServer::SetDragDropPolicy(noware::dnd::DndPolicy policy) {
+    dnd_queue_.SetPolicy(policy);
+}
+
+noware::dnd::DndPolicy SharedBridgeServer::GetDragDropPolicy() const {
+    return dnd_queue_.Policy();
+}
+
+uint64_t SharedBridgeServer::QueueHostToGuestDrop(const std::string& rel_path, bool is_dir, uint64_t size_bytes) {
+    uint64_t seq = dnd_queue_.Enqueue(noware::dnd::DndDirection::HostToGuest, rel_path, is_dir, size_bytes);
+    if (seq > 0 && !is_dir) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        drop_filename_ = noware::dnd::SanitizeRelPath(rel_path);
+        drop_seq_ = seq;
+    }
+    return seq;
+}
+
 void SharedBridgeServer::NotifyFileDropped(const std::string& filename) {
+    QueueHostToGuestDrop(filename, false, 0);
+}
+
+void SharedBridgeServer::SetOnGuestFileDroppedCallback(
+    std::function<void(const noware::dnd::DndItem&, const std::wstring&)> cb) {
     std::lock_guard<std::mutex> lk(mtx_);
-    drop_filename_ = filename; drop_seq_++;
+    on_guest_drop_ = std::move(cb);
+}
+
+std::vector<noware::dnd::DndItem> SharedBridgeServer::PollGuestToHostDrops(uint64_t since_seq) const {
+    return dnd_queue_.PollSince(noware::dnd::DndDirection::GuestToHost, since_seq);
 }
 
 std::wstring SharedBridgeServer::ResolveSharedPath(const std::string& rel_url, bool* out_read_only) {

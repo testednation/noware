@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NoWareWorkstation VERSION 2.12.3 LANGUAGES CXX)
+project(NoWareWorkstation VERSION 2.13.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ add_library(noware_devices STATIC
     src/vmm/asset_downloader.cpp
     src/vmm/mcp_diagnostics.cpp
     src/vmm/vtpm_nvram.cpp
+    src/vmm/drag_drop.cpp
     src/accel/arm64_accel.cpp
     src/gpu/framebuffer_hub.cpp
     src/gpu/virtio_gpu.cpp
@@ -60,7 +61,7 @@ target_link_libraries(test_devices PRIVATE noware_devices noware_livehw)
 add_test(NAME devices COMMAND test_devices)
 
 add_executable(test_functional tests/test_functional.cpp)
-target_link_libraries(test_functional PRIVATE noware_devices noware_blk)
+target_link_libraries(test_functional PRIVATE noware_devices noware_livehw noware_blk)
 add_test(NAME functional COMMAND test_functional WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(APPLE)

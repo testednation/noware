@@ -1078,7 +1078,10 @@ AuthenticodeResult VerifyPeAuthenticode(
 
     // Encapsulated content: SpcIndirectDataContent, possibly wrapped in
     // an OCTET STRING by some signers (OpenSSL CMS); accept both.
+    // Per RFC 2315 §9.3 / Microsoft Authenticode, messageDigest hashes the
+    // inner value octets of SpcIndirectDataContent (excluding outer tag+len).
     std::vector<uint8_t> content_bytes;
+    std::vector<uint8_t> content_value_bytes;
     std::string content_type;
     {
         auto ci = Children(p7, content_info);
@@ -1086,10 +1089,13 @@ AuthenticodeResult VerifyPeAuthenticode(
         if (ci.size() >= 2) {
             auto inner = Children(p7, ci[1]);
             if (!inner.empty()) {
-                if (inner[0].tag == 0x04)
+                if (inner[0].tag == 0x04) {
                     content_bytes = ContentOf(p7, inner[0]);
-                else
+                    content_value_bytes = content_bytes;
+                } else {
                     content_bytes = RawOf(p7, inner[0]);
+                    content_value_bytes = ContentOf(p7, inner[0]);
+                }
             }
         }
     }
@@ -1138,7 +1144,7 @@ AuthenticodeResult VerifyPeAuthenticode(
     auto si = Children(p7, signers[0]);
     // si: version, issuerAndSerialNumber|subjectKeyId, digestAlg,
     //     [0] authenticatedAttributes?, digestEncryptionAlg, signature,
-    //     [1] unauthenticatedAttributes? (timestamp countersig: not used)
+    //     [1] unauthenticatedAttributes? (PKCS#9 countersignature timestamp)
     if (si.size() < 5) {
         r.reason = "signerInfo too short";
         return r;
@@ -1194,13 +1200,80 @@ AuthenticodeResult VerifyPeAuthenticode(
             off += attr.total;
         }
     }
+    // Check unauthenticatedAttributes [1] for PKCS#9 countersignature (1.2.840.113549.1.9.6)
+    // or Microsoft RFC 3161 TimeStampToken (1.3.6.1.4.1.311.3.3.1) signingTime.
+    if (signing_time == 0 && idx + 2 < si.size() &&
+        si[idx + 2].cls == 2 && si[idx + 2].tag_num == 1) {
+        size_t uoff = si[idx + 2].content;
+        size_t uend = uoff + si[idx + 2].len;
+        while (uoff < uend && signing_time == 0) {
+            Node uattr;
+            if (!ReadNode(p7, uoff, uend, &uattr)) break;
+            auto parts = Children(p7, uattr);
+            if (parts.size() == 2) {
+                std::string uoid = OidString(p7, parts[0]);
+                auto vals = Children(p7, parts[1]);
+                if (uoid == "1.2.840.113549.1.9.6") {
+                    for (auto& cs_node : vals) {
+                        auto csi = Children(p7, cs_node);
+                        for (auto& field : csi) {
+                            if (field.cls == 2 && field.tag_num == 0) {
+                                size_t aoff = field.content, aend = aoff + field.len;
+                                while (aoff < aend && signing_time == 0) {
+                                    Node ca;
+                                    if (!ReadNode(p7, aoff, aend, &ca)) break;
+                                    auto cparts = Children(p7, ca);
+                                    if (cparts.size() == 2 &&
+                                        OidString(p7, cparts[0]) == "1.2.840.113549.1.9.5") {
+                                        auto cvals = Children(p7, cparts[1]);
+                                        if (!cvals.empty())
+                                            ParseAsn1Time(p7, cvals[0], &signing_time);
+                                    }
+                                    aoff += ca.total;
+                                }
+                            }
+                        }
+                    }
+                } else if (uoid == "1.3.6.1.4.1.311.3.3.1" && !vals.empty()) {
+                    // RFC 3161 TimeStampToken: ContentInfo -> SignedData -> encapContentInfo (id-ct-TSTInfo) -> OCTET STRING -> TSTInfo { ver, policy, imprint, serial, genTime }
+                    auto ts_ci = Children(p7, vals[0]);
+                    if (ts_ci.size() >= 2) {
+                        auto ts_ctx = Children(p7, ts_ci[1]);
+                        if (!ts_ctx.empty()) {
+                            auto ts_sd = Children(p7, ts_ctx[0]);
+                            if (ts_sd.size() >= 3) {
+                                auto ts_eci = Children(p7, ts_sd[2]);
+                                if (ts_eci.size() >= 2 && OidString(p7, ts_eci[0]) == "1.2.840.113549.1.9.16.1.4") {
+                                    auto ts_inner = Children(p7, ts_eci[1]);
+                                    if (!ts_inner.empty() && ts_inner[0].tag == 0x04) {
+                                        auto tst_bytes = ContentOf(p7, ts_inner[0]);
+                                        Node tst_seq;
+                                        if (ReadNode(tst_bytes, 0, tst_bytes.size(), &tst_seq) && tst_seq.tag == 0x30) {
+                                            auto tst_fields = Children(tst_bytes, tst_seq);
+                                            if (tst_fields.size() >= 5) {
+                                                ParseAsn1Time(tst_bytes, tst_fields[4], &signing_time);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            uoff += uattr.total;
+        }
+    }
     if (si_digest_alg.empty()) {
         r.reason = "unsupported signer digest algorithm";
         return r;
     }
-    std::vector<uint8_t> content_hash = HashBytes(si_digest_alg, content_bytes);
+    std::vector<uint8_t> content_hash = HashBytes(si_digest_alg, content_value_bytes);
+    std::vector<uint8_t> raw_hash = (content_bytes != content_value_bytes)
+        ? HashBytes(si_digest_alg, content_bytes)
+        : content_hash;
     r.message_digest_ok = have_attrs &&
-        attr_message_digest == content_hash;
+        (attr_message_digest == content_hash || attr_message_digest == raw_hash);
     if (have_attrs && !r.message_digest_ok) {
         r.reason = "signed messageDigest attribute does not match content";
         return r;
